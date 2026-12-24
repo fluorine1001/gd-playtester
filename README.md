@@ -41,10 +41,26 @@ proportional to timing precision, so 20 needs errors half as large as 10.
 | Two players: 1.49 times the spread | dual-task tapping, PMC12550904 | that a dual part is such a second task |
 | Rhythm: uneven gaps weaken the rhythm cue | the cue model above | the strength |
 | Traps: more lapses where wrong ways look fine | none | all of it |
-| 24 h precision | NaN GD (community) | |
+| Nerves: 11 % less precision per minute survived | form from NaN GD, size fitted, see below | that it holds for easier levels |
+| Orbs and flipped gravity: more lapses | both are among the strongest predictors of star ratings in Starmeter (limpy183-dev, 8451 levels) | the strength |
+| 24 h precision | NaN GD, https://nandl.pages.dev | |
 
-Nerves near the end of a level are not included: no published numbers were found.
-The rating has not been fitted to Geometry Dash results.
+### Checked against community data
+
+The precision formula was rebuilt from NaN GD's description and gives his published values for 15 extreme
+demons to within about 20 %, mostly 5 % (inputs were spread evenly, since only the counts of 1-7 frame windows are
+published). Rank correlation with the community's order of these levels: NaN GD's published precision 0.92,
+this rating's formula 0.90 with lapses and 0.81 without. With 15 levels these are rough numbers, and they
+say nothing about easy levels.
+
+### Nerves
+
+Precision falls with the time survived as in NaN GD's formula, exp(-k t). He did not publish k but how he set it:
+Flamewall has to land between Thinking Space II and Amethyst. With the real lengths (406, 70 and 102 s) that gives
+k = 0.0014-0.0016 per second for the 24 h precision and 0.002-0.0026 for this rating. Independently, the order of the 15 demons
+is matched best around 0.0015 (24 h precision, correlation 0.92 -> 0.96) and 0.0015-0.003 (this rating, 0.90 -> 0.92).
+The default is 0.002, a loss of 11 % per minute; it is a setting. Resampling the 15 levels moves the best value between
+0 and 0.006, so it is an estimate, and it comes from extreme demons only.
 
 ## Limits
 

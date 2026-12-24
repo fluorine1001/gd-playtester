@@ -17,7 +17,18 @@ namespace gdp {
 struct Section {
     State start;
     int startTick = 0;   // absolute step index of `start`
+    // The part ends when the player crosses `endX` (a height if `endSideways`) in the given
+    // direction, after at least `endTurns` changes of direction.
     float endX = 0;
+    bool endSideways = false, endLeft = false;
+    uint8_t endTurns = 0;
+
+    bool reached(State const& s, float further = 0) const {
+        if (s.turns < endTurns || s.p1.sideways != endSideways || s.p1.left != endLeft) return false;
+        return (s.p1.x - endX) * s.p1.ahead() >= further;
+    }
+    // Grows while the player gets closer to the end.
+    double progress(State const& s) const { return s.turns * 1e6 + s.p1.x * s.p1.ahead(); }
 };
 
 struct SearchOptions {
@@ -40,7 +51,8 @@ struct InputTiming {
     bool free = false;          // timing does not matter at all
 };
 
-struct PathPoint { float x, y, y2; Mode mode; bool dual, button, mini, flipped; uint8_t speed; int transitions; };
+struct PathPoint { float x, y, x2, y2;  // in level coordinates
+    Mode mode; bool dual, button, mini, flipped; uint8_t speed; int transitions; };
 
 struct Group {
     std::vector<Event> events;       // what defines the type
@@ -49,6 +61,7 @@ struct Group {
     std::vector<PathPoint> path;     // one entry per step, path[0] is the start
     bool exact = false;              // the play was re-simulated from start to end without merging
     int clicks = 0;
+    int steps = 0;                   // index in `path` at which the end of the section is reached
 };
 
 struct SearchResult {
@@ -60,7 +73,7 @@ struct SearchResult {
     bool reachable = false;          // the end can be reached
     bool coarse = false;             // merging had to get coarser: tiny gaps may be missed
     bool cancelled = false;
-    float furthestX = 0;
+    int furthestTick = 0;            // when the furthest point was reached
     double seconds = 0;
 };
 

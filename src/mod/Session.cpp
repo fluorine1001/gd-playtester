@@ -220,6 +220,7 @@ void Session::captureStart(PlayLayer* layer) {
     ph.gravity[s.p1.speed] = (float)p->m_gravity;
     ph.xSpeed[s.p1.speed] = (float)(p->m_playerSpeed * p->m_speedMultiplier);
     m_startPercent = layer->getCurrentPercent();
+    m_job->rating.startTime = layer->m_gameState.m_levelTime;
 }
 
 void Session::collectObjects(PlayLayer* layer) {
@@ -356,6 +357,7 @@ void Session::startSearch() {
     job->world.build();
     job->options.maxGroups = (int)Mod::get()->getSettingValue<int64_t>("max-types");
     job->rating.passRate = Mod::get()->getSettingValue<int64_t>("pass-rate") / 100.0;
+    job->rating.nerve = -std::log(1 - Mod::get()->getSettingValue<double>("nerves") / 100) / 60;
     job->minPressGap = (int)std::ceil((double)gdp::kTps / Mod::get()->getSettingValue<int64_t>("max-cps"));
     phase = Phase::Searching;
     m_thread = std::thread([job] {

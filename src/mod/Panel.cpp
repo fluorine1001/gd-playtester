@@ -13,7 +13,7 @@ const CCRect kList{12, 42, 150, 172}, kGraph{170, 108, 278, 106}, kDetails{170, 
 
 // Colours of the default player palette.
 const ccColor3B kColors[] = {{125, 255, 0}, {0, 200, 255}, {255, 185, 0}, {255, 75, 75}, {185, 110, 255}, {255, 125, 215}, {0, 255, 175}, {255, 255, 100}};
-const ccColor3B kFactorColors[] = {{0, 200, 255}, {125, 255, 0}, {255, 75, 75}, {255, 185, 0}, {185, 110, 255}, {255, 125, 0}, {200, 200, 200}};
+const ccColor3B kFactorColors[] = {{0, 200, 255}, {125, 255, 0}, {255, 75, 75}, {255, 185, 0}, {185, 110, 255}, {255, 125, 0}, {200, 200, 200}, {255, 125, 215}};
 
 ccColor4F tint(ccColor3B c, float a = 1) { return {c.r / 255.f, c.g / 255.f, c.b / 255.f, a}; }
 

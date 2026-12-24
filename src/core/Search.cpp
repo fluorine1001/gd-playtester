@@ -14,6 +14,8 @@ constexpr int kDead = -1, kGoal = -2;
 struct Node {
     Player p1;
     int second = -1;              // index of the second player while dual
+    int acts = 0;                 // index of the triggers set off so far
+    uint8_t turns = 0;
     int child[2] = {kDead, kDead};
     uint32_t label[2] = {0, 0};   // index into the label table, 0 = nothing happened
     uint32_t livesFor = 0;        // steps the player can still survive, capped
@@ -28,15 +30,16 @@ uint64_t mix(uint64_t h, uint64_t v) {
     return h * 0xff51afd7ed558ccdull ^ (h >> 33);
 }
 
-uint64_t playerKey(Player const& p, float scale, uint64_t h, int dy = 0, int dv = 0) {
+uint64_t playerKey(Player const& p, float scale, uint64_t h, int dy = 0, int dv = 0, int dx = 0) {
     const bool flying = p.mode == Mode::Ship || p.mode == Mode::Ufo || p.mode == Mode::Swing;
     const float ys = (flying ? 2.f : 0.5f) * scale, vs = (flying ? 0.4f : 0.2f) * scale;
     h = mix(h, (uint64_t)(int64_t)(std::floor(p.y / ys) + dy));
     h = mix(h, (uint64_t)(int64_t)(p.mode == Mode::Wave ? 0 : std::floor(p.vy / vs) + dv));
-    h = mix(h, (uint64_t)(int64_t)std::floor(p.x / 1.5f));
+    h = mix(h, (uint64_t)(int64_t)(std::floor(p.x / (p.sideways ? 4.5f : 1.5f)) + dx)); // rotation turns every height into a different x
     uint64_t flags = (uint64_t)p.mode | (uint64_t)p.speed << 4 | (uint64_t)p.mini << 8 | (uint64_t)p.flipped << 9
         | (uint64_t)p.grounded << 10 | (uint64_t)p.rising << 11 | (uint64_t)p.boosted << 12 | (uint64_t)p.button << 13
         | (uint64_t)p.buffered << 14 | (uint64_t)p.fresh << 15 | (uint64_t)p.dashing << 16 | (uint64_t)p.onSlope << 18;
+    flags |= (uint64_t)p.left << 41 | (uint64_t)p.sideways << 42 | (uint64_t)p.noHold << 43;
     if (p.mode == Mode::Robot && p.rising)
         flags |= (uint64_t)p.robotReleased << 17 | (uint64_t)(p.robotReleased ? 0 : p.robotTime * 40) << 20;
     if (p.mode == Mode::Ship) flags |= (uint64_t)(p.cooldown > 0) << 40; // taps here often come close together
@@ -45,11 +48,6 @@ uint64_t playerKey(Player const& p, float scale, uint64_t h, int dy = 0, int dv 
     int recent = 0; // order does not matter
     for (int u : p.used) recent += u * 7919;
     return mix(h, (uint64_t)recent);
-}
-
-uint64_t stateKey(State const& s, float scale) {
-    uint64_t h = playerKey(s.p1, scale, s.dual);
-    return s.dual ? playerKey(s.p2, scale, h) : h;
 }
 
 // Orders the states of one cell; the two extremes of every cell are kept.
@@ -90,16 +88,39 @@ private:
     std::vector<Layer> m_layers;
     std::vector<int> m_layerOf;                      // node -> layer
     std::vector<Player> m_seconds;
+    std::vector<Activations> m_acts{1};
+    std::unordered_map<uint64_t, int> m_actIds;
     std::vector<std::vector<Event>> m_labels;
     std::unordered_map<uint64_t, uint32_t> m_labelIds;
 
+    // Triggers set off so far; the exact time stops to matter once everything has settled.
+    uint64_t actsKey(Activations const& a, int tick, int rounding) const {
+        uint64_t h = a.count;
+        for (int i = 0; i < a.count; ++i)
+            h = mix(h, (uint64_t)a.change[i] << 32 | (uint32_t)(std::min(m_sec.startTick + tick - a.tick[i], m_sim.world->changes[a.change[i]].settled) / rounding));
+        return h;
+    }
+    uint64_t stateKey(State const& s, float scale, int tick, int dy = 0, int dv = 0, int dx = 0) const {
+        uint64_t h = playerKey(s.p1, scale, (uint64_t)s.dual | (uint64_t)s.turns << 1, dy, dv, dx);
+        if (s.dual) h = playerKey(s.p2, scale, h, -dy, -dv, dx);
+        return s.acts.count ? mix(h, actsKey(s.acts, tick, 2)) : h;
+    }
+
     State stateOf(int n) const {
-        State s; s.p1 = m_nodes[n].p1;
+        State s; s.p1 = m_nodes[n].p1; s.turns = m_nodes[n].turns; s.acts = m_acts[m_nodes[n].acts];
         if (m_nodes[n].second >= 0) { s.dual = true; s.p2 = m_seconds[m_nodes[n].second]; }
         return s;
     }
     void setState(int n, State const& s) {
-        m_nodes[n].p1 = s.p1;
+        m_nodes[n].p1 = s.p1; m_nodes[n].turns = s.turns;
+        if (!s.acts.count) m_nodes[n].acts = 0;
+        else if (!(m_acts[m_nodes[n].acts] == s.acts)) {
+            uint64_t h = 0;
+            for (int i = 0; i < s.acts.count; ++i) h = mix(h, (uint64_t)s.acts.change[i] << 32 | (uint32_t)s.acts.tick[i]);
+            auto [it, added] = m_actIds.try_emplace(h, (int)m_acts.size());
+            if (added) m_acts.push_back(s.acts);
+            m_nodes[n].acts = it->second;
+        }
         if (!s.dual) { m_nodes[n].second = -1; return; }
         if (m_nodes[n].second < 0) { m_nodes[n].second = (int)m_seconds.size(); m_seconds.push_back(s.p2); }
         else m_seconds[m_nodes[n].second] = s.p2;
@@ -140,16 +161,18 @@ private:
         struct Edge { int node, input; uint64_t key; double rank; uint8_t cooldown; };
         m_nodes.reserve(1 << 20);
         addNode(m_sec.start, 0);
-        Layer first; first.end = 1; first.index = {{stateKey(m_sec.start, 1), 0}};
+        Layer first; first.end = 1; first.index = {{stateKey(m_sec.start, 1, 0), 0}};
         first.length = layerLength(first);
         m_layers.push_back(first);
         std::unordered_map<uint64_t, Cell> cells;
         std::vector<Edge> edges;
-        const float from = m_sec.start.p1.x, span = std::max(1.f, m_sec.endX - from);
-        const float quiet = m_sec.endX - m_opt.quietDistance; // events after this do not define types
-        float best = from, scale = 1; int bestTick = 0;
+        const float distance = std::fabs(m_sec.endX - m_sec.start.p1.x);
+        const float speed = m_sim.physics.xSpeed[m_sec.start.p1.speed] * 60 / kTps;
+        const float expected = std::max(60.f, distance / speed); // steps, for the progress bar only
+        double best = m_sec.progress(m_sec.start);
+        float scale = 1; int bestTick = 0;
         for (int t = 0;; ++t) {
-            if ((t & 15) == 0) { if (stopped()) return; report(0.7f * std::min(1.f, (best - from) / span)); }
+            if ((t & 15) == 0) { if (stopped()) return; report(0.7f * std::min(1.f, m_layers[t].tick / expected)); }
             const Layer cur = m_layers[t];
             if (cur.begin == cur.end || cur.tick >= m_opt.maxTicks) break;
             if ((int)m_nodes.size() > m_opt.maxNodes) { m_result.coarse = true; break; }
@@ -164,14 +187,14 @@ private:
                     for (int k = 0; k < cur.length && !s.dead() && !goal; ++k) {
                         StepInfo info;
                         m_sim.step(s, input, m_sec.startTick + cur.tick + k, &info);
-                        if (s.p1.x < quiet) events.insert(events.end(), info.events.begin(), info.events.begin() + info.count);
-                        goal = !s.dead() && s.p1.x >= m_sec.endX;
+                        if (!m_sec.reached(s, -m_opt.quietDistance)) events.insert(events.end(), info.events.begin(), info.events.begin() + info.count);
+                        goal = !s.dead() && m_sec.reached(s);
                     }
                     if (s.dead()) continue;
                     m_nodes[n].label[input] = labelOf(events);
-                    if (s.p1.x > best) { best = s.p1.x; bestTick = cur.tick; }
+                    if (double at = m_sec.progress(s); at > best) { best = at; bestTick = cur.tick; }
                     if (goal) { m_nodes[n].child[input] = kGoal; continue; }
-                    const uint64_t key = stateKey(s, scale);
+                    const uint64_t key = stateKey(s, scale, next.tick);
                     const double rank = rankOf(s);
                     edges.push_back({n, input, key, rank, s.p1.cooldown});
                     auto it = cells.find(key);
@@ -205,7 +228,7 @@ private:
             else if (size < m_opt.maxLayer / 2) scale = std::max(1.f, scale / 1.1f);
             if (cur.tick - bestTick > m_opt.stallTicks) break;
         }
-        m_result.furthestX = best;
+        m_result.furthestTick = bestTick;
         m_result.ticks = m_layers.back().tick;
     }
 
@@ -502,13 +525,21 @@ private:
                 if (score < bestScore) { bestScore = score; best = v->second; }
             }
         };
-        find(stateKey(s, l.scale), 0);
+        find(stateKey(s, l.scale, tick), 0);
         if (best >= 0) return best;
-        // Merging may have moved the stored state across a cell border.
-        for (int dy = -1; dy <= 1; ++dy) for (int dv = -1; dv <= 1; ++dv) {
-            uint64_t h = playerKey(s.p1, l.scale, s.dual, dy, dv);
-            if (s.dual) h = playerKey(s.p2, l.scale, h, -dy, -dv);
-            find(h, 1);
+        // Merging may have moved the stored state across a cell border, or in a jump or fall to the
+        // one a step earlier or later.
+        for (int late : {0, 1, -1}) {
+            State moved = s;
+            if (late) {
+                if (flyingMode(s.p1.mode) || s.p1.grounded || s.dual) break;
+                moved.p1.y += (float)(late * s.p1.vy * 0.225);
+                moved.p1.vy -= late * 0.216 * s.p1.dir() * (s.p1.mode == Mode::Ball || s.p1.mode == Mode::Spider ? 0.6 : 1);
+            }
+            for (int dx : {0, -1, 1}) {
+                for (int dy = -1; dy <= 1; ++dy) for (int dv = -1; dv <= 1; ++dv) find(stateKey(moved, l.scale, tick, dy, dv, dx), 1);
+                if (best >= 0) return best;
+            }
         }
         return best;
     }
@@ -530,7 +561,7 @@ private:
             for (int attempt = 0; attempt < 2 && !alive; ++attempt) {
                 if (attempt) { k = !k; wait = -1; if (v.next[k] == kDead) return false; }
                 moved = s;
-                for (int i = 0; i < l.length && !moved.dead() && moved.p1.x < m_sec.endX; ++i) {
+                for (int i = 0; i < l.length && !moved.dead() && !m_sec.reached(moved); ++i) {
                     m_sim.step(moved, k, m_sec.startTick + l.tick + i);
                     buttons.push_back((char)k);
                 }
@@ -539,9 +570,16 @@ private:
             }
             if (!alive) return false;
             s = moved;
-            if (s.p1.x >= m_sec.endX) return true;
+            if (m_sec.reached(s)) return true;
             const int next = v.next[k];
-            if (next == kGoal) return false;
+            if (next == kGoal) { // the merged state was a little further along: coast to the end
+                for (int i = 0; i < 12 && !s.dead(); ++i) {
+                    if (m_sec.reached(s)) return true;
+                    m_sim.step(s, k, m_sec.startTick + l.tick + l.length + i);
+                    buttons.push_back((char)k);
+                }
+                return !s.dead() && m_sec.reached(s);
+            }
             const int stage = m_graph[next].stage, tick = l.tick + l.length;
             int real = lookup(s, tick, stage);
             if (real < 0 && stage > 0) real = lookup(s, tick, stage - 1);
@@ -564,12 +602,12 @@ private:
             for (auto const& it : now) for (int k = 0; k < 2; ++k) {
                 Item n = it;
                 int used = 0;
-                for (; used < l.length && !n.s.dead() && n.s.p1.x < m_sec.endX; ++used) m_sim.step(n.s, k, m_sec.startTick + l.tick + used);
+                for (; used < l.length && !n.s.dead() && !m_sec.reached(n.s); ++used) m_sim.step(n.s, k, m_sec.startTick + l.tick + used);
                 if (n.s.dead()) continue;
                 steps.push_back({it.history, (char)k, used});
                 n.history = (int)steps.size() - 1;
                 const int stage = m_graph[it.vertex].stage;
-                if (n.s.p1.x >= m_sec.endX) {
+                if (m_sec.reached(n.s)) {
                     if (stage < (int)m_vertexOf.size() - 1) continue;
                     buttons.clear();
                     for (int h = n.history; h >= 0; h = steps[h].previous) buttons.insert(buttons.end(), steps[h].length, steps[h].button);
@@ -602,9 +640,9 @@ private:
         State s = m_sec.start;
         m_states.assign(1, s);
         auto point = [&](int transitions) {
-            g.path.push_back({s.p1.x, s.p1.y, s.p2.y, s.p1.mode, s.dual, s.p1.button, s.p1.mini, s.p1.flipped, s.p1.speed, transitions});
+            g.path.push_back({s.p1.worldX(), s.p1.worldY(), s.p2.worldX(), s.p2.worldY(), s.p1.mode, s.dual, s.p1.button, s.p1.mini, s.p1.flipped, s.p1.speed, transitions});
         };
-        g.path.clear(); g.inputs.clear(); g.eventTicks.clear(); g.clicks = 0;
+        g.path.clear(); g.inputs.clear(); g.eventTicks.clear(); g.clicks = g.steps = 0;
         point(0);
         bool button = s.p1.button;
         for (size_t i = 0; i < buttons.size(); ++i) {
@@ -618,7 +656,9 @@ private:
             for (int e = 0; e < info.count; ++e) g.eventTicks.push_back((int)i);
             point(info.transitions);
             m_states.push_back(s);
+            if (!g.steps && m_sec.reached(s, -m_opt.beyondEnd)) g.steps = (int)i + 1;
         }
+        if (!g.steps) g.steps = (int)buttons.size();
     }
 
     // Timing window: how far one input can move, with everything before it unchanged and
@@ -652,7 +692,7 @@ private:
         int t = std::min(in.tick, to);
         State s = m_states[t];
         std::vector<char> out(buttons.begin(), buttons.begin() + t), rest;
-        auto run = [&](bool b) { m_sim.step(s, b, m_sec.startTick + t); out.push_back(b); ++t; return !s.dead() && s.p1.x < m_sec.endX; };
+        auto run = [&](bool b) { m_sim.step(s, b, m_sec.startTick + t); out.push_back(b); ++t; return !s.dead() && !m_sec.reached(s); };
         while (t < to) if (!run(!in.press)) return {};
         if (!run(in.press)) return {};
         while (t < m_layers.back().tick && (t < holdUntil || m_layers[layerAt(t)].tick != t)) if (!run(in.press)) return {};
@@ -696,7 +736,7 @@ private:
         State s = m_sec.start; int count = 0;
         for (size_t i = 0; i < buttons.size(); ++i) {
             StepInfo info; m_sim.step(s, buttons[i], m_sec.startTick + (int)i, &info);
-            if (s.p1.x < m_sec.endX - m_opt.quietDistance) count += info.count;
+            if (!m_sec.reached(s, -m_opt.quietDistance)) count += info.count;
         }
         return count;
     }
@@ -724,15 +764,15 @@ private:
                 State s = m_states[t];
                 // The click limit is about what a play needs, not about how exactly it must be timed.
                 s.p1.cooldown = 0;
-                for (; t < at; ++t) { m_sim.step(s, !in.press, m_sec.startTick + t); if (s.dead()) return false; if (s.p1.x >= m_sec.endX) return true; }
+                for (; t < at; ++t) { m_sim.step(s, !in.press, m_sec.startTick + t); if (s.dead()) return false; if (m_sec.reached(s)) return true; }
                 m_sim.step(s, in.press, m_sec.startTick + t);
                 if (s.dead()) return false;
-                if (s.p1.x >= m_sec.endX) return true;
+                if (m_sec.reached(s)) return true;
                 ++t;
                 for (; t < m_layers.back().tick && m_layers[layerAt(t)].tick != t; ++t) {
                     m_sim.step(s, in.press, m_sec.startTick + t);
                     if (s.dead()) return false;
-                    if (s.p1.x >= m_sec.endX) return true;
+                    if (m_sec.reached(s)) return true;
                 }
                 const int around = stageAt[std::min<size_t>(t, stageAt.size() - 1)];
                 for (int d : {0, 1, -1}) {
@@ -762,15 +802,15 @@ SearchResult findPlays(Simulator const& sim, Section const& section, SearchOptio
     SearchResult best; double seconds = 0;
     for (int pass = 0; pass < 3; ++pass) {
         for (float beyond : {options.beyondEnd, 0.f}) {
-            Section s = section; s.endX += beyond;
+            Section s = section; s.endX += s.endLeft ? -beyond : beyond;
+            opt.beyondEnd = beyond;
             opt.quietDistance = options.quietDistance + beyond;
             SearchResult r = Finder(sim, s, opt, progress, cancel).run();
             seconds += r.seconds;
             const bool done = !r.groups.empty() || r.cancelled;
-            if (r.furthestX >= best.furthestX || done) best = std::move(r);
+            if (r.furthestTick >= best.furthestTick || done) best = std::move(r);
             best.seconds = seconds;
             if (done) return best;
-            if (best.furthestX < section.endX) break; // the plain end cannot be reached either
         }
         if (!best.coarse && opt.flyingStep == 1) break;
         opt.flyingStep = std::max(1, opt.flyingStep / 2);

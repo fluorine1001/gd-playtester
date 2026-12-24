@@ -14,13 +14,16 @@
 // human observers, there is also a small chance of a plain lapse at every input, so the number of
 // inputs, their pace and their readability count even if no window is tight.
 //
+// Next to it stands the community's precision (NaN GD, nandl.pages.dev): the timing precision that
+// clears the part within 24 hours of play on average.
+//
 // Where a number is not from a publication it is marked "assumed".
 #pragma once
 #include "Search.hpp"
 
 namespace gdp {
 
-enum class Factor { Precision, Consistency, Speed, Rhythm, Reading, Traps, Endurance, Count };
+enum class Factor { Precision, Consistency, Speed, Rhythm, Reading, Traps, Endurance, Nerves, Count };
 const char* factorName(Factor f);
 
 struct DifficultyOptions {
@@ -36,6 +39,11 @@ struct DifficultyOptions {
     double lapse = 0.025;           // per input for c = averagePerson; middle of the 0-5 % of Wichmann & Hill 2001
     double unevenRhythm = 1.0;      // assumed: how much an uneven gap weakens the rhythm
     double trapWeight = 1.0;        // assumed: extra lapses where wrong ways look fine
+    double orbLapse = 1.0;          // assumed size: orbs and gravity changes predict star ratings (Starmeter, 8451 levels)
+    // Nerves: precision falls by exp(-nerve * seconds since the level started), NaN GD's form. His
+    // constant is unpublished; this one is fitted to 15 extreme demons (see README).
+    double nerve = 0.002;
+    double startTime = 0;           // s of level before the part
     double curveWidth = 0.35;       // s; how local the momentary curve is
     double respawn = 1.0;           // s, for the expected clear time
 };
@@ -49,7 +57,8 @@ struct InputLoad {
     double cue = 0;                  // D from the eyes and an even rhythm with a clear view
     double cueRhythm = 0, cueReading = 0, cueBoth = 0; // the same with uneven rhythm, short view, both
     double motor = 0;                // spread of the finger itself
-    double endurance = 1, second = 1; // multipliers
+    double endurance = 1, nerves = 1, second = 1; // multipliers
+    double confusing = 0;            // orb or changed gravity at this input
     double trap = 0;
     bool press = true, counts = true;
 };
@@ -63,7 +72,7 @@ struct Difficulty {
     float peak = 0; int peakTick = 0;
 };
 
-Difficulty rate(Group const& group, SearchResult const& result, Physics const& physics, float endX, DifficultyOptions const& options = {});
+Difficulty rate(Group const& group, SearchResult const& result, Physics const& physics, DifficultyOptions const& options = {});
 // Chance to pass in one attempt for a player with precision c.
 double passChance(Difficulty const& d, double c, DifficultyOptions const& options = {});
 

@@ -16,9 +16,14 @@ enum class Kind : int {
     YellowPad = 8, PinkPad = 9, GravityPad = 10, YellowOrb = 11, PinkOrb = 12, GravityOrb = 13,
     Ball = 16, SizeNormal = 17, SizeMini = 18, Ufo = 19, Breakable = 21, Dual = 23, Solo = 24,
     Slope = 25, Wave = 26, Robot = 27, Teleport = 28, GreenOrb = 29, BlackOrb = 32, Spider = 33,
-    RedPad = 34, RedOrb = 35, DashOrb = 37, GravityDashOrb = 38, Swing = 41, GravityToggle = 42,
-    SpiderOrb = 43, SpiderPad = 44, AnimatedHazard = 47,
-    Speed = 1000, // speed portals; the speed index is in Object::speed
+    RedPad = 34, RedOrb = 35, TriggerOrb = 36, DashOrb = 37, GravityDashOrb = 38, Swing = 41, GravityToggle = 42,
+    SpiderOrb = 43, SpiderPad = 44, TeleportOrb = 46, AnimatedHazard = 47,
+    Speed = 1000,        // speed portals; the speed index is in Object::speed
+    TouchTrigger = 1001, // anything that changes the level when the player touches it
+    Reverse = 1002, Rotate = 1003, Force = 1004,
+    // Special blocks: waves slide on solids, no repeated jumps while holding, end of a dash,
+    // the head may touch blocks, the head turns gravity.
+    SlideBlock = 1005, NoHoldBlock = 1006, StopDashBlock = 1007, HeadBlock = 1008, FlipBlock = 1009,
 };
 
 enum class Mode : uint8_t { Cube, Ship, Ball, Ufo, Wave, Robot, Spider, Swing };
@@ -40,54 +45,98 @@ struct Object {
     float dashAngle = 0;                // radians, dash orbs
     float exitX = 0, exitY = 0;         // teleport portals
     bool hasExit = false;
-    int surface = 0;                    // filled in by World::build
+    int change = -1;                    // trigger orbs and touch triggers: index into World::changes
+    bool reverse = false;               // also turns the player around
+    bool flippedSide = false;           // `flipped` for players who move vertically
+    float forceX = 0, forceY = 0;       // force blocks
+    bool toSideways = false, toLeft = false, toFlipped = false; // Rotate: how the player moves afterwards
+    float keepVy = 1, addVy = 0;        // Rotate: new vy = keepVy * vy + addVy
+    int surface = 0, surfaceSide = 0;   // filled in by World::build; the second for vertical movement
 };
 
-// Position of an object that moves, rotates or is toggled, at one step.
-struct Placement { int object; float x, y, angle; };
+// Where an object is at one step. In an Effect: the difference made by a trigger, where `on`
+// is 0 for no difference, 1 for switched on and -1 for switched off.
+struct Pose {
+    float x = 0, y = 0, angle = 0; int8_t on = 1;
+    bool operator==(Pose const&) const = default;
+};
+// Positions over time; a value holds until the next key.
+struct Track {
+    std::vector<std::pair<int, Pose>> keys;
+    void push(int tick, Pose const& p) { if (keys.empty() || !(keys.back().second == p)) keys.push_back({tick, p}); }
+    Pose at(int tick) const {
+        size_t lo = 0, hi = keys.size();
+        while (hi - lo > 1) { size_t mid = (lo + hi) / 2; (keys[mid].first <= tick ? lo : hi) = mid; }
+        return keys[lo].second;
+    }
+};
+struct Effect { int change; Track track; }; // the track starts at 0 when the player sets it off
+
+// Triggers the player has set off so far, with the step from which they act.
+struct Activations {
+    static constexpr int kMax = 8;
+    std::array<int, kMax> tick{};
+    std::array<uint8_t, kMax> change{};
+    uint8_t count = 0;
+    bool has(int c) const { for (int i = 0; i < count; ++i) if (change[i] == c) return true; return false; }
+    void add(int c, int t) { if (count < kMax && !has(c)) { change[count] = (uint8_t)c; tick[count++] = t; } }
+    bool operator==(Activations const&) const = default;
+};
 
 class World {
 public:
     std::vector<Object> objects;
-    // Optional recording of everything that is not static. moving[i] marks objects that must
-    // be looked up in `timeline[tick - timelineStart]`; objects missing there are switched off.
-    std::vector<char> moving;
-    std::vector<std::vector<Placement>> timeline;
-    int timelineStart = 0;
+    // Recording of objects that move, turn or get toggled; empty for the others.
+    std::vector<Track> tracks;
+    std::vector<std::vector<Effect>> effects;
+    struct Change { int settled = 0; };  // steps after which nothing moves any more
+    std::vector<Change> changes;
+    bool vertical = false;               // the player may move vertically: also sort objects by y
 
     void build();
-    template <class F> void nearby(float x, float reach, int tick, F&& f) const {
-        if (!columns.empty()) {
-            int a = columnOf(x - reach), b = columnOf(x + reach);
+    // Calls f for every object around x (around y for vertical movement, with the object turned into
+    // the player's frame).
+    template <class F> void nearby(float at, float reach, int tick, Activations const& acts, bool sideways, F&& f) const {
+        auto visit = [&](Grid const& grid, bool moves) {
+            if (grid.cells.empty()) return;
+            const int a = grid.cellOf(at - reach), b = grid.cellOf(at + reach);
             for (int c = a; c <= b; ++c)
-                for (int i : columns[c]) {
-                    // Wide objects sit in several columns: report them only once.
-                    int first = columnOf(objects[i].x - extent(objects[i]));
-                    if (c == a || first == c) f(objects[i]);
+                for (auto const& [i, first] : grid.cells[c]) {
+                    if (c != a && first != c) continue; // wide objects sit in several cells: once is enough
+                    if (!moves) {
+                        if (sideways) f(static_cast<Object const&>(turned(objects[i]))); else f(objects[i]);
+                        continue;
+                    }
+                    Object o = objects[i];
+                    if (!place(i, tick, acts, o)) continue;
+                    if (sideways) o = turned(o);
+                    if (at - reach > o.x + extent(o) || at + reach < o.x - extent(o)) continue;
+                    f(static_cast<Object const&>(o));
                 }
-        }
-        if (timeline.empty()) return;
-        int t = tick - timelineStart;
-        if (t < 0) t = 0;
-        if (t >= (int)timeline.size()) t = (int)timeline.size() - 1;
-        for (auto const& p : timeline[t]) {
-            Object o = objects[p.object];
-            o.x = p.x; o.y = p.y; o.angle = p.angle;
-            f(static_cast<Object const&>(o));
-        }
+        };
+        visit(fixed[sideways], false);
+        visit(moving[sideways], true);
     }
+    // Mirrored at the diagonal: what was up is now to the right.
+    static Object turned(Object o);
 
 private:
-    static constexpr float kColumn = 60.f;
-    std::vector<std::vector<int>> columns;
-    float originX = 0;
+    static constexpr float kCell = 60.f;
+    struct Grid {
+        std::vector<std::vector<std::pair<int, int>>> cells; // object, its first cell
+        float origin = 0;
+        int cellOf(float x) const {
+            int c = (int)((x - origin) / kCell);
+            return c < 0 ? 0 : c >= (int)cells.size() ? (int)cells.size() - 1 : c;
+        }
+    };
+    Grid fixed[2], moving[2]; // by x, by y
     static float extent(Object const& o);
-    int columnOf(float x) const {
-        int c = (int)((x - originX) / kColumn);
-        return c < 0 ? 0 : c >= (int)columns.size() ? (int)columns.size() - 1 : c;
-    }
+    bool place(int i, int tick, Activations const& acts, Object& o) const;
 };
 
+// Player coordinates are relative to the direction of movement: x along it, y across it. They
+// equal the level's coordinates, or are swapped while the gameplay is rotated ("sideways").
 struct Player {
     float x = 0, y = 105;
     double vy = 0;                 // units per 1/60 s before the 0.9 time factor, up is positive
@@ -105,6 +154,14 @@ struct Player {
     bool buffered = false;         // button counts as held for the physics
     bool fresh = false;            // click not consumed by an orb or a jump yet
     bool dashing = false, robotReleased = false, onSlope = false, dead = false;
+    bool left = false;             // moves towards smaller x
+    bool sideways = false;
+    bool noHold = false;           // inside a block that stops repeated jumps
+    float anchor = 0;              // y at which the gameplay was rotated
+
+    float worldX() const { return sideways ? y : x; }
+    float worldY() const { return sideways ? x : y; }
+    float ahead() const { return left ? -1.f : 1.f; }
 
     float half() const { return mode == Mode::Wave ? (mini ? 3.f : 5.f) : (mini ? 9.f : 15.f); }
     float dir() const { return flipped ? -1.f : 1.f; }
@@ -113,11 +170,13 @@ struct Player {
 struct State {
     Player p1, p2;
     bool dual = false;
+    uint8_t turns = 0;             // how often the direction of movement has changed
+    Activations acts;
     bool dead() const { return p1.dead || (dual && p2.dead); }
 };
 
 // What a step did that defines the type of play.
-enum class EventKind : uint8_t { None, Jump, Flip, SpiderJump, Orb, Pad, Teleport, Route };
+enum class EventKind : uint8_t { None, Jump, Flip, SpiderJump, Orb, Pad, Teleport, Route, Trigger };
 struct Event { EventKind kind = EventKind::None; int id = 0;
     bool operator==(Event const& o) const { return kind == o.kind && id == o.id; } };
 
@@ -146,13 +205,15 @@ public:
     static void corridor(Player& p, float portalY, bool noBounds, bool dual);
 
 private:
-    void advance(Player& p, bool button, int tick, StepInfo& info) const;
-    void jumpAndGravity(Player& p, int tick, StepInfo& info) const;
+    void advance(State& s, Player& p, bool button, int tick, StepInfo& info) const;
+    void jumpAndGravity(State& s, Player& p, int tick, StepInfo& info) const;
     void collide(State& s, Player& p, int tick, StepInfo& info) const;
-    void orb(Player& p, Object const& o, int tick, StepInfo& info) const;
-    void pad(Player& p, Object const& o, int tick, StepInfo& info) const;
+    void orb(State& s, Player& p, Object const& o, int tick, StepInfo& info) const;
+    void pad(State& s, Player& p, Object const& o, int tick, StepInfo& info) const;
     void portal(State& s, Player& p, Object const& o, StepInfo& info) const;
-    void spider(Player& p, int tick) const;
+    void spider(State& s, Player& p, int tick) const;
+    static void turnAround(State& s, Player& p);
+    void rotate(State& s, Player& p, Object const& o) const;
 };
 
 } // namespace gdp

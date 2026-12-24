@@ -5,14 +5,14 @@
 namespace gdp {
 
 const char* factorName(Factor f) {
-    static const char* names[] = {"Precision", "Consistency", "Speed", "Rhythm", "Reading", "Traps", "Endurance"};
+    static const char* names[] = {"Precision", "Consistency", "Speed", "Rhythm", "Reading", "Traps", "Endurance", "Nerves"};
     return names[(int)f];
 }
 
 namespace {
 
 // Which parts of the model to apply, for splitting the rating into factors.
-struct Parts { bool on[(int)Factor::Count] = {true, true, true, true, true, true, true}; };
+struct Parts { bool on[(int)Factor::Count] = {true, true, true, true, true, true, true, true}; };
 
 // `skill` is averagePerson / c.
 double logPass(InputLoad const& in, double skill, Parts const& parts, DifficultyOptions const& o) {
@@ -21,11 +21,13 @@ double logPass(InputLoad const& in, double skill, Parts const& parts, Difficulty
     double spread = rhythm && reading ? in.cueBoth : rhythm ? in.cueRhythm : reading ? in.cueReading : in.cue;
     if (on(Factor::Speed)) spread = std::hypot(spread, in.motor);
     if (on(Factor::Endurance)) spread *= in.endurance;
+    if (on(Factor::Nerves)) spread *= in.nerves;
     if (reading) spread *= in.second;
     const double sigma = spread * o.averagePerson / skill;
     double p = std::erf(in.window / (2 * std::sqrt(2.0) * sigma));
     // Lapses shrink with skill (assumed: in the same proportion as the timing error).
-    if (on(Factor::Consistency)) p *= 1 - std::min(0.5, o.lapse / skill * (on(Factor::Traps) ? 1 + o.trapWeight * in.trap : 1));
+    if (on(Factor::Consistency)) p *= 1 - std::min(0.5, o.lapse / skill
+        * (on(Factor::Traps) ? 1 + o.trapWeight * in.trap : 1) * (reading ? 1 + o.orbLapse * in.confusing : 1));
     return std::log(std::max(p, 1e-12));
 }
 
@@ -58,10 +60,9 @@ double passChance(Difficulty const& d, double c, DifficultyOptions const& o) {
     return std::exp(sum);
 }
 
-Difficulty rate(Group const& g, SearchResult const& result, Physics const& physics, float endX, DifficultyOptions const& o) {
+Difficulty rate(Group const& g, SearchResult const& result, Physics const& physics, DifficultyOptions const& o) {
     Difficulty d;
-    int steps = 0;
-    while (steps + 1 < (int)g.path.size() && g.path[steps].x < endX) ++steps;
+    const int steps = std::min(g.steps, (int)g.path.size() - 1);
 
     std::vector<double> presses;
     for (auto const& in : g.inputs) if (in.press && in.tick < steps) presses.push_back((double)in.tick / kTps);
@@ -111,6 +112,17 @@ Difficulty rate(Group const& g, SearchResult const& result, Physics const& physi
         double recent = 0;
         for (double t : presses) recent += t < l.time && l.time - t <= 30;
         l.endurance = 1 / (1 - o.tapFatigue * std::min(1.0, recent / (30 * o.tapRate)));
+
+        l.nerves = std::exp(o.nerve * (o.startTime + l.time));
+
+        // Orbs have to be hit in the air, and gravity turns the picture around.
+        size_t event = 0; // routes have no time of their own
+        for (auto const& e : g.events) {
+            if (e.kind == EventKind::Route) continue;
+            if (event >= g.eventTicks.size()) break;
+            if (std::abs(g.eventTicks[event++] - in.tick) <= 2 && e.kind == EventKind::Orb) l.confusing = 1;
+        }
+        if (g.path[in.tick].flipped) l.confusing += 0.5;
 
         // Traps: share of the ways of playing that look fine here although they are already lost.
         double trap = 0; int count = 0;

@@ -1,4 +1,5 @@
 #include "../src/core/Difficulty.hpp"
+#include <algorithm>
 #include <cstdio>
 #include <random>
 #include <set>
@@ -27,7 +28,7 @@ static void show(const char* name, SearchResult const& r) {
     printf("%-14s %5.2fs nodes=%d ticks=%d groups=%zu%s unconfirmed=%d%s\n", name, r.seconds, r.nodes, r.ticks, r.groups.size(), r.complete ? "" : "+", r.unconfirmed, r.coarse ? " coarse" : "");
     for (size_t i = 0; i < r.groups.size() && i < 6; ++i) {
         auto& g = r.groups[i];
-        Difficulty d = rate(g, r, Physics{}, g.path.back().x - 60);
+        Difficulty d = rate(g, r, Physics{});
         printf("   #%zu D=%.1f L24=%.1f peak=%.1f [", i, d.rating, d.precision24h, d.peak);
         for (double v : d.share) printf("%.1f ", v);
         printf("] ");
@@ -46,7 +47,7 @@ static void checkGroups(const char* name, Simulator const& sim, Section const& s
         for (auto& in : g.inputs) if (in.press) { CHECK(in.tick - lastPress >= 16, "%s gap %d", name, in.tick - lastPress); lastPress = in.tick; }
         State st = s.start; // replay
         for (size_t i = 1; i < g.path.size(); ++i) sim.step(st, g.path[i].button, s.startTick + (int)i - 1);
-        CHECK(!st.dead() && st.p1.x >= s.endX, "%s replay x=%f", name, st.p1.x);
+        CHECK(!st.dead() && s.reached(st), "%s replay x=%f", name, st.p1.x);
     }
 }
 // Random plays that survive must be covered: same clicks, with timings inside a known type.
@@ -57,10 +58,10 @@ static void randomCover(const char* name, Simulator const& sim, Section const& s
     int wins = 0, missing = 0;
     for (int t = 0; t < tries; ++t) {
         State st = s.start; bool b = false; std::vector<std::pair<int, int>> w;
-        for (int i = 0; i < 6000 && !st.dead() && st.p1.x < s.endX + 60; ++i) {
+        for (int i = 0; i < 6000 && !st.dead() && !s.reached(st, 60); ++i) {
             if (u(rng) < flip) b = !b;
             StepInfo info; sim.step(st, b, i, &info);
-            if (st.p1.x < s.endX - 25) for (int e = 0; e < info.count; ++e) w.push_back({(int)info.events[e].kind, info.events[e].id});
+            if (!s.reached(st, -25)) for (int e = 0; e < info.count; ++e) w.push_back({(int)info.events[e].kind, info.events[e].id});
         }
         if (st.dead()) continue;
         ++wins; if (!known.count(w)) ++missing;
@@ -96,9 +97,43 @@ int main(int argc, char** argv) {
     { Level l; l.block(8, 0); l.block(8, 1); l.block(8, 2); run("robot", l, section(12, Mode::Robot)); }
     { Level l; for (int x = 8; x < 11; ++x) { auto& o = l.add(Kind::Slope, x, x - 8, 30, 30); o.slopeUp = true; } for (int x = 11; x < 14; ++x) l.block(x, 2); run("slope", l, section(20), 10000); }
     { Level l; auto& d = l.add(Kind::Dual, 4, 3, 30, 90); (void)d; l.spike(9, 0); l.spike(15, 9); run("dual", l, section(20)); }
+    // Every way through must use the trigger, and does so in the exact simulation.
+    auto needs = [&](const char* name, SearchResult const& r, EventKind kind) {
+        for (auto& g : r.groups) CHECK(std::any_of(g.events.begin(), g.events.end(), [&](Event const& e) { return e.kind == kind; }), "%s", name);
+    };
+    auto change = [](Level& l, Object& o, int settled) { o.change = (int)l.w.changes.size(); l.w.changes.push_back({settled}); return o.change; };
+    { // a trigger orb that switches a wall off
+        Level l; int c = change(l, l.add(Kind::TriggerOrb, 8, 2, 36, 36), 0); l.wall(14, 0, 40);
+        l.w.effects.resize(l.w.objects.size());
+        for (size_t i = 1; i < l.w.objects.size(); ++i) { Effect e{c, {}}; e.track.push(0, {0, 0, 0, -1}); l.w.effects[i].push_back(e); }
+        needs("trigger orb", run("trigger orb", l, section(18), 40000, 0.03), EventKind::Trigger); }
+    { // touching a trigger in the air slowly pulls long spikes into the ground
+        Level l; int c = change(l, l.add(Kind::TouchTrigger, 7, 2, 30, 30), 80); for (int x = 14; x < 22; ++x) l.spike(x, 0);
+        l.w.effects.resize(l.w.objects.size());
+        for (size_t i = 1; i < l.w.objects.size(); ++i) { Effect e{c, {}}; for (int t = 0; t <= 80; ++t) e.track.push(t, {0, -t * .5f, 0, 0}); l.w.effects[i].push_back(e); }
+        needs("touch trigger", run("touch trigger", l, section(26)), EventKind::Trigger); }
+    { // turn around and run back over the same spike
+        Level l; l.spike(9, 0); l.add(Kind::Reverse, 16, 5, 30, 300); auto s = section(4); s.endLeft = true; s.endTurns = 1;
+        auto r = run("reverse", l, s); for (auto& g : r.groups) CHECK(g.path.back().x < 130, "%f", g.path.back().x); }
+    { // up along a wall on the right, with a spike on it
+        Level l; auto& o = l.add(Kind::Rotate, 12, 0, 30, 60); o.toSideways = true; o.toFlipped = true;
+        l.wall(15, 0, 40); l.add(Kind::Hazard, 14, 14, 12, 6); l.w.vertical = true;
+        auto s = section(0); s.endX = 90 + 22 * 30; s.endSideways = true; s.endTurns = 1;
+        auto r = run("rotated", l, s); for (auto& g : r.groups) CHECK(g.path.back().x > 340 && g.path.back().y > 700, "end"); }
+    { // the only way over the spikes is an orb that teleports past them
+        Level l; for (int x = 9; x < 20; ++x) l.spike(x, 0); auto& o = l.add(Kind::TeleportOrb, 8, 2, 36, 36); o.exitX = 640; o.exitY = 180; o.hasExit = true;
+        needs("teleport orb", run("teleport orb", l, section(26), 40000, 0.03), EventKind::Orb); }
+    { // long spikes under an updraft
+        Level l; for (int x = 9; x < 16; ++x) { l.spike(x, 0); auto& o = l.add(Kind::Force, x, 4, 30, 270); o.forceY = 1.1f; }
+        run("force blocks", l, section(20)); }
+    { // a wave may slide along a wall only inside a slide block
+        Level l; for (int x = 6; x < 12; ++x) { l.wall(x, 0, 3); l.wall(x, 4, 9); } auto blocked = [&] { Simulator sim(l.w); l.w.build(); return !findPlays(sim, section(16, Mode::Wave)).reachable; };
+        CHECK(blocked(), "closed"); }
+    { Level l; for (int x = 6; x < 12; ++x) { l.wall(x, 0, 0); l.add(Kind::SlideBlock, x, 1, 30, 60); l.wall(x, 2, 9); }
+      run("slide block", l, section(16, Mode::Wave), 20000, 0.05); }
     { // block that rises out of the ground: static at first, then a wall
-        Level l; l.block(10, 0); l.spike(10, 1); l.w.moving = {1, 1};
-        for (int t = 0; t < 2000; ++t) l.w.timeline.push_back({{0, 315, 45 + std::min(60.f, t * .2f), 0}, {1, 315, 75 + std::min(60.f, t * .2f), 0}});
+        Level l; l.block(10, 0); l.spike(10, 1); l.w.tracks.resize(2);
+        for (int t = 0; t < 2000; ++t) for (int i = 0; i < 2; ++i) l.w.tracks[i].push(t, {315, 105 + i * 30 + std::min(60.f, t * .2f) - 60 , 0});
         run("moving", l, section(14)); }
     { // long mixed level for speed
         Level l; for (int k = 0; k < 14; ++k) { l.spike(10 + k * 9, 0); l.spike(11 + k * 9, 0); if (k % 3 == 1) { l.block(14 + k * 9, 0); l.block(15 + k * 9, 0); } }
@@ -110,7 +145,7 @@ int main(int argc, char** argv) {
         auto rated = [&](auto build, float end, Mode m = Mode::Cube) {
             Level l; build(l); l.w.build(); Simulator sim(l.w); auto s = section(end, m);
             auto r = findPlays(sim, s); double best = 1e9;
-            for (auto& g : r.groups) best = std::min(best, rate(g, r, sim.physics, s.endX).rating);
+            for (auto& g : r.groups) best = std::min(best, rate(g, r, sim.physics).rating);
             return best;
         };
         auto spikes = [](int width, int count, float gap = 10) { return [=](Level& l) { for (int k = 0; k < count; ++k) for (int i = 0; i < width; ++i) l.spike(8 + k * gap + i, 0); }; };

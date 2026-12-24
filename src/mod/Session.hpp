@@ -1,6 +1,6 @@
 // One playtest of the open level: scan the part, search on a worker thread, replay the plays.
 #pragma once
-#include "../core/Difficulty.hpp"
+#include "../core/Gameplay.hpp"
 #include <Geode/Geode.hpp>
 #include <atomic>
 #include <map>
@@ -12,6 +12,7 @@
 struct RatedGroup {
     gdp::Group play;
     gdp::Difficulty difficulty;
+    gdp::Gameplay gameplay;
     enum class Check { None, Passed, Died } check = Check::None;
     float checkPercent = 0;     // where the game's own physics killed the play
     float drift = 0;            // largest height difference between simulation and game
@@ -65,7 +66,8 @@ public:
 private:
     struct Job {
         gdp::World world; gdp::Physics physics; gdp::Section section; int minPressGap = 16; gdp::SearchOptions options; gdp::DifficultyOptions rating;
-        gdp::SearchResult result; std::vector<gdp::Difficulty> difficulties;
+        gdp::SearchResult result; std::vector<gdp::Difficulty> difficulties; std::vector<gdp::Gameplay> gameplay;
+        std::string song; double songStart = 0; // file and second at which the part starts
         std::atomic<float> progress{0}; std::atomic<bool> cancel{false}, done{false};
     };
     std::shared_ptr<Job> m_job;
@@ -104,4 +106,5 @@ private:
     void startSearch();
     void press(PlayLayer* layer, bool down);
     void joinWorker();
+    void logMarks(PlayLayer* layer);      // one line per analysis, to tune the marks later
 };

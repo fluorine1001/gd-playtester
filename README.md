@@ -23,7 +23,8 @@ play through a part of a level, lets you watch each one, and rates how hard it i
   orbs, or the same route for ship, UFO, wave and swing. Timings of one type form one unbroken range.
   Plays that need more than 15 clicks per second (two presses less than 1/15 s apart) are left out;
   the limit is a setting. Every listed play is simulated again from start to end without merging.
-* **Difficulty** - see below.
+* **Difficulty**, **Gameplay** - see below.
+* **Song** - finds the notes in the level's song, for the sync mark.
 
 `src/mod` is the Geode side: scanning, replaying, the window.
 
@@ -62,6 +63,34 @@ k = 0.0014-0.0016 per second for the 24 h precision and 0.002-0.0026 for this ra
 is matched best around 0.0015 (24 h precision, correlation 0.92 -> 0.96) and 0.0015-0.003 (this rating, 0.90 -> 0.92).
 The default is 0.002, a loss of 11 % per minute; it is a setting. Resampling the 15 levels moves the best value between
 0 and 0.006, so it is an estimate, and it comes from extreme demons only.
+
+## The gameplay marks
+
+*Gameplay* above the graph shows how well the selected type of play is made, one mark per element. 10 is the best
+that can be reached. Tap a mark to see it over the part. The marks stand apart from the difficulty: hard is not bad.
+
+| Mark | 10 means | Lowered by | Idea from | Assumed |
+| --- | --- | --- | --- | --- |
+| Sync | every click on a note | clicks off the notes; 0 is what random clicks would get. Not shown without a song or when notes are everywhere | [Making Sync](https://www.gdcreatorschool.com/docs/guides/gameplay-1/making-sync/); musicians notice an offset of 102 ms on average (PLoS ONE 9(2) e87176) | 40 ms spread, notes of all strengths count the same |
+| Flow | each click follows from the last | sudden changes of pace, odd gaps, holds without a rest | [Click Patterns](https://www.gdcreatorschool.com/docs/guides/gameplay-1/making-click-patterns/) | the limits: more than twice the pace, a rest of 70 ms |
+| Readability | as much time to look as at normal speed | high speed, clicks right after portals | [layout course, part 2](https://gall.dcinside.com/mgallery/board/view/?id=geometrydash&no=30427) (Korean) | the scale. Decoration cannot be judged |
+| Fairness | a death is the player's fault | ways that look fine but are already lost; clicks where a slightly bigger slip lives and a smaller one dies | [Fairness](https://www.gdcreatorschool.com/docs/guides/gameplay-2/pacing-3-fairness/), [Pacing](https://www.gdcreatorschool.com/docs/guides/gameplay-2/pacing-1-basics/) | slips up to 50 ms |
+| Balance | the same difficulty everywhere | choke points | [Pacing](https://www.gdcreatorschool.com/docs/guides/gameplay-2/pacing-1-basics/) | the formula |
+| Variety | no pattern returns within 10 s | repetition | [Click Patterns](https://www.gdcreatorschool.com/docs/guides/gameplay-1/making-click-patterns/) | the 10 s. New compared with *other levels* is not measured |
+| Fun | all of the above, and two clicks per second | anything above, and empty stretches | see below | equal weights |
+
+### What is known about fun
+
+* 9,951 demons on GDDL have an enjoyment vote (list saved by Starmeter): mean 6.8 of 10, standard deviation 1.1.
+  Their tier explains 0.2 % of the differences, so difficulty is not part of the mark.
+* Levels of the same creator resemble each other (intraclass correlation 0.33), those with the same song less (0.16).
+  So the making of a level matters, but also looks and music, which are not measured here.
+* In a study of Mario levels the number of enemies went best with enjoyment (rank correlation 0.42), which is why having
+  little to do lowers the mark. Two people agree only to 0.45 on enjoyment, against 0.80 on difficulty (Summerville et al. 2017).
+
+The mark for fun has **not** been compared with votes yet: that takes these marks for levels that have votes. Every
+analysis adds a line to `gameplay.csv` in the mod's save folder; with a few dozen demons in it the weights can be fitted
+to GDDL's enjoyment. Until then use it to compare versions of a part, not as a predicted vote.
 
 ## Limits
 

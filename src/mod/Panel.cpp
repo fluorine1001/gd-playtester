@@ -130,7 +130,7 @@ void Panel::refresh() {
         std::string line = busy ? "Searching..." : !s.message.empty() ? s.message : "Pick a start and an end, then press Analyze.";
         m_status = text(line, "bigFont.fnt", .35f, {kGraph.getMidX(), kGraph.getMidY()}, {.5f, .5f}, kGraph.size.width - 16);
     } else {
-        buildList(); buildGraph(); buildDetails();
+        buildList(); buildGraph(); buildTabs(); s_gameplay ? buildMarks() : buildDetails();
     }
 
     // Bottom row
@@ -275,10 +275,11 @@ void Panel::buildGraph() {
     auto const& chosen = s.groups[s.selected];
 
     // The scale follows the selected type; harder ones are cut off at the top.
-    float top = std::max(10.f, chosen.difficulty.peak * 1.15f);
+    float top = s_gameplay ? 10.f : std::max(10.f, chosen.difficulty.peak * 1.15f);
     const float unit = std::pow(10.f, std::floor(std::log10(top / 3)));
     float step = unit;
-    for (float m : {1.f, 2.f, 5.f, 10.f}) if (top / (unit * m) <= 4) { step = unit * m; break; }
+    if (s_gameplay) step = 5;
+    else for (float m : {1.f, 2.f, 5.f, 10.f}) if (top / (unit * m) <= 4) { step = unit * m; break; }
     const int last = std::max(1, (int)chosen.difficulty.curve.size() - 1);
     const float from = s.percentAt(0), to = std::max(from + .01f, s.percentAt(last));
     auto place = [&](float percent, float value) {
@@ -296,10 +297,11 @@ void Panel::buildGraph() {
     }
 
     auto curve = [&](RatedGroup const& g, ccColor4F color, float width, bool fill) {
-        auto const& c = g.difficulty.curve;
+        auto const& c = s_gameplay ? g.gameplay.marks[s_element].curve : g.difficulty.curve;
+        const int ticks = s_gameplay ? gdp::Gameplay::kStride : 1; // steps per value
         const int stride = std::max(1, (int)c.size() / 220);
         for (int i = stride; i < (int)c.size(); i += stride) {
-            CCPoint a = place(s.percentAt(i - stride), c[i - stride]), b = place(s.percentAt(i), c[i]);
+            CCPoint a = place(s.percentAt((i - stride) * ticks), c[i - stride]), b = place(s.percentAt(i * ticks), c[i]);
             if (fill) {
                 CCPoint quad[] = {{a.x, plot.getMinY()}, a, b, {b.x, plot.getMinY()}};
                 ccColor4F soft = color; soft.a = .25f;
@@ -319,8 +321,72 @@ void Panel::buildGraph() {
         const float ease = std::clamp((in.window() - 1) / 20.f, 0.f, 1.f), x = place(s.percentAt(in.tick), 0).x;
         draw->drawSegment({x, plot.getMinY()}, {x, plot.getMinY() + (in.press ? 7.f : 4.f)}, .5f, {1, .25f + .75f * ease, .2f + .8f * ease, 1});
     }
-    text("Momentary difficulty", "goldFont.fnt", .35f, {kGraph.origin.x + 8, kGraph.getMaxY() - 8});
-    text(fmt::format("Peak {:.1f} at {:.1f}%", chosen.difficulty.peak, s.percentAt(chosen.difficulty.peakTick)), "chatFont.fnt", .5f, {kGraph.getMaxX() - 8, kGraph.getMaxY() - 8}, {1, .5f});
+    std::string note = fmt::format("Peak {:.1f} at {:.1f}%", chosen.difficulty.peak, s.percentAt(chosen.difficulty.peakTick));
+    if (s_gameplay) {
+        auto const& mark = chosen.gameplay.marks[s_element];
+        char const* name = gdp::elementName((gdp::Element)s_element);
+        note = mark.known ? fmt::format("{}: lowest at {:.1f}%", name, s.percentAt(mark.worstTick))
+             : (gdp::Element)s_element == gdp::Element::Sync ? "Sync: no song or too few clicks" : fmt::format("{}: too few clicks", name);
+    }
+    text(note, "chatFont.fnt", .5f, {kGraph.getMaxX() - 8, kGraph.getMaxY() - 8}, {1, .5f});
+}
+
+void Panel::buildTabs() {
+    float x = kGraph.origin.x + 8;
+    for (bool gameplay : {false, true}) {
+        auto label = CCLabelBMFont::create(gameplay ? "Gameplay" : "Difficulty", "goldFont.fnt");
+        label->setScale(.35f);
+        if (gameplay != s_gameplay) label->setOpacity(110);
+        auto item = CCMenuItemExt::createSpriteExtra(label, [this, gameplay](auto) { later([this, gameplay] { s_gameplay = gameplay; refresh(); }); });
+        const float width = label->getScaledContentSize().width;
+        item->setPosition({x + width / 2, kGraph.getMaxY() - 8});
+        m_menu->addChild(item);
+        x += width + 10;
+    }
+}
+
+// The marks for the gameplay, each out of 10. Tapping one shows it in the graph.
+void Panel::buildMarks() {
+    auto& s = Session::get();
+    auto const& marks = s.groups[s.selected].gameplay.marks;
+    constexpr int kColumns = 4;
+    const float width = (kDetails.size.width - 8) / kColumns, height = (kDetails.size.height - 6) / 2;
+    for (int e = 0; e < (int)gdp::Element::Count; ++e) {
+        auto const& mark = marks[e];
+        const float share = mark.known ? (float)(mark.value / 10) : 0;
+        const ccColor3B color{(GLubyte)(255 * std::min(1.f, 2 - 2 * share)), (GLubyte)(255 * std::min(1.f, .3f + 1.2f * share)), 70};
+        auto cell = CCNode::create();
+        cell->setContentSize({width - 4, height - 3});
+        if (e == s_element) {
+            auto bg = NineSlice::create("square02b_001.png");
+            bg->setScaleMultiplier(.25f);
+            bg->setContentSize(cell->getContentSize());
+            bg->setPosition(cell->getContentSize() / 2);
+            bg->setColor({130, 70, 35});
+            cell->addChild(bg);
+        }
+        auto add = [&](std::string const& t, char const* font, float scale, CCPoint at, CCPoint anchor, float limit) {
+            auto l = CCLabelBMFont::create(t.c_str(), font);
+            l->setAnchorPoint(anchor); l->setPosition(at);
+            l->limitLabelWidth(limit, scale, .1f);
+            cell->addChild(l, 1);
+        };
+        const float right = width - 8;
+        add(gdp::elementName((gdp::Element)e), "chatFont.fnt", .48f, {4, height - 12}, {0, .5f}, right - 26);
+        add(mark.known ? fmt::format("{:.1f}", mark.value) : "-", "goldFont.fnt", .38f, {right, height - 12}, {1, .5f}, 22);
+        auto back = CCLayerColor::create({0, 0, 0, 110}, right - 4, 4);
+        back->setPosition({4, 4});
+        cell->addChild(back, 1);
+        if (share > 0) {
+            auto bar = CCLayerColor::create({color.r, color.g, color.b, 255}, (right - 4) * share, 4);
+            bar->setPosition({4, 4});
+            cell->addChild(bar, 2);
+        }
+        auto item = CCMenuItemExt::createSpriteExtra(cell, [this, e](auto) { later([this, e] { s_element = e; refresh(); }); });
+        item->m_scaleMultiplier = 1.04f;
+        item->setPosition({kDetails.origin.x + 4 + width * (e % kColumns + .5f), kDetails.getMaxY() - 3 - height * (e / kColumns + .5f)});
+        m_menu->addChild(item);
+    }
 }
 
 void Panel::buildDetails() {

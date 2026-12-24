@@ -1,7 +1,10 @@
 #include "Session.hpp"
 #include "Panel.hpp"
+#include "../core/Song.hpp"
 #include <algorithm>
 #include <cmath>
+#include <filesystem>
+#include <fstream>
 #include <set>
 
 using namespace geode::prelude;
@@ -115,6 +118,47 @@ void readPlace(GameObject* obj, float& x, float& y, float& w, float& h, float& a
     CCRect const& r = obj->getObjectRect();
     x = r.getMidX(); y = r.getMidY(); w = r.size.width; h = r.size.height;
     angle = 0;
+}
+
+// Where the game plays the level's song from; empty if there is no file.
+std::string songFile(GJGameLevel* level) {
+    std::string path;
+    if (level->m_songID > 0) {
+        auto music = MusicDownloadManager::sharedState();
+        if (!music->isSongDownloaded(level->m_songID)) return "";
+        path = std::string(music->pathForSong(level->m_songID));
+    } else path = std::string(level->getAudioFileName());
+    return std::string(CCFileUtils::sharedFileUtils()->fullPathForFilename(path.c_str(), false));
+}
+
+// Notes of the song from `start` for `length` seconds, relative to `start`. A little more is read
+// on both sides to know how dense the music is.
+std::vector<double> readOnsets(std::string const& path, double start, double length) {
+    std::vector<double> onsets;
+    FMOD::Sound* sound = nullptr;
+    if (path.empty() || FMODAudioEngine::sharedEngine()->m_system->createSound(path.c_str(), FMOD_OPENONLY | FMOD_ACCURATETIME, nullptr, &sound) != FMOD_OK || !sound) return onsets;
+    float rate = 0; int channels = 0, bits = 0; unsigned int total = 0;
+    FMOD_SOUND_FORMAT format = FMOD_SOUND_FORMAT_NONE;
+    sound->getDefaults(&rate, nullptr);
+    sound->getFormat(nullptr, &format, &channels, &bits);
+    sound->getLength(&total, FMOD_TIMEUNIT_PCM);
+    const double from = std::max(0.0, start - 5), to = std::min(rate > 0 ? total / (double)rate : 0, start + length + 5);
+    const bool whole = format == FMOD_SOUND_FORMAT_PCM16, real = format == FMOD_SOUND_FORMAT_PCMFLOAT;
+    if ((whole || real) && channels > 0 && to > from && sound->seekData((unsigned)(from * rate)) == FMOD_OK) {
+        const size_t frame = (size_t)channels * (whole ? 2 : 4), frames = (size_t)((to - from) * rate);
+        std::vector<char> raw(frame * frames);
+        unsigned int got = 0;
+        sound->readData(raw.data(), (unsigned)raw.size(), &got); // also reports the end of the file as an error
+        std::vector<float> mono(got / frame, 0.f);
+        for (size_t i = 0; i < mono.size(); ++i) for (int c = 0; c < channels; ++c) {
+            if (whole) mono[i] += reinterpret_cast<int16_t const*>(raw.data())[i * channels + c] / 32768.f / channels;
+            else mono[i] += reinterpret_cast<float const*>(raw.data())[i * channels + c] / channels;
+        }
+        onsets = gdp::findOnsets(mono, rate);
+        for (double& t : onsets) t += from - start;
+    }
+    sound->release();
+    return onsets;
 }
 
 } // namespace
@@ -243,6 +287,8 @@ void Session::captureStart(PlayLayer* layer) {
     ph.xSpeed[s.p1.speed] = (float)(p->m_playerSpeed * p->m_speedMultiplier);
     m_startPercent = layer->getCurrentPercent();
     m_job->rating.startTime = layer->m_gameState.m_levelTime;
+    m_job->song = songFile(layer->m_level);
+    m_job->songStart = layer->m_gameState.m_levelTime + layer->m_levelSettings->m_songOffset;
 }
 
 void Session::collectObjects(PlayLayer* layer) {
@@ -255,10 +301,11 @@ void Session::collectObjects(PlayLayer* layer) {
     // The end position is only known as a percentage, so take a generous range for now.
     const float to = m_job->section.start.p1.x + (m_endPercent - m_startPercent) / 100.f * layer->m_levelLength * 1.6f + 1500;
     // A player who can turn may come back to anything.
-    bool turns = m_job->section.start.p1.left || world.vertical;
+    bool turns = m_job->section.start.p1.left || world.vertical, songTriggers = false;
     for (auto obj : CCArrayExt<GameObject*>(layer->m_objects)) {
         if (!obj) continue;
         turns |= obj->m_objectID == 1917 || obj->m_objectID == 2900;
+        songTriggers |= obj->m_objectID == 1934;
         if (auto effect = typeinfo_cast<EffectGameObject*>(obj)) turns |= effect->m_isReverse;
     }
     for (auto obj : CCArrayExt<GameObject*>(layer->m_objects)) {
@@ -320,6 +367,7 @@ void Session::collectObjects(PlayLayer* layer) {
         if (moves) m_moving.push_back({obj, index});
         if (o.kind == Kind::TriggerOrb || o.kind == Kind::TouchTrigger) m_sources.push_back({obj, index});
     }
+    if (songTriggers) found.insert("song triggers (sync)");
     notes.assign(found.begin(), found.end());
 }
 
@@ -544,9 +592,13 @@ void Session::startSearch() {
         sim.physics = job->physics;
         sim.minPressGap = job->minPressGap;
         job->result = gdp::findPlays(sim, job->section, job->options, [&](float f) { job->progress = f * 0.95f; }, &job->cancel);
+        int steps = 0;
+        for (auto const& g : job->result.groups) steps = std::max(steps, g.steps);
+        const auto onsets = steps && !job->cancel ? readOnsets(job->song, job->songStart, (double)steps / gdp::kTps) : std::vector<double>{};
         for (auto const& g : job->result.groups) {
             if (job->cancel) break;
             job->difficulties.push_back(gdp::rate(g, job->result, sim.physics, job->rating));
+            job->gameplay.push_back(gdp::judge(g, job->result, job->difficulties.back(), sim, job->section, onsets));
         }
         job->progress = 1.f;
         job->done = true;
@@ -560,16 +612,32 @@ bool Session::update() {
     phase = Phase::Idle;
     auto& r = m_job->result;
     complete = r.complete; coarse = r.coarse; seconds = r.seconds;
-    for (size_t i = 0; i < r.groups.size() && i < m_job->difficulties.size(); ++i)
-        groups.push_back({std::move(r.groups[i]), std::move(m_job->difficulties[i])});
+    for (size_t i = 0; i < r.groups.size() && i < m_job->gameplay.size(); ++i)
+        groups.push_back({std::move(r.groups[i]), std::move(m_job->difficulties[i]), std::move(m_job->gameplay[i])});
     std::stable_sort(groups.begin(), groups.end(), [](RatedGroup const& a, RatedGroup const& b) { return a.difficulty.rating < b.difficulty.rating; });
     if (groups.empty()) {
         message = fmt::format("No way through. Furthest point: {:.1f}%", percentAt(r.furthestTick));
     } else {
         message = fmt::format("{}{} types in {:.1f} s", groups.size(), complete ? "" : "+", seconds);
     }
-    if (auto layer = PlayLayer::get()) drawPaths(layer);
+    if (auto layer = PlayLayer::get()) { drawPaths(layer); logMarks(layer); }
     return true;
+}
+
+void Session::logMarks(PlayLayer* layer) {
+    if (groups.empty()) return;
+    const auto path = std::filesystem::path(Mod::get()->getSaveDir().string()) / "gameplay.csv";
+    const bool fresh = !std::filesystem::exists(path);
+    std::ofstream file(path, std::ios::app);
+    if (fresh) {
+        file << "level,from,to,difficulty,engaged";
+        for (int e = 0; e < (int)gdp::Element::Count; ++e) file << ',' << gdp::elementName((gdp::Element)e);
+        file << '\n';
+    }
+    auto const& g = groups[0]; // the easiest way, which most players take
+    file << (int)layer->m_level->m_levelID << ',' << m_startPercent << ',' << m_endPercent << ',' << g.difficulty.rating << ',' << g.gameplay.engaged;
+    for (auto const& m : g.gameplay.marks) { file << ','; if (m.known) file << m.value; }
+    file << '\n';
 }
 
 void Session::togglePaths(PlayLayer* layer) { showPaths = !showPaths; drawPaths(layer); }

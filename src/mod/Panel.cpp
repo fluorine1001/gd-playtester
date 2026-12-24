@@ -1,0 +1,345 @@
+#include "Panel.hpp"
+#include "Session.hpp"
+#include <algorithm>
+#include <cmath>
+#include <map>
+
+using namespace geode::prelude;
+
+namespace {
+constexpr float kWidth = 460, kHeight = 284;
+constexpr int kRows = 6;
+const CCRect kList{12, 42, 150, 172}, kGraph{170, 108, 278, 106}, kDetails{170, 42, 278, 60};
+
+// Colours of the default player palette.
+const ccColor3B kColors[] = {{125, 255, 0}, {0, 200, 255}, {255, 185, 0}, {255, 75, 75}, {185, 110, 255}, {255, 125, 215}, {0, 255, 175}, {255, 255, 100}};
+const ccColor3B kFactorColors[] = {{0, 200, 255}, {125, 255, 0}, {255, 75, 75}, {255, 185, 0}, {185, 110, 255}, {255, 125, 0}, {200, 200, 200}};
+
+ccColor4F tint(ccColor3B c, float a = 1) { return {c.r / 255.f, c.g / 255.f, c.b / 255.f, a}; }
+
+// "Jump x3, Orb x1, Path 2": what tells this type apart from the others.
+std::string describe(gdp::Group const& g) {
+    std::vector<std::pair<std::string, int>> parts;
+    std::string route;
+    auto count = [&](char const* name) {
+        for (auto& p : parts) if (p.first == name) { ++p.second; return; }
+        parts.push_back({name, 1});
+    };
+    for (auto const& e : g.events) switch (e.kind) {
+        case gdp::EventKind::Jump: count("Jump"); break;
+        case gdp::EventKind::Flip: count("Flip"); break;
+        case gdp::EventKind::SpiderJump: count("Teleport"); break;
+        case gdp::EventKind::Orb: count("Orb"); break;
+        case gdp::EventKind::Pad: count("Pad"); break;
+        case gdp::EventKind::Teleport: count("Portal"); break;
+        case gdp::EventKind::Route: route += (route.empty() ? "" : "-") + std::to_string(e.id % 16 + 1); break; // 1 = lowest gap
+        default: break;
+    }
+    std::string out;
+    for (auto const& [name, n] : parts) out += fmt::format("{}{} x{}", out.empty() ? "" : ", ", name, n);
+    if (!route.empty()) out += fmt::format("{}Path {}", out.empty() ? "" : ", ", route);
+    return out.empty() ? (g.clicks ? "Fly" : "No clicks") : out;
+}
+} // namespace
+
+ccColor3B Panel::colorOf(int group) { return kColors[group % std::size(kColors)]; }
+
+void Panel::open() {
+    if (CCScene::get()->getChildByID("panel"_spr)) return;
+    auto panel = new Panel();
+    if (!panel->init()) { delete panel; return; }
+    panel->autorelease();
+    panel->setID("panel"_spr);
+    panel->show();
+}
+
+bool Panel::init() {
+    if (!Popup::init(kWidth, kHeight, "GJ_square01.png")) return false;
+    setTitle("Playtester", "goldFont.fnt", .75f, 17.f);
+    m_page = Session::get().selected / kRows;
+    refresh();
+    schedule(schedule_selector(Panel::tick), 0.05f);
+    return true;
+}
+
+void Panel::onClose(CCObject* sender) {
+    unschedule(schedule_selector(Panel::tick));
+    Popup::onClose(sender);
+}
+
+void Panel::tick(float) {
+    auto& s = Session::get();
+    if (s.phase == Session::Phase::Searching && m_status)
+        m_status->setString(fmt::format("Searching... {}%", (int)(s.progress() * 100)).c_str());
+    if (s.update()) refresh();
+}
+
+CCLabelBMFont* Panel::text(std::string const& str, char const* font, float scale, CCPoint at, CCPoint anchor, float maxWidth) {
+    auto label = CCLabelBMFont::create(str.c_str(), font);
+    label->setAnchorPoint(anchor);
+    label->setPosition(at);
+    label->setScale(scale);
+    if (maxWidth > 0) label->limitLabelWidth(maxWidth, scale, .1f);
+    m_content->addChild(label, 2);
+    return label;
+}
+
+CCMenuItemSpriteExtra* Panel::button(char const* caption, char const* bg, float scale, CCPoint at, std::function<void()> action, bool enabled) {
+    auto sprite = ButtonSprite::create(caption, "bigFont.fnt", bg, .8f);
+    sprite->setScale(scale);
+    auto item = CCMenuItemExt::createSpriteExtra(sprite, [this, action = std::move(action)](auto) { later(action); });
+    item->setPosition(at);
+    if (!enabled) { item->setEnabled(false); sprite->setColor({120, 120, 120}); sprite->setCascadeColorEnabled(true); }
+    m_menu->addChild(item);
+    return item;
+}
+
+void Panel::later(std::function<void()> action) {
+    queueInMainThread([self = Ref(this), action = std::move(action)] { action(); });
+}
+
+void Panel::box(CCRect area) {
+    auto bg = NineSlice::create("square02b_001.png");
+    bg->setColor({0, 0, 0});
+    bg->setOpacity(85);
+    bg->setScaleMultiplier(.4f);
+    bg->setContentSize(area.size);
+    bg->setAnchorPoint({0, 0});
+    bg->setPosition(area.origin);
+    m_content->addChild(bg);
+}
+
+void Panel::say(std::string const& t) { m_error = t; refresh(); }
+
+void Panel::refresh() {
+    if (m_content) m_content->removeFromParent();
+    m_content = CCNode::create();
+    m_content->setContentSize({kWidth, kHeight});
+    m_mainLayer->addChild(m_content, 1);
+    m_menu = CCMenu::create();
+    m_menu->setPosition({0, 0});
+    m_content->addChild(m_menu, 3);
+    m_status = nullptr; m_end = nullptr;
+
+    buildSetup();
+    box(kList); box(kGraph); box(kDetails);
+    auto& s = Session::get();
+    if (s.groups.empty()) {
+        const bool busy = s.phase == Session::Phase::Searching;
+        std::string line = busy ? "Searching..." : !s.message.empty() ? s.message : "Pick a start and an end, then press Analyze.";
+        m_status = text(line, "bigFont.fnt", .35f, {kGraph.getMidX(), kGraph.getMidY()}, {.5f, .5f}, kGraph.size.width - 16);
+    } else {
+        buildList(); buildGraph(); buildDetails();
+    }
+
+    // Bottom row
+    auto layer = PlayLayer::get();
+    const bool any = !s.groups.empty();
+    if (s.phase == Session::Phase::Searching) {
+        button("Stop", "GJ_button_06.png", .55f, {40, 23}, [this] { Session::get().stop(); refresh(); });
+    } else if (any) {
+        button("Play", "GJ_button_01.png", .55f, {40, 23}, [this, layer] { onClose(nullptr); Session::get().play(layer, Session::get().selected); });
+        button("Check all", "GJ_button_02.png", .55f, {112, 23}, [this, layer] { onClose(nullptr); Session::get().checkAll(layer); });
+        button(s.showPaths ? "Paths: on" : "Paths: off", s.showPaths ? "GJ_button_02.png" : "GJ_button_04.png", .55f, {203, 23},
+            [this, layer] { Session::get().togglePaths(layer); refresh(); });
+    }
+    std::string foot = m_error;
+    if (foot.empty() && any) {
+        foot = s.message;
+        if (!s.notes.empty()) { foot += ". Not simulated: "; for (size_t i = 0; i < s.notes.size(); ++i) foot += (i ? ", " : "") + s.notes[i]; }
+        else if (s.coarse) foot += ". Very tight gaps may be missing";
+    }
+    if (!foot.empty()) {
+        auto l = text(foot, "chatFont.fnt", .6f, {kWidth - 14, 23}, {1, .5f}, any ? 185 : 380);
+        if (!m_error.empty()) l->setColor({255, 120, 120});
+    }
+    m_error.clear();
+}
+
+void Panel::buildSetup() {
+    auto& s = Session::get();
+    auto layer = PlayLayer::get();
+    const float y = 236;
+    const bool idle = s.phase == Session::Phase::Idle;
+    text(fmt::format("Start {:.1f}%", s.startPercent()), "bigFont.fnt", .38f, {16, y}, {0, .5f}, 78);
+    button("Set here", "GJ_button_04.png", .42f, {126, y}, [this, layer] {
+        std::string error;
+        Session::get().setStart(layer, error);
+        say(error);
+    }, idle);
+    text("End", "bigFont.fnt", .38f, {172, y});
+    m_end = TextInput::create(58, "100", "bigFont.fnt");
+    m_end->setCommonFilter(CommonFilter::Float);
+    m_end->setMaxCharCount(6);
+    m_end->setString(fmt::format("{:.1f}", s.endPercent()));
+    m_end->setScale(.7f);
+    m_end->setPosition({224, y});
+    m_end->setCallback([](std::string const& value) {
+        if (auto v = numFromString<float>(value)) Session::get().setEnd(std::clamp(v.unwrap(), 0.f, 100.f));
+    });
+    m_content->addChild(m_end, 3);
+    text("%", "bigFont.fnt", .38f, {248, y});
+    button("Set here", "GJ_button_04.png", .42f, {298, y}, [this, layer] { Session::get().setEnd(layer->getCurrentPercent()); refresh(); }, idle);
+    button("Analyze", "GJ_button_01.png", .6f, {400, y}, [this, layer] {
+        std::string error;
+        // Closing first: the game has to run while the part is scanned.
+        if (layer->m_isPlatformer || Session::get().endPercent() <= Session::get().startPercent() + .05f) {
+            Session::get().analyze(layer, error);
+            say(error);
+            return;
+        }
+        onClose(nullptr);
+        Session::get().analyze(layer, error);
+    }, idle);
+}
+
+void Panel::buildList() {
+    auto& s = Session::get();
+    const int pages = ((int)s.groups.size() + kRows - 1) / kRows;
+    m_page = std::clamp(m_page, 0, pages - 1);
+    const float rowHeight = 25;
+    for (int r = 0; r < kRows; ++r) {
+        const int i = m_page * kRows + r;
+        if (i >= (int)s.groups.size()) break;
+        auto const& g = s.groups[i];
+        const float y = kList.getMaxY() - 4 - rowHeight * (r + .5f);
+
+        auto row = CCNode::create();
+        row->setContentSize({kList.size.width - 8, rowHeight - 2});
+        auto bg = NineSlice::create("square02b_001.png");
+        bg->setScaleMultiplier(.3f);
+        bg->setContentSize(row->getContentSize());
+        bg->setPosition(row->getContentSize() / 2);
+        bg->setColor(i == s.selected ? ccColor3B{190, 110, 50} : ccColor3B{130, 70, 35});
+        row->addChild(bg);
+        auto add = [&](std::string const& t, char const* font, float scale, CCPoint at, CCPoint anchor, float width, ccColor3B color) {
+            auto l = CCLabelBMFont::create(t.c_str(), font);
+            l->setAnchorPoint(anchor); l->setPosition(at); l->setColor(color);
+            l->limitLabelWidth(width, scale, .1f);
+            row->addChild(l, 1);
+        };
+        auto mark = CCLayerColor::create({colorOf(i).r, colorOf(i).g, colorOf(i).b, 255}, 4, rowHeight - 8);
+        mark->setPosition({4, 3});
+        row->addChild(mark, 1);
+        add(describe(g.play), "chatFont.fnt", .55f, {13, 16}, {0, .5f}, 88, {255, 255, 255});
+        std::string sub = fmt::format("{} click{}", g.play.clicks, g.play.clicks == 1 ? "" : "s");
+        ccColor3B subColor{215, 190, 160};
+        if (g.check == RatedGroup::Check::Passed) { sub += "  works"; subColor = {125, 255, 100}; }
+        if (g.check == RatedGroup::Check::Died) { sub += fmt::format("  dies at {:.1f}%", g.checkPercent); subColor = {255, 120, 120}; }
+        add(sub, "chatFont.fnt", .45f, {13, 7}, {0, .5f}, 95, subColor);
+        add(fmt::format("{:.1f}", g.difficulty.rating), "goldFont.fnt", .5f, {kList.size.width - 13, 12}, {1, .5f}, 36, {255, 255, 255});
+
+        auto item = CCMenuItemExt::createSpriteExtra(row, [this, i](auto) {
+            later([this, i] {
+                Session::get().selected = i;
+                if (auto layer = PlayLayer::get()) Session::get().drawPaths(layer);
+                refresh();
+            });
+        });
+        item->m_scaleMultiplier = 1.03f;
+        item->setPosition({kList.getMidX(), y});
+        m_menu->addChild(item);
+    }
+    if (pages > 1) {
+        text(fmt::format("{}/{}", m_page + 1, pages), "bigFont.fnt", .28f, {kList.getMidX(), kList.getMinY() + 9}, {.5f, .5f});
+        for (int dir : {-1, 1}) {
+            auto arrow = CCSprite::createWithSpriteFrameName("GJ_arrow_03_001.png");
+            arrow->setScale(.35f);
+            arrow->setFlipX(dir > 0);
+            auto item = CCMenuItemExt::createSpriteExtra(arrow, [this, dir, pages](auto) { later([this, dir, pages] { m_page = (m_page + dir + pages) % pages; refresh(); }); });
+            item->setPosition({kList.getMidX() + dir * 34.f, kList.getMinY() + 9});
+            m_menu->addChild(item);
+        }
+    }
+}
+
+void Panel::buildGraph() {
+    auto& s = Session::get();
+    const CCRect plot{kGraph.origin.x + 26, kGraph.origin.y + 16, kGraph.size.width - 34, kGraph.size.height - 32};
+    auto draw = CCDrawNode::create();
+    draw->m_bUseArea = false;
+    m_content->addChild(draw, 1);
+    auto const& chosen = s.groups[s.selected];
+
+    // The scale follows the selected type; harder ones are cut off at the top.
+    float top = std::max(10.f, chosen.difficulty.peak * 1.15f);
+    const float unit = std::pow(10.f, std::floor(std::log10(top / 3)));
+    float step = unit;
+    for (float m : {1.f, 2.f, 5.f, 10.f}) if (top / (unit * m) <= 4) { step = unit * m; break; }
+    const int last = std::max(1, (int)chosen.difficulty.curve.size() - 1);
+    const float from = s.percentAt(0), to = std::max(from + .01f, s.percentAt(last));
+    auto place = [&](float percent, float value) {
+        return CCPoint{plot.getMinX() + (percent - from) / (to - from) * plot.size.width, plot.getMinY() + std::clamp(value / top, 0.f, 1.f) * plot.size.height};
+    };
+    for (float v = 0; v <= top; v += step) {
+        const float y = place(from, v).y;
+        draw->drawSegment({plot.getMinX(), y}, {plot.getMaxX(), y}, .25f, {1, 1, 1, v == 0 ? .5f : .15f});
+        text(fmt::format("{:g}", v), "chatFont.fnt", .4f, {plot.getMinX() - 3, y}, {1, .5f});
+    }
+    for (int k = 0; k <= 4; ++k) {
+        const float p = from + (to - from) * k / 4, x = place(p, 0).x;
+        draw->drawSegment({x, plot.getMinY()}, {x, plot.getMinY() - 2}, .25f, {1, 1, 1, .5f});
+        text(fmt::format("{:.1f}%", p), "chatFont.fnt", .4f, {x, plot.getMinY() - 8}, {.5f, .5f});
+    }
+
+    auto curve = [&](RatedGroup const& g, ccColor4F color, float width, bool fill) {
+        auto const& c = g.difficulty.curve;
+        const int stride = std::max(1, (int)c.size() / 220);
+        for (int i = stride; i < (int)c.size(); i += stride) {
+            CCPoint a = place(s.percentAt(i - stride), c[i - stride]), b = place(s.percentAt(i), c[i]);
+            if (fill) {
+                CCPoint quad[] = {{a.x, plot.getMinY()}, a, b, {b.x, plot.getMinY()}};
+                ccColor4F soft = color; soft.a = .25f;
+                draw->drawPolygon(quad, 4, soft, 0, soft);
+            }
+            draw->drawSegment(a, b, width, color);
+        }
+    };
+    const int first = m_page * kRows;
+    for (int i = first; i < std::min((int)s.groups.size(), first + kRows); ++i)
+        if (i != s.selected) curve(s.groups[i], tint(colorOf(i), .45f), .35f, false);
+    curve(chosen, tint(colorOf(s.selected)), .8f, true);
+
+    // Inputs under the curve; the redder the mark, the smaller the timing window.
+    for (auto const& in : chosen.play.inputs) {
+        if (in.free || in.tick > last) continue;
+        const float ease = std::clamp((in.window() - 1) / 20.f, 0.f, 1.f), x = place(s.percentAt(in.tick), 0).x;
+        draw->drawSegment({x, plot.getMinY()}, {x, plot.getMinY() + (in.press ? 7.f : 4.f)}, .5f, {1, .25f + .75f * ease, .2f + .8f * ease, 1});
+    }
+    text("Momentary difficulty", "goldFont.fnt", .35f, {kGraph.origin.x + 8, kGraph.getMaxY() - 8});
+    text(fmt::format("Peak {:.1f} at {:.1f}%", chosen.difficulty.peak, s.percentAt(chosen.difficulty.peakTick)), "chatFont.fnt", .5f, {kGraph.getMaxX() - 8, kGraph.getMaxY() - 8}, {1, .5f});
+}
+
+void Panel::buildDetails() {
+    auto& s = Session::get();
+    auto const& g = s.groups[s.selected];
+    auto const& d = g.difficulty;
+    const float left = kDetails.origin.x + 8, top = kDetails.getMaxY();
+    text(fmt::format("{:.1f}", d.rating), "goldFont.fnt", .7f, {left, top - 14}, {0, .5f}, 60);
+
+    int tightest = 0;
+    for (auto const& in : g.play.inputs) if (!in.free && in.tick < (int)d.curve.size() && (!tightest || in.window() < tightest)) tightest = in.window();
+    std::string facts = tightest ? fmt::format("Tightest input {} frame{} ({:.1f} ms)   24 h precision {:.1f}", tightest, tightest == 1 ? "" : "s", tightest * 1000.f / gdp::kTps, d.precision24h)
+                                 : "Nothing has to be timed";
+    text(facts, "chatFont.fnt", .5f, {left + 66, top - 9}, {0, .5f}, kDetails.size.width - 82);
+    if (g.check != RatedGroup::Check::None && g.drift > 0)
+        text(fmt::format("Largest difference to the game: {:.2f} units", g.drift), "chatFont.fnt", .45f, {left + 66, top - 20}, {0, .5f}, kDetails.size.width - 82);
+
+    // One bar split into the things that make it hard.
+    auto draw = CCDrawNode::create();
+    draw->m_bUseArea = false;
+    m_content->addChild(draw, 1);
+    const float width = kDetails.size.width - 16;
+    float x = left;
+    int shown = 0;
+    for (int f = 0; f < (int)gdp::Factor::Count; ++f) {
+        const float share = d.rating > 0 ? (float)(d.share[f] / d.rating) : 0;
+        if (share < .005f) continue;
+        draw->drawRect(CCPoint{x, top - 34}, CCPoint{x + share * width, top - 27}, tint(kFactorColors[f]), 0, tint(kFactorColors[f]));
+        x += share * width;
+        const CCPoint at{left + (shown % 4) * (width / 4), top - 42 - (shown / 4) * 10.f};
+        draw->drawRect(CCPoint{at.x, at.y - 2.5f}, CCPoint{at.x + 5, at.y + 2.5f}, tint(kFactorColors[f]), 0, tint(kFactorColors[f]));
+        text(fmt::format("{} {:.0f}%", gdp::factorName((gdp::Factor)f), share * 100), "chatFont.fnt", .45f, {at.x + 8, at.y}, {0, .5f}, width / 4 - 10);
+        ++shown;
+    }
+}

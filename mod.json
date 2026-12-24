@@ -1,0 +1,15 @@
+{
+  "geode": "6.1.0",
+  "gd": { "win": "2.2091" },
+  "id": "rick2020.playtester",
+  "name": "Playtester",
+  "version": "v0.1.0",
+  "developer": "rick2020",
+  "description": "Finds every way through a part of a level and rates how hard each one is.",
+  "tags": ["utility", "offline"],
+  "settings": {
+    "max-types": { "type": "int", "name": "Listed play types", "description": "How many types of play are listed at most, the simplest ones first.", "default": 60, "min": 5, "max": 400 },
+    "pass-rate": { "type": "int", "name": "Pass rate", "description": "The rating is the skill that passes the part in this share of the attempts, in percent.", "default": 50, "min": 5, "max": 95 },
+    "check-speed": { "type": "int", "name": "Scan and check speed", "description": "How much faster than normal the game runs while it scans a part or checks the plays.", "default": 8, "min": 1, "max": 30 }
+  }
+}

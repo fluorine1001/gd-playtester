@@ -1,0 +1,23 @@
+name: Build
+on:
+  workflow_dispatch:
+  push:
+    branches: ["**"]
+jobs:
+  tests:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - run: g++ -std=c++20 -O2 -Wall -Wextra tests/tests.cpp src/core/*.cpp -o run-tests && ./run-tests
+  mod:
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: geode-sdk/build-geode-mod@main
+        id: build
+        with:
+          target: Win64
+      - uses: actions/upload-artifact@v4
+        with:
+          name: playtester
+          path: ${{ steps.build.outputs.build-output }}

@@ -33,14 +33,14 @@ GameplayMark markOf(std::vector<Sample> const& samples, int steps, GameplayOptio
     double worst = 1e9;
     float last = (float)m.value;
     for (int t = 0; t <= steps; t += Gameplay::kStride) {
-        double near = 0, value = 0, reach = 0;
+        double total = 0, value = 0, reach = 0;
         for (auto const& s : samples) {
             const double z = (double)(s.tick - t) / kTps / o.width;
             if (std::fabs(z) > 3) continue;
             const double k = std::exp(-0.5 * z * z);
-            near += k * s.weight; value += k * s.weight * s.value; reach = std::max(reach, k);
+            total += k * s.weight; value += k * s.weight * s.value; reach = std::max(reach, k);
         }
-        if (near > 0) last = (float)(10 * std::clamp(value / near, 0.0, 1.0));
+        if (total > 0) last = (float)(10 * std::clamp(value / total, 0.0, 1.0));
         m.curve.push_back(last);
         if (reach > 0.9 && last < worst) { worst = last; m.worstTick = t; }
     }
@@ -212,8 +212,8 @@ Gameplay judge(Group const& g, SearchResult const& result, Difficulty const& d, 
     for (int t = 0; t <= steps; t += Gameplay::kStride) {
         const double now = (double)t / kTps;
         const double from = std::max(0.0, now - o.phrase / 2), to = std::min((double)steps / kTps, now + o.phrase / 2);
-        const auto near = std::count_if(presses.begin(), presses.end(), [&](Press const& p) { return p.time >= from && p.time <= to; });
-        busy.push_back((float)std::min(1.0, (double)near / (o.pace * std::max(0.5, to - from))));
+        const auto clicks = std::count_if(presses.begin(), presses.end(), [&](Press const& p) { return p.time >= from && p.time <= to; });
+        busy.push_back((float)std::min(1.0, (double)clicks / (o.pace * std::max(0.5, to - from))));
         out.engaged += busy.back();
     }
     out.engaged /= (double)busy.size();

@@ -31,8 +31,10 @@ gdp::Mode modeOf(PlayerObject* p) {
 
 gdp::Player readPlayer(PlayLayer* layer, PlayerObject* p, bool dual) {
     gdp::Player out;
-    out.x = p->m_position.x;
-    out.y = p->m_position.y;
+    out.sideways = p->m_isSideways;
+    out.left = p->m_isGoingLeft;
+    out.x = out.sideways ? p->m_position.y : p->m_position.x;
+    out.y = out.anchor = out.sideways ? p->m_position.x : p->m_position.y;
     out.vy = p->m_yVelocity;
     out.mode = modeOf(p);
     out.speed = (uint8_t)speedIndex(p->m_playerSpeed);
@@ -41,16 +43,28 @@ gdp::Player readPlayer(PlayLayer* layer, PlayerObject* p, bool dual) {
     out.grounded = p->m_isOnGround;
     out.rising = p->m_isRising;
     out.robotReleased = true;
+    if (out.sideways) out.floor = -1e9f;
     if (dual || (out.mode != gdp::Mode::Cube && out.mode != gdp::Mode::Robot)) {
-        out.floor = std::max(gdp::kGroundY, layer->getMinPortalY());
+        out.floor = std::max(out.sideways ? -1e9f : gdp::kGroundY, layer->getMinPortalY());
         out.ceil = layer->getMaxPortalY();
     }
     return out;
 }
 
-// Whether the simulation knows the object type. Unknown ones that matter are reported.
-bool readKind(GameObject* obj, Kind& kind, int& speed, std::set<std::string>& notes) {
+// Whether the object can affect the player.
+bool readKind(GameObject* obj, Kind& kind, int& speed) {
     const int type = (int)obj->m_objectType;
+    switch (obj->m_objectID) {
+        case 1755: kind = Kind::SlideBlock; return true;
+        case 1813: kind = Kind::NoHoldBlock; return true;
+        case 1829: kind = Kind::StopDashBlock; return true;
+        case 1859: kind = Kind::HeadBlock; return true;
+        case 2866: kind = Kind::FlipBlock; return true;
+        case 2069: case 3645: kind = Kind::Force; return true;
+        case 1917: kind = Kind::Reverse; return true;
+        case 2900: kind = Kind::Rotate; return true;
+        default: break;
+    }
     switch (obj->m_objectType) {
         case GameObjectType::Decoration: case GameObjectType::SecretCoin: case GameObjectType::UserCoin:
         case GameObjectType::Collectible: case GameObjectType::EnterEffectObject:
@@ -63,13 +77,16 @@ bool readKind(GameObject* obj, Kind& kind, int& speed, std::set<std::string>& no
                 case 202: speed = 2; break;
                 case 203: speed = 3; break;
                 case 1334: speed = 4; break;
-                default: return false;
+                default: {
+                    auto effect = typeinfo_cast<EffectGameObject*>(obj);
+                    if (!effect || !effect->m_isTouchTriggered) return false;
+                    kind = Kind::TouchTrigger;
+                    return true;
+                }
             }
             kind = Kind::Speed;
             return true;
-        case GameObjectType::CustomRing: notes.insert("trigger orbs"); return false;
-        case GameObjectType::TeleportOrb: notes.insert("teleport orbs"); return false;
-        case GameObjectType::Special: notes.insert("force blocks or special blocks"); return false;
+        case GameObjectType::Special: return false;
         case GameObjectType::CollisionObject: return false;
         default: break;
     }
@@ -118,7 +135,7 @@ void Session::joinWorker() {
 
 void Session::levelOpened() {
     joinWorker();
-    m_job.reset(); m_moving.clear(); m_movingIndex.clear(); m_percent.clear();
+    m_job.reset(); m_moving.clear(); m_sources.clear(); m_runs.clear(); m_turns.clear(); m_flight.clear(); m_percent.clear();
     groups.clear(); notes.clear(); message.clear();
     phase = Phase::Idle; m_waiting = false; selected = 0; m_startPercent = 0; m_endPercent = 100; m_tick = 0; complete = coarse = false;
 }
@@ -176,7 +193,8 @@ bool Session::analyze(PlayLayer* layer, std::string& error) {
     if (m_endPercent <= m_startPercent + 0.05f) { error = "The end must come after the start."; return false; }
     joinWorker();
     m_job = std::make_shared<Job>();
-    groups.clear(); notes.clear(); message.clear(); m_percent.clear(); selected = 0;
+    groups.clear(); notes.clear(); message.clear(); selected = 0;
+    m_run = -1; m_probed = false; m_turns.clear(); m_runs.clear();
     drawPaths(layer);
     begin(layer, Phase::Scanning);
     return true;
@@ -224,19 +242,28 @@ void Session::captureStart(PlayLayer* layer) {
 }
 
 void Session::collectObjects(PlayLayer* layer) {
-    m_moving.clear(); m_movingIndex.clear();
+    m_moving.clear(); m_sources.clear();
     auto& world = m_job->world;
+    world = {};
+    world.vertical = m_job->section.start.p1.sideways;
     std::set<std::string> found;
     const float from = m_job->section.start.p1.x - 200;
     // The end position is only known as a percentage, so take a generous range for now.
     const float to = m_job->section.start.p1.x + (m_endPercent - m_startPercent) / 100.f * layer->m_levelLength * 1.6f + 1500;
+    // A player who can turn may come back to anything.
+    bool turns = m_job->section.start.p1.left || world.vertical;
+    for (auto obj : CCArrayExt<GameObject*>(layer->m_objects)) {
+        if (!obj) continue;
+        turns |= obj->m_objectID == 1917 || obj->m_objectID == 2900;
+        if (auto effect = typeinfo_cast<EffectGameObject*>(obj)) turns |= effect->m_isReverse;
+    }
     for (auto obj : CCArrayExt<GameObject*>(layer->m_objects)) {
         if (!obj || obj == layer->m_anticheatSpike || obj->m_isNoTouch) continue;
         const bool moves = obj->m_groupCount > 0;
         const float at = (float)obj->m_positionX;
-        if (!moves && (at < from || at > to)) continue;
+        if (!moves && !turns && (at < from || at > to)) continue;
         gdp::Object o;
-        if (!readKind(obj, o.kind, o.speed, found)) continue;
+        if (!readKind(obj, o.kind, o.speed)) continue;
         o.uid = obj->m_uniqueID;
         const float spin = obj->getObjectRotation();
         const float quarter = std::fabs(std::remainder(spin, 90.f));
@@ -244,6 +271,7 @@ void Session::collectObjects(PlayLayer* layer) {
         o.oriented = o.radius <= 0 && quarter > 0.5f && o.kind != Kind::Slope;
         readPlace(obj, o.x, o.y, o.w, o.h, o.angle, o.oriented);
         o.flipped = obj->isFacingDown();
+        o.flippedSide = obj->isFacingLeft();
         if (o.kind == Kind::Slope) {
             const float inset = o.w * 0.1f;
             o.slopeUp = obj->slopeYPos(o.x + inset) > obj->slopeYPos(o.x - inset);
@@ -255,35 +283,158 @@ void Session::collectObjects(PlayLayer* layer) {
             o.dashAngle = -std::remainder(spin + (obj->isFlipX() ? 180.f : 0.f), 180.f) * kRad;
         if (auto effect = typeinfo_cast<EffectGameObject*>(obj)) {
             o.noBounds = effect->m_cameraIsFreeMode;
-            if (effect->m_isReverse) found.insert("direction changes");
+            o.reverse = effect->m_isReverse && o.kind != Kind::Reverse;
+            if (o.kind == Kind::Reverse || o.kind == Kind::Rotate) {
+                if (effect->m_isSpawnTriggered) { found.insert("turns set off by other triggers"); continue; }
+                if (!effect->m_isTouchTriggered) { o.x += 15; o.w = 0; o.h = 1e5f; } // goes off when the player's centre passes
+            }
+            if (o.kind == Kind::Rotate) {
+                world.vertical = true;
+                auto known = m_turns.find(o.uid);
+                if (known == m_turns.end()) m_turns[o.uid] = {};
+                else {
+                    Turn const& t = known->second;
+                    o.toSideways = t.sideways; o.toLeft = t.left; o.toFlipped = t.flipped; o.keepVy = t.keep; o.addVy = t.add;
+                }
+            }
         }
-        if (auto portal = typeinfo_cast<TeleportPortalObject*>(obj); portal && o.kind == Kind::Teleport) {
+        if (o.kind == Kind::Force) if (auto force = typeinfo_cast<ForceBlockGameObject*>(obj)) {
+            const CCPoint push = force->calculateForceToTarget(layer->m_player1);
+            o.forceX = push.x; o.forceY = push.y;
+        }
+        if (auto portal = typeinfo_cast<TeleportPortalObject*>(obj); portal && (o.kind == Kind::Teleport || o.kind == Kind::TeleportOrb)) {
             if (portal->m_isYellowPortal) continue; // the exit side does nothing by itself
             if (portal->m_orangePortal) {
                 auto exit = portal->m_orangePortal->getRealPosition();
-                o.exitX = portal->m_ignoreX ? o.x : exit.x; o.exitY = exit.y; o.hasExit = true;
-            }
+                o.exitX = portal->m_ignoreX ? o.x : exit.x; o.exitY = portal->m_ignoreY ? o.y : exit.y; o.hasExit = true;
+            } else if (auto target = portal->m_targetGroupID > 0 ? layer->tryGetMainObject(portal->m_targetGroupID) : nullptr) {
+                o.exitX = portal->m_ignoreX ? o.x : (float)target->m_positionX; o.exitY = portal->m_ignoreY ? o.y : (float)target->m_positionY; o.hasExit = true;
+            } else found.insert("teleports without a fixed exit");
         }
         world.objects.push_back(o);
-        world.moving.push_back(moves);
-        if (moves) { m_moving.push_back(obj); m_movingIndex.push_back((int)world.objects.size() - 1); }
+        const int index = (int)world.objects.size() - 1;
+        if (moves) m_moving.push_back({obj, index});
+        if (o.kind == Kind::TriggerOrb || o.kind == Kind::TouchTrigger) m_sources.push_back({obj, index});
     }
     notes.assign(found.begin(), found.end());
 }
 
-void Session::recordMoving(PlayLayer* layer) {
-    std::vector<gdp::Placement> now;
-    const float x = layer->m_player1->m_position.x;
-    for (size_t i = 0; i < m_moving.size(); ++i) {
-        auto obj = m_moving[i];
-        if (!isOn(obj) || std::fabs(obj->m_positionX - x) > 900) continue;
-        auto const& o = m_job->world.objects[m_movingIndex[i]];
-        gdp::Placement p{m_movingIndex[i], 0, 0, 0};
-        float w, h;
-        readPlace(obj, p.x, p.y, w, h, p.angle, o.oriented);
-        if (std::fabs(p.x - x) < 700) now.push_back(p);
+void Session::recordMoving() {
+    for (auto& m : m_moving) {
+        auto obj = m.object;
+        const bool on = isOn(obj);
+        const float turn = obj->getObjectRotation();
+        if (m.seen && m.on == on && m.x == obj->m_positionX && m.y == obj->m_positionY && m.turn == turn) continue;
+        m.seen = true; m.on = on; m.x = obj->m_positionX; m.y = obj->m_positionY; m.turn = turn;
+        gdp::Pose pose; float w, h;
+        readPlace(obj, pose.x, pose.y, w, h, pose.angle, m_job->world.objects[m.index].oriented);
+        pose.on = on;
+        m.track.push(m_tick - 1, pose); // where it was when the previous step tested collisions
     }
-    m_job->world.timeline.push_back(std::move(now));
+}
+
+// Lets the game itself rotate the player and reads the result.
+void Session::probeTurns(PlayLayer* layer) {
+    auto p = layer->m_player1;
+    for (auto obj : CCArrayExt<GameObject*>(layer->m_objects)) {
+        auto turn = typeinfo_cast<RotateGameplayGameObject*>(obj);
+        if (!turn || !m_turns.contains(turn->m_uniqueID)) continue;
+        float after[2];
+        for (int k = 0; k < 2; ++k) {
+            p->m_yVelocity = k * 4.0;
+            p->rotateGameplay(turn->m_moveDirection, turn->m_groundDirection, turn->m_editVelocity, turn->m_velocityModX, turn->m_velocityModY, turn->m_overrideVelocity, turn->m_dontSlide);
+            after[k] = (float)p->m_yVelocity;
+        }
+        m_turns[turn->m_uniqueID] = {p->m_isSideways, p->m_isGoingLeft, p->m_isUpsideDown, (after[1] - after[0]) / 4, after[0]};
+    }
+    m_probed = true;
+}
+
+void Session::restart(PlayLayer* layer) {
+    m_waiting = true;
+    queueInMainThread([] {
+        auto& s = Session::get();
+        auto layer = PlayLayer::get();
+        if (layer && s.phase == Phase::Scanning) layer->resetLevel();
+    });
+}
+
+void Session::findTouches() {
+    m_runs.clear();
+    for (size_t i = 0; i < m_sources.size(); ++i) {
+        auto& source = m_sources[i];
+        gdp::Object const& o = m_job->world.objects[source.index];
+        gdp::Track const* track = nullptr;
+        for (auto const& m : m_moving) if (m.index == source.index) track = &m.track;
+        source.tick = -1;
+        for (int t = 1; t < (int)m_flight.size() && source.tick < 0; ++t) {
+            auto const& p = m_flight[t];
+            const gdp::Pose at = track && !track->keys.empty() ? track->at(t) : gdp::Pose{o.x, o.y, 0, 1};
+            const float gap = p.sideways ? std::fabs(at.y - p.x) - o.h / 2 : std::fabs(at.x - p.x) - o.w / 2;
+            if (gap <= p.half()) source.tick = t;
+        }
+        if (source.tick >= 0) m_runs.push_back((int)i);
+    }
+    std::sort(m_runs.begin(), m_runs.end(), [&](int a, int b) { return m_sources[a].tick < m_sources[b].tick; });
+    const size_t most = Mod::get()->getSettingValue<int64_t>("max-triggers");
+    if (m_runs.size() > most) { notes.push_back(fmt::format("{} of {} triggers", m_runs.size() - most, m_runs.size())); m_runs.resize(most); }
+}
+
+void Session::fireSource(PlayLayer* layer, Source const& source) {
+    if (auto ring = typeinfo_cast<RingObject*>(source.object); ring && ring->m_objectType == GameObjectType::CustomRing) {
+        if (ring->m_isSpawnOnly) layer->spawnGroup(ring->m_targetGroupID, false, 0, {}, ring->m_uniqueID, ring->m_controlID);
+        else layer->toggleGroupTriggered(ring->m_targetGroupID, ring->m_activateGroup, {}, ring->m_uniqueID, ring->m_controlID);
+    } else if (auto effect = typeinfo_cast<EffectGameObject*>(source.object)) {
+        effect->triggerObject(layer, layer->m_player1->m_uniqueID, nullptr);
+    }
+}
+
+// Stores how this run differed from the plain scan as the effect of its trigger.
+void Session::compareRun() {
+    auto& world = m_job->world;
+    auto& source = m_sources[m_runs[m_run]];
+    const int id = (int)world.changes.size();
+    int settled = 0; bool any = false;
+    for (auto& m : m_moving) {
+        auto const& base = world.tracks[m.index];
+        if (base.keys.empty() || m.track.keys.empty()) continue;
+        gdp::Effect effect{id, {}};
+        for (int t = source.tick; t < m_length; ++t) {
+            const gdp::Pose a = base.at(t), b = m.track.at(t);
+            auto clean = [](float d) { return std::fabs(d) < 0.005f ? 0.f : d; };
+            gdp::Pose d{clean(b.x - a.x), clean(b.y - a.y), clean(b.angle - a.angle), (int8_t)(a.on == b.on ? 0 : b.on ? 1 : -1)};
+            effect.track.push(t - source.tick, d);
+        }
+        if (effect.track.keys.size() < 2 && effect.track.keys[0].second == gdp::Pose{0, 0, 0, 0}) continue;
+        any = true;
+        settled = std::max(settled, effect.track.keys.back().first);
+        world.effects[m.index].push_back(std::move(effect));
+    }
+    if (!any) return; // changes nothing that can be touched
+    world.changes.push_back({settled});
+    world.objects[source.index].change = id;
+}
+
+void Session::endRun(PlayLayer* layer) {
+    auto& world = m_job->world;
+    if (m_run < 0) {
+        m_length = m_tick;
+        world.tracks.assign(world.objects.size(), {});
+        world.effects.assign(world.objects.size(), {});
+        findTouches();
+        for (auto& m : m_moving) world.tracks[m.index] = m.track;
+    } else compareRun();
+    for (auto& m : m_moving) { m.track = {}; m.seen = false; }
+    if (++m_run < (int)m_runs.size()) { restart(layer); return; }
+    // Triggers without an effect must not tell types of play apart.
+    for (auto const& source : m_sources)
+        if (world.objects[source.index].change < 0) world.objects[source.index].kind = Kind::Decoration;
+    startSearch();
+}
+
+bool Session::holdsBack(GameObject* trigger) const {
+    if (phase != Phase::Scanning) return false;
+    return std::any_of(m_sources.begin(), m_sources.end(), [&](Source const& s) { return s.object == trigger; });
 }
 
 void Session::beforeStep(PlayLayer* layer) {
@@ -292,26 +443,46 @@ void Session::beforeStep(PlayLayer* layer) {
     if (phase == Phase::Scanning) {
         if (m_tick == 0) {
             press(layer, false);
-            captureStart(layer);
-            collectObjects(layer);
-        } else {
-            recordMoving(layer); // where things were when the previous step tested collisions
+            if (m_run < 0) {
+                captureStart(layer);
+                collectObjects(layer);
+                if (!m_turns.empty() && !m_probed) { probeTurns(layer); restart(layer); return; }
+                m_percent.clear(); m_flight.clear(); m_extra = 0;
+                auto& section = m_job->section;
+                section.endTurns = 0;
+                m_wasLeft = section.start.p1.left; m_wasSideways = section.start.p1.sideways;
+            }
+        } else recordMoving();
+        if (m_run >= 0) {
+            if (m_tick == m_sources[m_runs[m_run]].tick) fireSource(layer, m_sources[m_runs[m_run]]);
+            if (m_tick >= m_length) endRun(layer);
+            return;
         }
         const float percent = layer->getCurrentPercent();
         m_percent.push_back(percent);
-        if (m_extra == 0 && (percent >= std::min(m_endPercent, 99.9f) || layer->m_player1->m_position.x >= layer->m_levelLength)) {
-            m_endX = layer->m_player1->m_position.x;
-            m_extra = 1;
+        m_flight.push_back(readPlayer(layer, layer->m_player1, false));
+        auto const& p = m_flight.back();
+        auto& section = m_job->section;
+        if (!m_extra) {
+            section.endTurns += p.left != m_wasLeft || p.sideways != m_wasSideways;
+            m_wasLeft = p.left; m_wasSideways = p.sideways;
+            if (percent >= std::min(m_endPercent, 99.9f) || (!p.sideways && !p.left && p.x >= layer->m_levelLength)) {
+                section.endX = p.x; section.endSideways = p.sideways; section.endLeft = p.left;
+                m_extra = 1;
+            }
         }
         // Record a little past the end, so that plays that die right after it can be sorted out.
-        if (m_extra && ++m_extra > gdp::kTps / 4) startSearch();
+        if (m_extra && ++m_extra > gdp::kTps / 4) endRun(layer);
+        else if (m_tick > gdp::kTps * 180) { message = "The end was not reached within three minutes."; finish(layer); }
         return;
     }
     auto& g = groups[selected];
     const auto& path = g.play.path;
-    const int last = std::min((int)path.size() - 1, (int)m_percent.size() - 1);
-    if (m_tick <= last) g.drift = std::max(g.drift, std::fabs(layer->m_player1->m_position.y - path[m_tick].y));
-    if (m_tick >= last || path[m_tick].x >= m_endX) {
+    if (m_tick < (int)path.size()) {
+        auto const& at = layer->m_player1->m_position;
+        g.drift = std::max({g.drift, std::fabs(at.y - path[m_tick].y), std::fabs(at.x - path[m_tick].x)});
+    }
+    if (m_tick >= g.play.steps) {
         g.check = RatedGroup::Check::Passed;
         if (phase == Phase::Checking && selected + 1 < (int)groups.size()) {
             nextCheck();
@@ -353,7 +524,6 @@ bool Session::playerDied(PlayLayer* layer) {
 void Session::startSearch() {
     auto layer = PlayLayer::get();
     auto job = m_job;
-    job->section.endX = m_endX;
     job->world.build();
     job->options.maxGroups = (int)Mod::get()->getSettingValue<int64_t>("max-types");
     job->rating.passRate = Mod::get()->getSettingValue<int64_t>("pass-rate") / 100.0;
@@ -367,7 +537,7 @@ void Session::startSearch() {
         job->result = gdp::findPlays(sim, job->section, job->options, [&](float f) { job->progress = f * 0.95f; }, &job->cancel);
         for (auto const& g : job->result.groups) {
             if (job->cancel) break;
-            job->difficulties.push_back(gdp::rate(g, job->result, sim.physics, job->section.endX, job->rating));
+            job->difficulties.push_back(gdp::rate(g, job->result, sim.physics, job->rating));
         }
         job->progress = 1.f;
         job->done = true;
@@ -385,10 +555,7 @@ bool Session::update() {
         groups.push_back({std::move(r.groups[i]), std::move(m_job->difficulties[i])});
     std::stable_sort(groups.begin(), groups.end(), [](RatedGroup const& a, RatedGroup const& b) { return a.difficulty.rating < b.difficulty.rating; });
     if (groups.empty()) {
-        int tick = 0; // furthest point as a percentage: walk the scan at the same distance
-        const float span = m_endX - m_job->section.start.p1.x;
-        if (span > 0) tick = (int)((r.furthestX - m_job->section.start.p1.x) / span * m_percent.size());
-        message = fmt::format("No way through. Furthest point: {:.1f}%", percentAt(tick));
+        message = fmt::format("No way through. Furthest point: {:.1f}%", percentAt(r.furthestTick));
     } else {
         message = fmt::format("{}{} types in {:.1f} s", groups.size(), complete ? "" : "+", seconds);
     }
@@ -408,14 +575,14 @@ void Session::drawPaths(PlayLayer* layer) {
     layer->m_objectLayer->addChild(node, 10000);
     auto line = [&](RatedGroup const& g, ccColor4F color, float width, bool inputs) {
         auto const& p = g.play.path;
-        for (size_t i = 4; i < p.size() && p[i - 4].x < m_endX; i += 4) {
+        for (size_t i = 4; (int)i <= g.play.steps && i < p.size(); i += 4) {
             ccColor4F c = color;
             if (!p[i].button) c.a *= 0.55f; // held parts are brighter
             node->drawSegment({p[i - 4].x, p[i - 4].y}, {p[i].x, p[i].y}, width, c);
-            if (p[i].dual && p[i - 4].dual) node->drawSegment({p[i - 4].x, p[i - 4].y2}, {p[i].x, p[i].y2}, width, c);
+            if (p[i].dual && p[i - 4].dual) node->drawSegment({p[i - 4].x2, p[i - 4].y2}, {p[i].x2, p[i].y2}, width, c);
         }
         if (inputs) for (auto const& in : g.play.inputs) {
-            if (in.free || in.tick >= (int)p.size() || p[in.tick].x >= m_endX) continue;
+            if (in.free || in.tick >= g.play.steps) continue;
             node->drawDot({p[in.tick].x, p[in.tick].y}, in.press ? 3.f : 2.f, in.press ? ccColor4F{1, 1, 1, 1} : ccColor4F{0, 0, 0, .8f});
         }
     };

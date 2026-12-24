@@ -10,6 +10,7 @@
   "settings": {
     "max-cps": { "type": "int", "name": "Fastest clicking", "description": "Plays that need more clicks per second than this are left out.", "default": 15, "min": 4, "max": 30 },
     "max-types": { "type": "int", "name": "Listed play types", "description": "How many types of play are listed at most, the simplest ones first.", "default": 60, "min": 5, "max": 400 },
+    "max-triggers": { "type": "int", "name": "Triggers to try", "description": "The scan flies through the part once for every trigger orb and touch trigger to see what it does. This is the most it will try.", "default": 24, "min": 0, "max": 100 },
     "pass-rate": { "type": "int", "name": "Pass rate", "description": "The rating is the skill that passes the part in this share of the attempts, in percent.", "default": 50, "min": 5, "max": 95 },
     "nerves": { "type": "float", "name": "Nerves", "description": "How much timing precision is lost per minute survived, in percent. 0 rates parts as if nothing were at stake.", "default": 11.3, "min": 0, "max": 60 },
     "check-speed": { "type": "int", "name": "Scan and check speed", "description": "How much faster than normal the game runs while it scans a part or checks the plays.", "default": 8, "min": 1, "max": 30 }

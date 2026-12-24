@@ -105,12 +105,13 @@ void World::build() {
     tracks.resize(objects.size()); effects.resize(objects.size());
     // Recorded objects that never change are ordinary ones.
     std::vector<char> moves(objects.size(), 0), gone(objects.size(), 0);
+    for (size_t i = 0; i < objects.size(); ++i) gone[i] = objects[i].kind == Kind::Decoration;
     for (size_t i = 0; i < objects.size(); ++i) {
         auto& keys = tracks[i].keys;
-        moves[i] = keys.size() > 1 || !effects[i].empty();
+        moves[i] = !gone[i] && (keys.size() > 1 || !effects[i].empty());
         if (moves[i] || keys.empty()) continue;
         objects[i].x = keys[0].second.x; objects[i].y = keys[0].second.y; objects[i].angle = keys[0].second.angle;
-        gone[i] = !keys[0].second.on;
+        gone[i] |= !keys[0].second.on;
         keys.clear();
     }
     // Special blocks come first, since they change how solids act. Solids are tested before hazards

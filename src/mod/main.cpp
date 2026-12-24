@@ -61,6 +61,10 @@ class $modify(PlaytesterGame, GJBaseGameLayer) {
         GJBaseGameLayer::processCommands(dt, isHalfTick, isLastTick);
         if (ours) Session::get().afterCommands(layer);
     }
+    void playerTouchedTrigger(PlayerObject* player, EffectGameObject* object) {
+        if (Session::get().holdsBack(object)) return;
+        GJBaseGameLayer::playerTouchedTrigger(player, object);
+    }
     void handleButton(bool down, int button, bool isPlayer1) {
         auto& session = Session::get();
         if (session.controlsGame() && !session.ownInput()) return; // the replay has the controls

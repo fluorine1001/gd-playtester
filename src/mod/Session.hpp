@@ -3,6 +3,7 @@
 #include "../core/Difficulty.hpp"
 #include <Geode/Geode.hpp>
 #include <atomic>
+#include <map>
 #include <memory>
 #include <string>
 #include <thread>
@@ -38,6 +39,7 @@ public:
     void levelReset();
     void beforeStep(PlayLayer* layer);
     void afterCommands(PlayLayer* layer);
+    bool holdsBack(GameObject* trigger) const; // scans decide themselves when triggers go off
     bool playerDied(PlayLayer* layer);    // true: the death is ours to handle
     bool update();                        // true once, when a search has just finished
 
@@ -68,10 +70,22 @@ private:
     };
     std::shared_ptr<Job> m_job;
     std::thread m_thread;
-    std::vector<GameObject*> m_moving;    // level objects behind world.objects[m_movingIndex[i]]
-    std::vector<int> m_movingIndex;
+    // Objects in groups, which may move or be switched.
+    struct Moving { GameObject* object; int index; double x = 0, y = 0; float turn = 0; bool on = false, seen = false; gdp::Track track; };
+    std::vector<Moving> m_moving;
+    // Trigger orbs and touch triggers. The part is flown through once for each: what differs from
+    // the plain scan is the effect of that trigger.
+    struct Source { GameObject* object; int index; int tick = -1; };
+    std::vector<Source> m_sources;
+    std::vector<int> m_runs;              // sources to try, in order
+    int m_run = -1, m_length = 0;         // -1: the plain scan; its number of steps
+    struct Turn { bool sideways, left, flipped; float keep, add; };
+    std::map<int, Turn> m_turns;          // by unique id: what a gameplay rotation does to the player
+    bool m_probed = false;
+    bool m_wasLeft = false, m_wasSideways = false;
     std::vector<float> m_percent;         // level percentage at every step of the section
-    float m_startPercent = 0, m_endPercent = 100, m_endX = 0;
+    float m_startPercent = 0, m_endPercent = 100;
+    std::vector<gdp::Player> m_flight;    // the player during the plain scan
     int m_tick = 0, m_extra = 0;
     bool m_waiting = false, m_ownInput = false, m_savedClickBetween = false;
 
@@ -80,7 +94,13 @@ private:
     void finish(PlayLayer* layer);        // back to the pause menu and the panel
     void captureStart(PlayLayer* layer);
     void collectObjects(PlayLayer* layer);
-    void recordMoving(PlayLayer* layer);
+    void recordMoving();
+    void probeTurns(PlayLayer* layer);
+    void restart(PlayLayer* layer);       // the same scan section again
+    void findTouches();                   // when the player reaches each source
+    void fireSource(PlayLayer* layer, Source const& source);
+    void compareRun();
+    void endRun(PlayLayer* layer);
     void startSearch();
     void press(PlayLayer* layer, bool down);
     void joinWorker();

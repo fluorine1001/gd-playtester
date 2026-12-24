@@ -8,7 +8,8 @@ play through a part of a level, lets you watch each one, and rates how hard it i
 1. Play the level and pause where the part should start. Press **Playtest**, then **Set here** next to *Start*
    (this places a practice checkpoint). Without it, the part starts at the last checkpoint or the level start.
 2. Type the end percentage, or pause there and press **Set here** next to *End*.
-3. **Analyze.** The game flies through the part once to record moving objects, then the search runs.
+3. **Analyze.** The game flies through the part once to record moving objects, and once more for every trigger
+   orb and touch trigger to see what it does. Then the search runs.
 4. Pick a type on the left. **Play** shows it in the game; **Check all** runs every type through the
    game's own physics and marks the ones that really work.
 
@@ -64,8 +65,10 @@ The default is 0.002, a loss of 11 % per minute; it is a setting. Resampling the
 
 ## Limits
 
-* Not simulated: platformer mode, rotated gameplay, reversing, trigger orbs, force blocks, objects moved by
-  the player's own actions (touch triggers). The window names the ones it finds.
+* Not simulated: platformer mode, rotated gameplay or reversing set off by other triggers, triggers used
+  more than once, more than 8 triggers in one play. The window names what it finds.
+* What a trigger orb or touch trigger does is recorded with the plain scan as background; triggers that depend on
+  each other are combined by adding up their effects.
 * Slopes are approximate. Use *Check all* to see where the game disagrees.
 
 ## Build

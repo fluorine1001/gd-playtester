@@ -33,6 +33,7 @@ std::string describe(gdp::Group const& g) {
         case gdp::EventKind::Pad: count("Pad"); break;
         case gdp::EventKind::Teleport: count("Portal"); break;
         case gdp::EventKind::Route: route += (route.empty() ? "" : "-") + std::to_string(e.id % 16 + 1); break; // 1 = lowest gap
+        case gdp::EventKind::Trigger: count("Trigger"); break;
         default: break;
     }
     std::string out;

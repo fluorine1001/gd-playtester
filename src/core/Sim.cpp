@@ -122,6 +122,11 @@ void Simulator::step(State& s, bool button, int tick, StepInfo* out) const {
     StepInfo local; StepInfo& info = out ? *out : local;
     info = {};
     if (s.dead()) return;
+    if (button && !s.p1.button) {
+        if (s.p1.cooldown > 0) { s.p1.dead = true; return; }
+        s.p1.cooldown = (uint8_t)minPressGap;
+    }
+    if (s.p1.cooldown > 0) --s.p1.cooldown;
     bool two = s.dual;
     advance(s.p1, button, tick, info);
     collide(s, s.p1, tick, info);
@@ -354,6 +359,7 @@ void Simulator::portal(State& s, Player& p, Object const& o, StepInfo& info) con
             if (s.dual) {
                 s.dual = false; info.transitions++;
                 Player keep = p;
+                keep.cooldown = s.p1.cooldown;
                 s.p1 = keep;
                 corridor(s.p1, o.y, o.noBounds, false);
             }

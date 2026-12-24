@@ -62,7 +62,7 @@ public:
 
 private:
     struct Job {
-        gdp::World world; gdp::Physics physics; gdp::Section section; gdp::SearchOptions options; gdp::DifficultyOptions rating;
+        gdp::World world; gdp::Physics physics; gdp::Section section; int minPressGap = 16; gdp::SearchOptions options; gdp::DifficultyOptions rating;
         gdp::SearchResult result; std::vector<gdp::Difficulty> difficulties;
         std::atomic<float> progress{0}; std::atomic<bool> cancel{false}, done{false};
     };

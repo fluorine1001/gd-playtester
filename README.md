@@ -20,13 +20,31 @@ play through a part of a level, lets you watch each one, and rates how hard it i
 * **Search** - explores reachable states step by step and merges practically equal ones, removes states
   that cannot reach the end, and splits the rest into types: the same clicks on the same platforms and
   orbs, or the same route for ship, UFO, wave and swing. Timings of one type form one unbroken range.
-  Every listed play is simulated again from start to end without merging.
-* **Difficulty** - the rating is the precision (1 / standard deviation of the timing error, per second)
-  a player needs to pass the part in half of the attempts. On top of the timing windows it counts plain
-  mistakes per input, click speed, uneven rhythm, reading, traps (ways that look fine but are already
-  lost) and endurance. The weights are in `Difficulty.hpp`; they are estimates, not fitted to data.
+  Plays that need more than 15 clicks per second (two presses less than 1/15 s apart) are left out;
+  the limit is a setting. Every listed play is simulated again from start to end without merging.
+* **Difficulty** - see below.
 
 `src/mod` is the Geode side: scanning, replaying, the window.
+
+## The rating
+
+10 is what an average person passes in half of the attempts, 19 an average gamer. The scale is
+proportional to timing precision, so 20 needs errors half as large as 10.
+
+| Part | Source | What is still assumed |
+| --- | --- | --- |
+| Size of the timing error; grows with the gap between inputs, shrinks with viewing time | Lee & Oulasvirta, CHI 2016 (tested on Flappy Bird); Lee et al., CHI 2018; Intermittent Click Planning, arXiv 1806.02973 | that their numbers hold for practised Geometry Dash play |
+| Average person 0.11, gamer 0.058 | Intermittent Click Planning, study 2 | |
+| Lapses: 2.5 % per input for an average person | Wichmann & Hill 2001 (0-5 % for trained observers) | the value inside that range, and that it shrinks with skill |
+| Speed: spread of the finger at short intervals | percussionists' 16 / 10 / 12 ms at 1000 / 500 / 300 ms, Fujii et al. 2011 in Repp & Su 2013; 7.1 Hz fastest tapping, PMC6008331 | below 300 ms and above 7.1 Hz |
+| Endurance: 18 % loss after 30 s of fastest tapping | PMC6008331 | applied as wider timing, in proportion to the clicks of the last 30 s |
+| Two players: 1.49 times the spread | dual-task tapping, PMC12550904 | that a dual part is such a second task |
+| Rhythm: uneven gaps weaken the rhythm cue | the cue model above | the strength |
+| Traps: more lapses where wrong ways look fine | none | all of it |
+| 24 h precision | NaN GD (community) | |
+
+Nerves near the end of a level are not included: no published numbers were found.
+The rating has not been fitted to Geometry Dash results.
 
 ## Limits
 
@@ -41,5 +59,5 @@ Copy it to `Geometry Dash/geode/mods`.
 
 ## Credits
 
-Precision model: NaN GD (https://nandl.pages.dev). Physics values and rules were learned from
+24 h precision: NaN GD (https://nandl.pages.dev). Physics values and rules were learned from
 camila314/gd-sim and eoq2/pathfinder (written anew here, not copied). They are not yet verified in the game.

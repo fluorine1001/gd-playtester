@@ -356,11 +356,12 @@ void Session::startSearch() {
     job->world.build();
     job->options.maxGroups = (int)Mod::get()->getSettingValue<int64_t>("max-types");
     job->rating.passRate = Mod::get()->getSettingValue<int64_t>("pass-rate") / 100.0;
-    job->rating.startTime = 0;
+    job->minPressGap = (int)std::ceil((double)gdp::kTps / Mod::get()->getSettingValue<int64_t>("max-cps"));
     phase = Phase::Searching;
     m_thread = std::thread([job] {
         gdp::Simulator sim(job->world);
         sim.physics = job->physics;
+        sim.minPressGap = job->minPressGap;
         job->result = gdp::findPlays(sim, job->section, job->options, [&](float f) { job->progress = f * 0.95f; }, &job->cancel);
         for (auto const& g : job->result.groups) {
             if (job->cancel) break;

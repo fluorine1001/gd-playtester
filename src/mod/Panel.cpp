@@ -179,8 +179,20 @@ void Panel::buildSetup() {
     });
     m_content->addChild(m_end, 3);
     text("%", "bigFont.fnt", .38f, {248, y});
-    button("Set here", "GJ_button_04.png", .42f, {298, y}, [this, layer] { Session::get().setEnd(layer->getCurrentPercent()); refresh(); }, idle);
-    button("Analyze", "GJ_button_01.png", .6f, {400, y}, [this, layer] {
+    button("Set here", "GJ_button_04.png", .42f, {294, y}, [this, layer] { Session::get().setEnd(layer->getCurrentPercent()); refresh(); }, idle);
+    text("Max CPS", "bigFont.fnt", .3f, {334, y}, {0, .5f}, 40);
+    auto cps = TextInput::create(42, "15", "bigFont.fnt");
+    cps->setCommonFilter(CommonFilter::Uint);
+    cps->setMaxCharCount(2);
+    cps->setString(std::to_string(Mod::get()->getSettingValue<int64_t>("max-cps")));
+    cps->setScale(.7f);
+    cps->setPosition({391, y});
+    cps->setCallback([](std::string const& value) {
+        // Out-of-range numbers appear while typing; the last valid one stays in use.
+        if (auto v = numFromString<int64_t>(value); v && v.unwrap() >= 4 && v.unwrap() <= 30) Mod::get()->setSettingValue<int64_t>("max-cps", v.unwrap());
+    });
+    m_content->addChild(cps, 3);
+    button("Analyze", "GJ_button_01.png", .5f, {429, y}, [this, layer] {
         std::string error;
         // Closing first: the game has to run while the part is scanned.
         if (layer->m_isPlatformer || Session::get().endPercent() <= Session::get().startPercent() + .05f) {
@@ -322,8 +334,13 @@ void Panel::buildDetails() {
     std::string facts = tightest ? fmt::format("Tightest input {} frame{} ({:.1f} ms)   24 h precision {:.1f}", tightest, tightest == 1 ? "" : "s", tightest * 1000.f / gdp::kTps, d.precision24h)
                                  : "Nothing has to be timed";
     text(facts, "chatFont.fnt", .5f, {left + 66, top - 9}, {0, .5f}, kDetails.size.width - 82);
-    if (g.check != RatedGroup::Check::None && g.drift > 0)
-        text(fmt::format("Largest difference to the game: {:.2f} units", g.drift), "chatFont.fnt", .45f, {left + 66, top - 20}, {0, .5f}, kDetails.size.width - 82);
+    std::string second;
+    if (g.check != RatedGroup::Check::None && g.drift > 0) second = fmt::format("Largest difference to the game: {:.2f} units", g.drift);
+    else if (d.rating > 0) {
+        second = "Passes in one try:";
+        for (int i = 0; i < 2; ++i) second += fmt::format("{} {} {:.0f}%", i ? "," : "", i ? "gamer" : "average person", 100 * gdp::passChance(d, gdp::kPeople[i].c));
+    }
+    if (!second.empty()) text(second, "chatFont.fnt", .45f, {left + 66, top - 20}, {0, .5f}, kDetails.size.width - 82);
 
     // One bar split into the things that make it hard.
     auto draw = CCDrawNode::create();

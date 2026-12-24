@@ -42,6 +42,8 @@ static void checkGroups(const char* name, Simulator const& sim, Section const& s
     std::set<std::vector<std::pair<int, int>>> words;
     for (auto& g : r.groups) {
         CHECK(g.exact, "%s", name);
+        int lastPress = -1000; // nobody clicks faster than 15 times per second
+        for (auto& in : g.inputs) if (in.press) { CHECK(in.tick - lastPress >= 16, "%s gap %d", name, in.tick - lastPress); lastPress = in.tick; }
         State st = s.start; // replay
         for (size_t i = 1; i < g.path.size(); ++i) sim.step(st, g.path[i].button, s.startTick + (int)i - 1);
         CHECK(!st.dead() && st.p1.x >= s.endX, "%s replay x=%f", name, st.p1.x);

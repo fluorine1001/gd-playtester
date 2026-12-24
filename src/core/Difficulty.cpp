@@ -9,53 +9,52 @@ const char* factorName(Factor f) {
     return names[(int)f];
 }
 
-double InputLoad::total() const {
-    double sum = 1;
-    for (double l : load) sum += l;
-    return sum;
-}
-
 namespace {
 
 // Which parts of the model to apply, for splitting the rating into factors.
-struct Parts { bool mistakes = true; bool on[(int)Factor::Count] = {true, true, true, true, true, true, true}; };
+struct Parts { bool on[(int)Factor::Count] = {true, true, true, true, true, true, true}; };
 
-double loadOf(InputLoad const& in, Parts const& parts) {
-    double sum = 1;
-    for (int f = 0; f < (int)Factor::Count; ++f) if (parts.on[f]) sum += in.load[f];
-    return sum;
-}
-
+// `skill` is averagePerson / c.
 double logPass(InputLoad const& in, double skill, Parts const& parts, DifficultyOptions const& o) {
-    const double load = loadOf(in, parts);
-    double p = std::erf(in.window * skill / (load * 2 * std::sqrt(2.0)));
-    if (parts.mistakes) p *= 1 - std::min(0.9, o.mistakes * load / skill);
+    auto on = [&](Factor f) { return parts.on[(int)f]; };
+    const bool rhythm = on(Factor::Rhythm), reading = on(Factor::Reading);
+    double spread = rhythm && reading ? in.cueBoth : rhythm ? in.cueRhythm : reading ? in.cueReading : in.cue;
+    if (on(Factor::Speed)) spread = std::hypot(spread, in.motor);
+    if (on(Factor::Endurance)) spread *= in.endurance;
+    if (reading) spread *= in.second;
+    const double sigma = spread * o.averagePerson / skill;
+    double p = std::erf(in.window / (2 * std::sqrt(2.0) * sigma));
+    // Lapses shrink with skill (assumed: in the same proportion as the timing error).
+    if (on(Factor::Consistency)) p *= 1 - std::min(0.5, o.lapse / skill * (on(Factor::Traps) ? 1 + o.trapWeight * in.trap : 1));
     return std::log(std::max(p, 1e-12));
 }
 
-template <class F> double solve(F&& enough) { // smallest skill for which enough(skill)
-    double lo = 0.1, hi = 0.2;
+template <class F> double solve(F&& enough) { // smallest value for which enough(value)
+    double lo = 1e-3, hi = 0.1;
     while (hi < 1e6 && !enough(hi)) { lo = hi; hi *= 2; }
     for (int i = 0; i < 40; ++i) { double mid = (lo + hi) / 2; (enough(mid) ? hi : lo) = mid; }
     return hi;
 }
 
 double ratingOf(std::vector<InputLoad> const& inputs, Parts const& parts, DifficultyOptions const& o) {
-    bool any = false;
-    for (auto const& in : inputs) any |= in.counts;
-    if (!any) return 0;
-    return solve([&](double s) {
+    if (std::none_of(inputs.begin(), inputs.end(), [](InputLoad const& in) { return in.counts; })) return 0;
+    return 10 * solve([&](double skill) {
         double sum = 0;
-        for (auto const& in : inputs) if (in.counts) sum += logPass(in, s, parts, o);
+        for (auto const& in : inputs) if (in.counts) sum += logPass(in, skill, parts, o);
         return sum >= std::log(o.passRate);
     });
 }
 
+double cueSpread(double rhythm, double seen, DifficultyOptions const& o) {
+    const double view = 1 / std::expm1(o.nu * std::max(seen, 1e-3)) + o.delta;
+    return rhythm * view / std::hypot(rhythm, view);
+}
+
 } // namespace
 
-double passChance(Difficulty const& d, double skill, DifficultyOptions const& o) {
+double passChance(Difficulty const& d, double c, DifficultyOptions const& o) {
     double sum = 0;
-    for (auto const& in : d.inputs) if (in.counts) sum += logPass(in, skill, {}, o);
+    for (auto const& in : d.inputs) if (in.counts) sum += logPass(in, o.averagePerson / c, {}, o);
     return std::exp(sum);
 }
 
@@ -64,66 +63,76 @@ Difficulty rate(Group const& g, SearchResult const& result, Physics const& physi
     int steps = 0;
     while (steps + 1 < (int)g.path.size() && g.path[steps].x < endX) ++steps;
 
-    // Presses that matter, for speed and rhythm.
     std::vector<double> presses;
     for (auto const& in : g.inputs) if (in.press && in.tick < steps) presses.push_back((double)in.tick / kTps);
+    int changed = -kTps * 10; // last step at which a portal changed how the player moves
 
-    for (auto const& in : g.inputs) {
+    for (size_t k = 0, scanned = 0; k < g.inputs.size(); ++k) {
+        auto const& in = g.inputs[k];
         if (in.tick >= steps) break;
+        for (; scanned <= (size_t)in.tick; ++scanned) if (g.path[scanned].transitions) changed = (int)scanned;
         InputLoad l;
         l.time = (double)in.tick / kTps;
-        l.window = (double)in.window() / kTps;
-        l.x = g.path[in.tick].x;
+        l.window = in.free ? std::max(1.0, (double)in.window() / kTps) : (double)in.window() / kTps;
         l.press = in.press;
-        l.counts = !in.free && (in.press || in.window() < kTps / 5); // most releases have no timing
-        auto& load = l.load;
+        l.counts = in.press || (!in.free && in.window() < kTps / 5); // most releases have no timing
 
-        // Speed: clicks per second around the input, noticeable above 4.
-        int near = 0;
-        for (double t : presses) near += std::fabs(t - l.time) <= 0.5;
-        load[(int)Factor::Speed] = o.speedWeight * std::max(0.0, near / 4.0 - 1);
-
-        // Rhythm: gaps that are neither equal nor simple multiples of the previous gap.
-        auto at = std::lower_bound(presses.begin(), presses.end(), l.time - 1e-9);
-        if (at - presses.begin() >= 2 && at != presses.end()) {
-            double a = at[0] - at[-1], b = at[-1] - at[-2];
-            if (a < 1.0 && b < 1.0) {
-                double octave = std::fabs(std::log2(a / b));
-                load[(int)Factor::Rhythm] = o.rhythmWeight * 2 * std::fabs(octave - std::round(octave));
+        // Rhythm: the gap to the previous input, and whether it repeats or simply divides the one before.
+        const double gap = k ? (double)(in.tick - g.inputs[k - 1].tick) / kTps : o.longestRhythm;
+        const double rhythm = std::clamp(gap, 1.0 / kTps, o.longestRhythm);
+        double uneven = 0;
+        const size_t at = std::lower_bound(presses.begin(), presses.end(), l.time - 1e-9) - presses.begin();
+        if (at >= 2 && at < presses.size()) {
+            const double a = presses[at] - presses[at - 1], b = presses[at - 1] - presses[at - 2];
+            if (a < o.longestRhythm && b < o.longestRhythm) {
+                const double octave = std::log2(a / b);
+                uneven = 2 * std::fabs(octave - std::round(octave)); // 0 = equal, double, half ... 1 = as odd as it gets
             }
         }
 
-        // Reading: recent mode/gravity/size/speed changes, little time to see what is coming, two players.
-        double changes = 0;
-        for (int t = std::max(0, in.tick - kTps * 6 / 10); t <= in.tick; ++t) changes += g.path[t].transitions * (1 - (in.tick - t) / (kTps * 0.6));
-        const double sight = 330.0 / (physics.xSpeed[g.path[in.tick].speed] * 60); // seconds from screen edge to player
-        double reading = std::min(1.5, changes) + std::max(0.0, 1.06 - sight) + (g.path[in.tick].dual ? 0.8 : 0) + (g.path[in.tick].flipped ? 0.15 : 0);
-        load[(int)Factor::Reading] = o.readingWeight * reading;
+        // Reading: how long the situation has been in view, from the screen edge or the last portal.
+        const double sight = 330.0 / (physics.xSpeed[g.path[in.tick].speed] * 60);
+        const double seen = std::min(sight, (double)(in.tick - changed) / kTps);
+        const double worse = rhythm * (1 + o.unevenRhythm * uneven);
+        l.cue = cueSpread(rhythm, 10, o);
+        l.cueRhythm = cueSpread(worse, 10, o);
+        l.cueReading = cueSpread(rhythm, seen, o);
+        l.cueBoth = cueSpread(worse, seen, o);
+        if (g.path[in.tick].dual) l.second = o.twoPlayers;
 
-        // Traps: how many ways of playing look fine here although they are already lost.
+        // Speed: the finger's own spread grows with pace, and more so past the usual fastest rate.
+        double pace = 0; // presses per second
+        for (double t : presses) pace += std::fabs(t - l.time) <= 0.5;
+        double cycle = 10; // since the same finger movement was last made
+        for (size_t j = k; j-- > 0;) if (g.inputs[j].press == in.press) { cycle = (double)(in.tick - g.inputs[j].tick) / kTps; break; }
+        l.motor = o.motor / std::max(cycle, o.motorFrom) * std::max(1.0, pace / o.tapRate);
+
+        // Endurance: loss of speed after clicking a lot in the last 30 s.
+        double recent = 0;
+        for (double t : presses) recent += t < l.time && l.time - t <= 30;
+        l.endurance = 1 / (1 - o.tapFatigue * std::min(1.0, recent / (30 * o.tapRate)));
+
+        // Traps: share of the ways of playing that look fine here although they are already lost.
         double trap = 0; int count = 0;
         for (int t = std::max(0, in.tick - 24); t <= in.tick + 24 && t < (int)result.trap.size(); ++t) { trap += result.trap[t]; ++count; }
-        load[(int)Factor::Traps] = count ? o.trapWeight * trap / count : 0;
-
-        // Endurance: tension and fatigue grow with the time already survived.
-        load[(int)Factor::Endurance] = o.enduranceWeight * std::log2(1 + (o.startTime + l.time) / 20);
+        l.trap = count ? trap / count : 0;
         d.inputs.push_back(l);
     }
 
     d.rating = ratingOf(d.inputs, {}, o);
 
-    // Split: pure precision first, then the gain from each addition, scaled to fit the total.
-    Parts base; base.mistakes = false;
-    for (int f = (int)Factor::Speed; f < (int)Factor::Count; ++f) base.on[f] = false;
-    const double precision = ratingOf(d.inputs, base, o);
+    // Split: pure precision first, then what the rating loses without each other part.
+    Parts base;
+    for (int f = (int)Factor::Consistency; f < (int)Factor::Count; ++f) base.on[f] = false;
+    const double precision = std::min(d.rating, ratingOf(d.inputs, base, o));
     d.share[(int)Factor::Precision] = precision;
     double gains = 0;
-    { Parts p = base; p.mistakes = true; gains += d.share[(int)Factor::Consistency] = ratingOf(d.inputs, p, o) - precision; }
-    for (int f = (int)Factor::Speed; f < (int)Factor::Count; ++f) {
+    for (int f = (int)Factor::Consistency; f < (int)Factor::Count; ++f) {
         Parts p; p.on[f] = false;
         gains += d.share[f] = std::max(0.0, d.rating - ratingOf(d.inputs, p, o));
     }
     if (gains > 0) for (int f = (int)Factor::Consistency; f < (int)Factor::Count; ++f) d.share[f] *= (d.rating - precision) / gains;
+    else d.share[(int)Factor::Precision] = d.rating;
 
     // Community metric: windows only, expected total time of 24 hours.
     bool any = false;
@@ -151,13 +160,12 @@ Difficulty rate(Group const& g, SearchResult const& result, Physics const& physi
             const double z = (in.time - now) / o.curveWidth;
             if (in.counts && std::fabs(z) < 3) { local.push_back({std::exp(-0.5 * z * z), &in}); weights += local.back().first; }
         }
-        if (weights > 0.02) value = solve([&](double s) {
+        if (weights > 0.02) value = 10 * solve([&](double s) {
             double sum = 0;
             for (auto const& [w, in] : local) sum += w * logPass(*in, s, {}, o);
             return sum >= std::log(o.passRate);
         });
-        // Far from every input the solution bottoms out; fade it to zero.
-        value *= std::min(1.0, weights / 0.3);
+        value *= std::min(1.0, weights / 0.3); // fade out far from every input
         for (int k = t; k < t + stride && k <= steps; ++k) d.curve[k] = (float)value;
         if (value > d.peak) { d.peak = (float)value; d.peakTick = t; }
     }

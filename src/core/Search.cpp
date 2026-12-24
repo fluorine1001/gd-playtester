@@ -39,6 +39,7 @@ uint64_t playerKey(Player const& p, float scale, uint64_t h, int dy = 0, int dv 
         | (uint64_t)p.buffered << 14 | (uint64_t)p.fresh << 15 | (uint64_t)p.dashing << 16 | (uint64_t)p.onSlope << 18;
     if (p.mode == Mode::Robot && p.rising)
         flags |= (uint64_t)p.robotReleased << 17 | (uint64_t)(p.robotReleased ? 0 : p.robotTime * 40) << 20;
+    if (p.mode == Mode::Ship) flags |= (uint64_t)(p.cooldown > 0) << 40; // taps here often come close together
     h = mix(h, flags);
     h = mix(h, (uint64_t)(int64_t)p.floor * 4096 + (p.grounded ? p.surface : 0));
     int recent = 0; // order does not matter
@@ -53,6 +54,7 @@ uint64_t stateKey(State const& s, float scale) {
 
 // Orders the states of one cell; the two extremes of every cell are kept.
 double rankOf(State const& s) { return s.p1.vy + 0.05 * s.p1.y; }
+
 
 bool flyingMode(Mode m) {
     return m == Mode::Ship || m == Mode::Ufo || m == Mode::Wave || m == Mode::Swing;
@@ -135,7 +137,7 @@ private:
 
     void explore() {
         struct Cell { int low, high; double lowRank, highRank; };
-        struct Edge { int node, input; uint64_t key; double rank; };
+        struct Edge { int node, input; uint64_t key; double rank; uint8_t cooldown; };
         m_nodes.reserve(1 << 20);
         addNode(m_sec.start, 0);
         Layer first; first.end = 1; first.index = {{stateKey(m_sec.start, 1), 0}};
@@ -171,7 +173,7 @@ private:
                     if (goal) { m_nodes[n].child[input] = kGoal; continue; }
                     const uint64_t key = stateKey(s, scale);
                     const double rank = rankOf(s);
-                    edges.push_back({n, input, key, rank});
+                    edges.push_back({n, input, key, rank, s.p1.cooldown});
                     auto it = cells.find(key);
                     if (it == cells.end()) { int c = addNode(s, t + 1); cells.emplace(key, Cell{c, c, rank, rank}); continue; }
                     Cell& c = it->second;
@@ -186,7 +188,12 @@ private:
             }
             for (auto const& e : edges) {
                 Cell const& c = cells.at(e.key);
-                m_nodes[e.node].child[e.input] = e.rank - c.lowRank <= c.highRank - e.rank ? c.low : c.high;
+                const int child = e.rank - c.lowRank <= c.highRank - e.rank ? c.low : c.high;
+                m_nodes[e.node].child[e.input] = child;
+                // Merged states take the shortest click pause, so that no type is lost here. Plays
+                // that turn out to need faster clicking fail the exact simulation later.
+                Player& kept = m_nodes[child].p1;
+                kept.cooldown = std::min(kept.cooldown, e.cooldown);
             }
             next.end = (int)m_nodes.size();
             for (auto const& [key, c] : cells) { next.index.push_back({key, c.low}); if (c.high != c.low) next.index.push_back({key, c.high}); }
@@ -470,7 +477,7 @@ private:
             if (at->next[b] < 0) { if (at->next[b] == kGoal) for (; j <= 2 * kReach; ++j) aim += noise()[j]; break; }
             at = &m_graph[at->next[b]];
         }
-        aim *= 0.995; // between equal options, prefer fewer inputs
+        aim *= 0.97; // between equal options, prefer fewer inputs
         x.value = std::max(keep, aim);
         x.aim = keep >= aim ? -1 : bestAt;
     }
@@ -715,6 +722,8 @@ private:
                 // State just before the earlier of the two timings, then hold until `at`.
                 int t = std::min(at, in.tick);
                 State s = m_states[t];
+                // The click limit is about what a play needs, not about how exactly it must be timed.
+                s.p1.cooldown = 0;
                 for (; t < at; ++t) { m_sim.step(s, !in.press, m_sec.startTick + t); if (s.dead()) return false; if (s.p1.x >= m_sec.endX) return true; }
                 m_sim.step(s, in.press, m_sec.startTick + t);
                 if (s.dead()) return false;

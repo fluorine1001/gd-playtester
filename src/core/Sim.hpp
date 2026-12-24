@@ -99,6 +99,7 @@ struct Player {
     int surface = 0;               // surface stood on (0 = ground)
     Mode mode = Mode::Cube;
     uint8_t speed = 1, usedPos = 0;
+    uint8_t cooldown = 0;          // steps until the next click is allowed (first player only)
     bool mini = false, flipped = false, grounded = false, rising = false, boosted = false;
     bool button = false;           // physical button
     bool buffered = false;         // button counts as held for the physics
@@ -136,6 +137,8 @@ class Simulator {
 public:
     World const* world;
     Physics physics;
+    // Fastest clicking a player can do. A click that comes too soon counts as a failed play.
+    int minPressGap = kTps / 15;
     explicit Simulator(World const& w) : world(&w) {}
     // Advances one step with the button up or down during it. `tick` is the absolute step index.
     void step(State& s, bool button, int tick, StepInfo* info = nullptr) const;

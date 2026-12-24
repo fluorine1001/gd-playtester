@@ -1,13 +1,20 @@
-// Difficulty of one type of play.
+// Difficulty of one type of play, from models of human timing.
 //
-// Unit: sigma per second, as in the community's precision model (nandl.pages.dev). A player of
-// skill s hits inputs with a normally distributed error of 1/s seconds. The rating of a section is
-// the skill that passes it in half of the attempts.
+// Every input is hit with a normally distributed error. Its size follows the model of Lee et al.
+// for timed button presses (CHI 2016, CHI 2018, and "An Intermittent Click Planning Model"):
 //
-// Precision alone cannot tell easy levels apart, so two things are added:
-//  * every needed input also has a small chance of a plain mistake that shrinks with skill, which
-//    makes length and consistency count even when all timings are wide;
-//  * inputs that are harder to execute or to read act as if the player were less precise ("load").
+//     error = c * D        1/D^2 = 1/P^2 + 1/V^2        V = 1 / (e^(nu * seen) - 1) + delta
+//
+// P is the time since the previous input (the rhythm the player can lean on), `seen` the time the
+// player has watched the situation before the input, and c the precision of the player. A part is
+// rated by the c that passes it in half of the attempts, shown as 10 * (c of an average person) / c.
+// So 10 is an average person, 19 an average gamer; see kPeople.
+//
+// Timing windows alone cannot rate easy levels, where everything is wide. As in measurements of
+// human observers, there is also a small chance of a plain lapse at every input, so the number of
+// inputs, their pace and their readability count even if no window is tight.
+//
+// Where a number is not from a publication it is marked "assumed".
 #pragma once
 #include "Search.hpp"
 
@@ -18,17 +25,37 @@ const char* factorName(Factor f);
 
 struct DifficultyOptions {
     double passRate = 0.5;
-    double mistakes = 0.4;       // chance of a plain mistake per input = mistakes * load / skill
-    double speedWeight = 0.35, rhythmWeight = 0.15, readingWeight = 0.3, trapWeight = 0.5, enduranceWeight = 0.12;
-    double curveWidth = 0.35;    // seconds; how local the momentary curve is
-    double respawn = 1.0;        // seconds, for the expected clear time
-    double startTime = 0;        // seconds already played before the section
+    double averagePerson = 0.11;    // c of non-gamers (Intermittent Click Planning, study 2)
+    double nu = 22.8, delta = 0.40; // means of the moving target studies: 20.2, 25.3 and .366, .337, .484
+    double longestRhythm = 1.8;     // s; tapping along breaks down above this (Repp & Su 2013)
+    double motor = 0.214;           // s^2; with P it gives professional percussionists' 16, 10 and 12 ms
+    double motorFrom = 0.3;         // s; at 1000, 500 and 300 ms (Fujii et al. 2011). Constant below: assumed
+    double tapRate = 7.1;           // Hz; mean fastest tapping
+    double tapFatigue = 0.18;       // loss of rate after 30 s at full speed (both: PMC6008331)
+    double twoPlayers = 1.49;       // timing spread with a second task (45.1 ms against 30.3 ms, PMC12550904)
+    double lapse = 0.025;           // per input for c = averagePerson; middle of the 0-5 % of Wichmann & Hill 2001
+    double unevenRhythm = 1.0;      // assumed: how much an uneven gap weakens the rhythm
+    double trapWeight = 1.0;        // assumed: extra lapses where wrong ways look fine
+    double curveWidth = 0.35;       // s; how local the momentary curve is
+    double respawn = 1.0;           // s, for the expected clear time
 };
 
-struct InputLoad { double time, window, x; double load[(int)Factor::Count] = {}; double total() const; bool press; bool counts = true; };
+// Published precision of groups of people on the scale of the rating.
+struct Person { const char* name; double c; };
+constexpr Person kPeople[] = {{"Average person", 0.11}, {"Gamer", 0.058}, {"Drummer", 0.0155}};
+
+struct InputLoad {
+    double time = 0, window = 0;     // seconds
+    double cue = 0;                  // D from the eyes and an even rhythm with a clear view
+    double cueRhythm = 0, cueReading = 0, cueBoth = 0; // the same with uneven rhythm, short view, both
+    double motor = 0;                // spread of the finger itself
+    double endurance = 1, second = 1; // multipliers
+    double trap = 0;
+    bool press = true, counts = true;
+};
 
 struct Difficulty {
-    double rating = 0;                              // sigma/s for a 50% pass
+    double rating = 0;
     double precision24h = 0;                        // the community's L*: clear within 24 h on average
     double share[(int)Factor::Count] = {};          // parts of `rating`; they add up to it
     std::vector<InputLoad> inputs;
@@ -37,7 +64,7 @@ struct Difficulty {
 };
 
 Difficulty rate(Group const& group, SearchResult const& result, Physics const& physics, float endX, DifficultyOptions const& options = {});
-// Chance to pass for a given skill.
-double passChance(Difficulty const& d, double skill, DifficultyOptions const& options = {});
+// Chance to pass in one attempt for a player with precision c.
+double passChance(Difficulty const& d, double c, DifficultyOptions const& options = {});
 
 } // namespace gdp

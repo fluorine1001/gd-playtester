@@ -4,6 +4,7 @@
 #include <cmath>
 #include <memory>
 #include <queue>
+#include <thread>
 #include <unordered_map>
 
 namespace gdp {
@@ -339,7 +340,9 @@ private:
     };
     using StagePtr = std::shared_ptr<Stage>;
 
-    std::vector<int> m_mark; int m_stamp = 0;
+    // Types are worked out on several threads; everything marked thread_local is scratch space for one type.
+    inline static thread_local std::vector<int> m_mark;
+    inline static thread_local int m_stamp = 0;
 
     // Everything reachable from `entry` without a new event.
     std::vector<int> flood(std::vector<int> const& entry) {
@@ -408,18 +411,31 @@ private:
             }
         }
         m_result.complete = open.empty();
-        for (size_t i = 0; i < found.size() && !stopped(); ++i) {
-            report(0.85f + 0.15f * i / found.size());
-            Group g;
-            if (!solve(found[i], g)) continue;
-            if (g.exact) m_result.groups.push_back(std::move(g)); else ++m_result.unconfirmed;
+        std::vector<Group> solved(found.size());
+        std::vector<char> known(found.size(), 0);
+        std::atomic<size_t> next{0}, done{0};
+        auto work = [&] {
+            m_mark.clear();
+            for (size_t i; (i = next++) < found.size() && !stopped();) {
+                known[i] = solve(found[i], solved[i]);
+                report(0.85f + 0.15f * ++done / found.size());
+            }
+        };
+        const size_t helpers = std::min<size_t>(std::clamp(std::thread::hardware_concurrency(), 2u, 8u) - 1, found.size());
+        std::vector<std::thread> threads;
+        for (size_t i = 1; i < helpers; ++i) threads.emplace_back(work);
+        work();
+        for (auto& t : threads) t.join();
+        for (size_t i = 0; i < found.size(); ++i) {
+            if (!known[i]) continue;
+            if (solved[i].exact) m_result.groups.push_back(std::move(solved[i])); else ++m_result.unconfirmed;
         }
     }
 
     // ---- 4. a comfortable play for one type -------------------------------------------------------
     struct Vertex { int node, stage; int next[2] = {kDead, kDead}; double value = 0; int aim = -1; };
-    std::vector<Vertex> m_graph;
-    std::vector<std::unordered_map<int, int>> m_vertexOf; // per stage: node -> vertex
+    inline static thread_local std::vector<Vertex> m_graph;
+    inline static thread_local std::vector<std::unordered_map<int, int>> m_vertexOf; // per stage: node -> vertex
 
     bool solve(StagePtr const& last, Group& g) {
         std::vector<StagePtr> chain;
@@ -635,7 +651,7 @@ private:
         return false;
     }
 
-    std::vector<State> m_states;
+    inline static thread_local std::vector<State> m_states;
     void record(std::vector<char> const& buttons, Group& g) {
         State s = m_sec.start;
         m_states.assign(1, s);
@@ -740,7 +756,7 @@ private:
         }
         return count;
     }
-    std::vector<int> m_expected; // events (without routes) done at the start of each stage
+    inline static thread_local std::vector<int> m_expected; // events (without routes) done at the start of each stage
 
     void measureOne(std::vector<char> const& buttons, Group& g, size_t k) {
         const int kMax = 60;

@@ -1,6 +1,6 @@
 # Playtester
 
-A Geometry Dash (2.2091, Windows) mod for Geode that helps creators playtest: it finds every type of
+A Geometry Dash (2.2091 or 2.2081, Windows) mod for Geode that helps creators playtest: it finds every type of
 play through a part of a level, lets you watch each one, and rates how hard it is.
 
 ## Use
@@ -73,7 +73,15 @@ The default is 0.002, a loss of 11 % per minute; it is a setting. Resampling the
 
 ## Build
 
-Push to GitHub and take the `.geode` file from the run's artifacts, or build with the Geode CLI.
+Push to GitHub and take the `.geode` file for your version of the game from the run's artifacts:
+
+| Game | Geode | Artifact |
+|---|---|---|
+| 2.2091 | 6.1.0 | `playtester-gd-2.2091` |
+| 2.2081 | 5.11.2 | `playtester-gd-2.2081` |
+
+A mod file only loads in the version of the game it was built for. `mod.json` is set up for 2.2091; to build
+for 2.2081 with the Geode CLI, change `geode` and `gd.win` in it as the workflow does.
 Copy it to `Geometry Dash/geode/mods`.
 
 ## Credits

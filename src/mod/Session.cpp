@@ -41,7 +41,11 @@ gdp::Player readPlayer(PlayLayer* layer, PlayerObject* p, bool dual) {
     out.mini = p->m_vehicleSize != 1.f;
     out.flipped = p->m_isUpsideDown;
     out.grounded = p->m_isOnGround;
+#if GEODE_COMP_GD_VERSION >= 22090
     out.rising = p->m_isRising;
+#else
+    out.rising = p->m_maybeIsBoosted; // the same field under its older name
+#endif
     out.robotReleased = true;
     if (out.sideways) out.floor = -1e9f;
     if (dual || (out.mode != gdp::Mode::Cube && out.mode != gdp::Mode::Robot)) {
@@ -382,8 +386,13 @@ void Session::findTouches() {
 
 void Session::fireSource(PlayLayer* layer, Source const& source) {
     if (auto ring = typeinfo_cast<RingObject*>(source.object); ring && ring->m_objectType == GameObjectType::CustomRing) {
-        if (ring->m_isSpawnOnly) layer->spawnGroup(ring->m_targetGroupID, false, 0, {}, ring->m_uniqueID, ring->m_controlID);
-        else layer->toggleGroupTriggered(ring->m_targetGroupID, ring->m_activateGroup, {}, ring->m_uniqueID, ring->m_controlID);
+#if GEODE_COMP_GD_VERSION >= 22090
+        const std::vector<int> noKeys;
+#else
+        const gd::vector<int> noKeys;
+#endif
+        if (ring->m_isSpawnOnly) layer->spawnGroup(ring->m_targetGroupID, false, 0, noKeys, ring->m_uniqueID, ring->m_controlID);
+        else layer->toggleGroupTriggered(ring->m_targetGroupID, ring->m_activateGroup, noKeys, ring->m_uniqueID, ring->m_controlID);
     } else if (auto effect = typeinfo_cast<EffectGameObject*>(source.object)) {
         effect->triggerObject(layer, layer->m_player1->m_uniqueID, nullptr);
     }

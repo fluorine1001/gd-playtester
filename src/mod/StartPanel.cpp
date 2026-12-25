@@ -7,18 +7,19 @@ constexpr float kWidth = 320, kHeight = 236;
 const char* const kSpeeds[] = {"0.5x", "1x", "2x", "3x", "4x"};
 }
 
-void StartPanel::open(std::function<void()> done) {
+void StartPanel::open(std::optional<StartAt> const& start, Done done) {
     auto panel = new StartPanel();
-    if (!panel->init(std::move(done))) { delete panel; return; }
+    if (!panel->init(start, std::move(done))) { delete panel; return; }
     panel->autorelease();
     panel->show();
 }
 
-bool StartPanel::init(std::function<void()> done) {
+bool StartPanel::init(std::optional<StartAt> const& start, Done done) {
     if (!Popup::init(kWidth, kHeight, "GJ_square01.png")) return false;
     m_done = std::move(done);
     setTitle("Start position", "goldFont.fnt", .7f, 17.f);
-    m_at = Session::get().startAt().value_or(Session::whereNow(PlayLayer::get()));
+    m_set = start.has_value();
+    m_at = start.value_or(Session::whereNow(PlayLayer::get()));
     refresh();
     return true;
 }
@@ -40,6 +41,7 @@ void StartPanel::refresh() {
     toggle({110, 92}, "Dual", m_at.dual);
     toggle({180, 92}, "Upside down", m_at.flipped);
     toggle({40, 64}, "Reverse", m_at.reverse);
+    toggle({180, 64}, "Rotated gameplay", m_at.sideways);
 
     auto action = [this](char const* caption, char const* bg, float x, std::function<void()> f) {
         auto sprite = ButtonSprite::create(caption, "bigFont.fnt", bg, .8f);
@@ -49,10 +51,10 @@ void StartPanel::refresh() {
         item->setPosition({x, 26});
         m_menu->addChild(item);
     };
-    action("Use", "GJ_button_01.png", 58, [this] { Session::get().setStartAt(PlayLayer::get(), m_at); auto done = m_done; onClose(nullptr); done(); });
+    action("Use", "GJ_button_01.png", 58, [this] { auto done = m_done; auto at = m_at; at.own = true; onClose(nullptr); done(at); });
     action("Player's place", "GJ_button_04.png", 150, [this] { m_at = Session::whereNow(PlayLayer::get()); refresh(); });
-    if (Session::get().startAt())
-        action("Remove", "GJ_button_06.png", 256, [this] { Session::get().setStartAt(PlayLayer::get(), {}); auto done = m_done; onClose(nullptr); done(); });
+    if (m_set)
+        action("Remove", "GJ_button_06.png", 256, [this] { auto done = m_done; onClose(nullptr); done({}); });
 }
 
 void StartPanel::number(CCPoint at, char const* name, float& value) {

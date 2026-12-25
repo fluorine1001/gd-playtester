@@ -1,12 +1,14 @@
 // Drawing and changing forbidden areas with the tools of a vector drawing program (the keys and habits
 // are Adobe Illustrator's). Knows nothing about the game or the screen, so it can be tested on its own.
 #pragma once
-#include "Zones.hpp"
+#include "Route.hpp"
 #include <functional>
 
 namespace gdp {
 
-enum class Tool { Select, Direct, Pen, Box, Ellipse, Brush, Eraser, Gap, Hand, Count };
+enum class Tool { Select, Direct, Pen, Box, Ellipse, Brush, Eraser, Gap, Hand, Section, Count };
+
+constexpr float kMarkReach = 90; // half the length of the line that marks the end
 
 class ZoneEdit {
 public:
@@ -23,6 +25,11 @@ public:
     bool snapToObjects = true;
     std::vector<Object> objects;        // of the level: for snapping and for the gap tool
     float bottom = 0, top = 3000;       // of the level
+
+    // The start and the end of the part that is analysed, with the section tool.
+    Part part;
+    Route route;                        // to know which moment a place stands for
+    bool placingEnd = false;            // what a click on a free place sets
 
     Tool tool() const { return m_tool; }
     void choose(Tool tool);             // finishes a shape begun with the pen
@@ -56,6 +63,14 @@ public:
     bool canRedo() const { return !m_redo.empty(); }
     bool canPaste() const { return !m_clipboard.empty(); }
 
+    // --- commands for the start or, with `placingEnd`, the end ---
+    void placeAt(float percent);
+    void nextPass(int by);              // at a place that is passed several times
+    void setStart(std::optional<StartAt> start); // with a state chosen by hand
+    void clearMark();
+    int markIndex(bool end) const { return end ? endOf(route, part) : startOf(route, part); } // in the route; -1: not on it
+    Point mark(bool end) const;         // where it stands
+
     // --- for drawing it ---
     std::vector<Point> const& pen() const { return m_pen; }
     Rings preview() const;              // what is being drawn right now
@@ -65,7 +80,7 @@ public:
     Point handle(int x, int y, float pixel) const;
 
 private:
-    enum class Drag { None, Move, Scale, Rotate, Marquee, Anchors, Pen, Draw };
+    enum class Drag { None, Move, Scale, Rotate, Marquee, Anchors, Pen, Draw, Mark };
     Tool m_tool = Tool::Select;
     Drag m_drag = Drag::None;
     std::vector<Zone> m_start;          // before the press
@@ -79,9 +94,14 @@ private:
     Point m_grabbed;                    // chosen point that follows the pointer
     std::vector<Point> m_line, m_pen;
     std::vector<Zone> m_clipboard;
-    std::vector<std::vector<Zone>> m_undo, m_redo;
+    struct Shot { std::vector<Zone> zones; Part part; };
+    std::vector<Shot> m_undo, m_redo;
+    Part m_startPart;                   // before the press
 
     void commit(std::vector<Zone> before);
+    void commit(Shot before);
+    bool onMark(Point p, bool end) const;
+    void putMark(Point at);
     bool selected(int i) const;
     void select(int i);
     int zoneAt(Point p, int below) const;
@@ -93,7 +113,7 @@ private:
     Point snapped(Point p) const;
     Rings corners(Keys keys) const;     // box or ellipse from the pointer
     void finishDrawing();
-    void restoreAfter(std::vector<Zone> zones);
+    void restoreAfter(Shot other);
 };
 
 char const* toolName(Tool tool);

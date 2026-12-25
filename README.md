@@ -18,9 +18,9 @@ play through a part of a level, lets you watch each one, and rates how hard it i
    matter of clicking faster than the limit. **Watch furthest try** shows how far one gets. A report of the part
    is saved in the mod's folder (**Open report**); `tests/replay.cpp` repeats the search from it.
 
-## No-go areas
+## Editing in the level
 
-**No-go areas** in the window shows the level like the game's editor: blocks, hitboxes, the plays found so far. What is
+**Edit in level** in the window shows the level like the game's editor: blocks, hitboxes, the plays found so far. What is
 drawn there is closed: a play whose hitbox touches an area does not count. After **Done** the search runs again at once,
 without another scan if there has been one. Areas are saved per level (levels that were never uploaded: by name).
 
@@ -32,12 +32,21 @@ without another scan if there has been one. Areas are saved per level (levels th
 | M, L | Rectangle, ellipse | snap to the grid and to the edges of blocks; a click fills one cell |
 | B, E | Brush, eraser | [ and ] change the size; painting on from a selected area makes it larger |
 | G | Fill gap | one click closes the way between floor and ceiling; dragging follows their shape |
+| S | Start and end | see below |
 | H, Space | Hand | |
 
 Ctrl+Z / Ctrl+Shift+Z, Ctrl+C / X / V, Ctrl+F (paste in place), Ctrl+D (copy next to it), Ctrl+A, Delete, arrow keys (Shift:
 one block). Wheel: up and down, with Shift sideways, with Ctrl zoom. The buttons at the bottom grow, shrink, unite, cut
 out and mirror the selected areas. An area can be limited to one icon of a dual, and to a range of percentages, for levels that
 come back to the same place. Objects that move are drawn where the player meets them once the part has been scanned.
+
+### Start and end
+
+With the tool **Start and end** (S), drag the green box to where the part starts and the yellow line to where it ends, or
+click a free place. The start snaps to surfaces and takes its mode, speed and size from the way the player has come so far;
+**State** changes them by hand. If the level passes the same place several times, the pass nearest to the click is taken and
+**<** and **>** pick another one. The way through the level is drawn as you have played it, and from there on dashed, as the
+portals suggest. Percentages can still be typed, here and in the window.
 
 ## How it works
 

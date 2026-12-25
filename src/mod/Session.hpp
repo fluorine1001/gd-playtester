@@ -2,6 +2,7 @@
 #pragma once
 #include "../core/Dump.hpp"
 #include "../core/Overall.hpp"
+#include "../core/Route.hpp"
 #include <Geode/Geode.hpp>
 #include <atomic>
 #include <filesystem>
@@ -22,13 +23,7 @@ struct RatedGroup {
     bool counted = true;        // takes part in the overall rating
 };
 
-// A start position like the one of the level editor. Coordinates are the editor's: the ground is at 0.
-struct StartAt {
-    float x = 0, y = 15;
-    gdp::Mode mode = gdp::Mode::Cube;
-    int speed = 1;              // 0 half, 1 normal, 2 double, 3 triple, 4 quadruple
-    bool mini = false, dual = false, flipped = false, reverse = false;
-};
+using gdp::StartAt;
 
 class Session {
 public:
@@ -38,12 +33,13 @@ public:
 
     // --- called by the panel ---
     bool setStart(PlayLayer* layer, std::string& error);
-    void setEnd(float percent) { m_endPercent = percent; }
+    void setEnd(float percent) { m_endPercent = percent; m_endAt.reset(); }
     void setStartAt(PlayLayer* layer, std::optional<StartAt> const& at); // nothing: back to checkpoints
     std::optional<StartAt> const& startAt() const { return m_startAt; }
     static StartAt whereNow(PlayLayer* layer);
     std::string saveReport();             // writes the last analysis to a file and returns its name
     static std::filesystem::path reports();
+    bool ready(PlayLayer* layer, std::string& error) const; // whether the start and the end make sense
     bool analyze(PlayLayer* layer, std::string& error);
     void play(PlayLayer* layer, int group);
     void checkAll(PlayLayer* layer);
@@ -53,6 +49,9 @@ public:
 
     // --- called by the area editor ---
     bool searchAgain();                   // with the same scan, after the areas have changed; false if there is none
+    gdp::Route route(PlayLayer* layer) const; // as far as the player has got, then along the portals
+    gdp::Part part() const { return {m_startAt, m_endAt, m_startPercent, m_endPercent}; }
+    void setPart(PlayLayer* layer, gdp::Part const& part);
     bool readObject(GameObject* obj, gdp::Object& out) const; // false: cannot affect the player
     gdp::Pose whereMet(GameObject* obj, gdp::Pose const& now) const;
 
@@ -102,6 +101,11 @@ private:
     };
     std::shared_ptr<Job> m_job;
     std::optional<StartAt> m_startAt;
+    std::optional<gdp::EndAt> m_endAt;    // instead of the percentage
+    int m_endPasses = 0, m_passed = 0;    // how often the scan has to come past it, and has so far
+    gdp::Route m_trip, m_farthest;        // the user's own attempt and the one that got farthest
+    int m_steps = 0;
+    void record(PlayLayer* layer);
     geode::Ref<StartPosObject> m_startObject, m_ownStart; // the one in use, the level's own
     bool m_ownTest = false;
     std::vector<gdp::Flown> m_flown;      // the last play as the game ran it

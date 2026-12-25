@@ -1,6 +1,7 @@
 #include "ZoneEditor.hpp"
 #include "Panel.hpp"
 #include "Session.hpp"
+#include "StartPanel.hpp"
 #include "ZoneStore.hpp"
 #include <algorithm>
 #include <cmath>
@@ -29,7 +30,7 @@ ccColor4F boxColor(Kind kind) {
 }
 } // namespace
 
-void ZoneEditor::open(std::function<void(bool)> closed) {
+void ZoneEditor::open(Closed closed) {
     auto editor = new ZoneEditor();
     if (!editor->init(std::move(closed))) { delete editor; return; }
     editor->autorelease();
@@ -38,7 +39,7 @@ void ZoneEditor::open(std::function<void(bool)> closed) {
     editor->show();
 }
 
-bool ZoneEditor::init(std::function<void(bool)> closed) {
+bool ZoneEditor::init(Closed closed) {
     auto layer = PlayLayer::get();
     const auto size = CCDirector::get()->getWinSize();
     if (!layer || !Popup::init(size.width, size.height)) return false;
@@ -61,10 +62,23 @@ bool ZoneEditor::init(std::function<void(bool)> closed) {
     m_world->addChild(m_objects, 0);
     m_overlay = CCDrawNode::create(); m_overlay->m_bUseArea = false;
     m_world->addChild(m_overlay, 10);
+    m_marks = CCDrawNode::create(); m_marks->m_bUseArea = false;
+    m_world->addChild(m_marks, 11);
+    for (auto& name : m_names) {
+        name = CCLabelBMFont::create("", "bigFont.fnt");
+        name->setAnchorPoint({.5f, 0});
+        m_world->addChild(name, 12);
+    }
 
     m_edit.zones = m_before = loadZones(layer->m_level);
     m_edit.grid = s_grid; m_edit.snapToObjects = s_snapToObjects; m_edit.brush = s_brush;
     m_edit.choose(s_tool);
+    m_edit.part = m_partBefore = Session::get().part();
+    m_edit.route = Session::get().route(layer);
+    for (size_t i = 1; i < m_edit.route.size(); ++i) {
+        auto const &a = m_edit.route[i - 1], &b = m_edit.route[i];
+        m_straight &= !b.left && !b.sideways && b.x >= a.x;
+    }
     collect(layer);
     m_edit.bottom = m_bottom; m_edit.top = m_top;
     drawPlays();
@@ -81,11 +95,15 @@ void ZoneEditor::onClose(CCObject* sender) {
     if (m_edit.busy()) m_edit.cancel();
     m_edit.finishPen();
     s_tool = m_edit.tool(); s_brush = m_edit.brush;
-    if (auto layer = PlayLayer::get()) saveZones(layer->m_level, m_edit.zones);
+    const bool part = m_edit.part != m_partBefore;
+    if (auto layer = PlayLayer::get()) {
+        saveZones(layer->m_level, m_edit.zones);
+        if (part) Session::get().setPart(layer, m_edit.part);
+    }
     unschedule(schedule_selector(ZoneEditor::loadColumns));
     setMouseEnabled(false);
     setKeyboardEnabled(false);
-    queueInMainThread([closed = std::move(m_closed), changed = m_edit.zones != m_before] { if (closed) closed(changed); });
+    queueInMainThread([closed = std::move(m_closed), areas = m_edit.zones != m_before, part] { if (closed) closed(areas, part); });
     Popup::onClose(sender);
 }
 
@@ -364,7 +382,8 @@ void ZoneEditor::keyDown(enumKeyCodes key, double time) {
         case KEY_E: m_edit.choose(Tool::Eraser); break;
         case KEY_G: m_edit.choose(Tool::Gap); break;
         case KEY_H: m_edit.choose(Tool::Hand); break;
-        case KEY_Delete: case KEY_Backspace: m_edit.remove(); break;
+        case KEY_S: m_edit.choose(Tool::Section); break;
+        case KEY_Delete: case KEY_Backspace: m_edit.tool() == Tool::Section ? m_edit.clearMark() : m_edit.remove(); break;
         case KEY_Enter: m_edit.finishPen(); break;
         case KEY_LeftBracket: resizeBrush(1 / 1.2f); break;
         case KEY_RightBracket: resizeBrush(1.2f); break;
@@ -455,6 +474,76 @@ void ZoneEditor::drawZones() {
     if (pen.size() >= 3) fill({pen}, {1, .3f, .3f, .25f});
     edges(pen, false, white, .8f);
     for (size_t i = 0; i < pen.size(); ++i) square(pen[i], i ? 2.4f : 4.f, i ? white : ccColor4F{0, 1, .3f, 1}); // the green one closes the shape
+    drawPart();
+}
+
+// The start is the icon's hitbox, the end a line across the way. What lies outside is darker.
+void ZoneEditor::drawPart() {
+    m_marks->clear();
+    const float pixel = 1 / m_zoom;
+    const bool active = m_edit.tool() == Tool::Section;
+    const Point low = toLevel({0, 0}), high = toLevel(CCPoint(CCDirector::get()->getWinSize()));
+    auto const& route = m_edit.route;
+    auto const& part = m_edit.part;
+    const Point start = m_edit.mark(false), end = m_edit.mark(true);
+    const int from = m_edit.markIndex(false), to = m_edit.markIndex(true);
+    const bool starts = part.start || part.from > 0, ends = part.end || part.to < 100;
+    const ccColor4F green{.3f, 1, .3f, 1}, gold{1, .8f, 0, 1};
+    if (m_straight) {
+        const ccColor4F dark{0, 0, 0, .45f};
+        if (starts && start.x > low.x) m_marks->drawRect({low.x, low.y}, {std::min(start.x, high.x), high.y}, dark, 0, dark);
+        if (ends && end.x < high.x) m_marks->drawRect({std::max(end.x, low.x), low.y}, {high.x, high.y}, dark, 0, dark);
+    }
+    if (active) { // the way; dashed where it is only worked out from the portals
+        size_t last = 0;
+        int dash = 0;
+        for (size_t i = 1; i < route.size(); ++i) {
+            auto const &a = route[last], &b = route[i];
+            const float step = std::hypot(b.x - a.x, b.y - a.y);
+            if (step < 5 * pixel && i + 1 < route.size()) continue;
+            last = i; ++dash;
+            if (step > 100 + 5 * pixel || std::max(a.x, b.x) < low.x || std::min(a.x, b.x) > high.x || std::max(a.y, b.y) < low.y || std::min(a.y, b.y) > high.y) continue;
+            if (!b.flown && dash % 2) continue;
+            const bool within = (int)i > from && (int)i <= to;
+            m_marks->drawSegment({a.x, a.y}, {b.x, b.y}, (within ? 1.1f : .7f) * pixel, within ? ccColor4F{1, 1, 1, .9f} : ccColor4F{1, 1, 1, .35f});
+        }
+    }
+    auto name = [&](int which, bool shown, float percent, Point at, ccColor4F color) {
+        auto label = m_names[which];
+        label->setVisible(shown);
+        if (!shown) return;
+        label->setString(fmt::format("{} {:.1f}%", which ? "End" : "Start", percent).c_str());
+        label->setColor({(GLubyte)(color.r * 255), (GLubyte)(color.g * 255), (GLubyte)(color.b * 255)});
+        label->setScale(.35f * pixel);
+        label->setPosition(cc(at));
+    };
+    const bool showStart = starts || active, showEnd = ends || active;
+    const auto way = [&](int i) { return i >= 0 ? route[i] : gdp::Place{}; };
+    if (showStart) {
+        const float half = part.start && part.start->mini ? 9.f : 15.f;
+        const float bold = active && !m_edit.placingEnd ? 1.4f : .8f;
+        m_marks->drawRect({start.x - half, start.y - half}, {start.x + half, start.y + half}, {.3f, 1, .3f, .3f}, bold * pixel, green);
+        // An arrow in the direction of play.
+        const bool left = part.start ? part.start->reverse : way(from).left, sideways = part.start ? part.start->sideways : way(from).sideways;
+        const float s = left ? -half * .55f : half * .55f;
+        CCPoint arrow[] = {sideways ? CCPoint{start.x, start.y + s} : CCPoint{start.x + s, start.y},
+                           sideways ? CCPoint{start.x - s, start.y - s} : CCPoint{start.x - s, start.y + s},
+                           sideways ? CCPoint{start.x + s, start.y - s} : CCPoint{start.x - s, start.y - s}};
+        m_marks->drawPolygon(arrow, 3, green, 0, green);
+    }
+    name(0, showStart, part.from, {start.x, start.y + 18}, green);
+    if (showEnd) {
+        const bool lying = way(to).sideways;
+        const float reach = gdp::kMarkReach, bold = active && m_edit.placingEnd ? 1.8f : 1.1f;
+        m_marks->drawSegment(lying ? CCPoint{end.x - reach, end.y} : CCPoint{end.x, end.y - reach}, lying ? CCPoint{end.x + reach, end.y} : CCPoint{end.x, end.y + reach}, bold * pixel, gold);
+        m_marks->drawDot(cc(end), 3.5f * pixel, gold);
+        name(1, true, part.to, lying ? Point{end.x + reach + 30 * pixel, end.y} : Point{end.x, end.y + reach + 2 * pixel}, gold);
+    } else name(1, false, 0, {}, gold);
+}
+
+void ZoneEditor::goToMark() {
+    const Point at = m_edit.mark(m_edit.placingEnd);
+    moveView(cc(at));
 }
 
 // ---- the bars -------------------------------------------------------------------------------------------
@@ -594,6 +683,9 @@ CCNode* ZoneEditor::toolPicture(Tool tool) {
         case Tool::Eraser: polygon({{5, 8}, {10, 5}, {17, 13}, {12, 16}}, {1, .7f, .8f, 1}); d->drawSegment({8.5f, 12}, {13.5f, 9}, .4f, ink); key = "E"; break;
         case Tool::Gap: polygon({{5, 15}, {17, 15}, {17, 18}, {5, 18}}, paper); polygon({{5, 4}, {17, 4}, {17, 7}, {5, 7}}, paper); d->drawRect({8, 7.5f}, {14, 14.5f}, red, 0, none); key = "G"; break;
         case Tool::Hand: polygon({{7, 5}, {15, 5}, {16, 12}, {6, 12}}, paper); for (int i = 0; i < 4; ++i) d->drawSegment({7.5f + 2.4f * i, 11}, {7.5f + 2.4f * i, i == 0 || i == 3 ? 15.f : 16.5f}, .9f, paper); key = "H"; break;
+        case Tool::Section:
+            d->drawRect({4.5f, 6}, {10.5f, 12}, {.3f, 1, .3f, 1}, .5f, ink);
+            d->drawSegment({15.5f, 5}, {15.5f, 17}, .9f, {1, .8f, 0, 1}); key = "S"; break;
         default: break;
     }
     auto letter = CCLabelBMFont::create(key, "chatFont.fnt");
@@ -688,6 +780,7 @@ void ZoneEditor::buildProperties() {
         button("+", off, .4f, {size.width - 80, low}, [this] { resizeBrush(1.2f); refresh(); });
     }
 
+    if (m_edit.tool() == Tool::Section) { buildPart(); return; }
     if (m_edit.selection.empty()) {
         static constexpr char const* hints[] = {
             "Click an area, or drag a frame around several. Shift adds, Ctrl reaches the one behind.",
@@ -698,7 +791,7 @@ void ZoneEditor::buildProperties() {
             "Paint over the way that must not be taken. Painting on from a selected area makes it larger. Shift: straight.",
             "Rub parts of areas away. Only the selected ones, if there are any.",
             "Click between floor and ceiling to close the way there, or drag along it.",
-            "Drag to look around. Holding Space does the same with every tool."};
+            "Drag to look around. Holding Space does the same with every tool.", ""};
         text(gdp::toolName(m_edit.tool()), "goldFont.fnt", .45f, {10, high + 3}, {0, .5f});
         if (m_edit.pen().size() >= 3) button("Close shape", "GJ_button_01.png", .4f, {130, high + 2}, [this] { m_edit.finishPen(); refresh(); });
         text(hints[(int)m_edit.tool()], "chatFont.fnt", .55f, {10, low + 9}, {0, .5f}, right - 14);
@@ -740,4 +833,84 @@ void ZoneEditor::buildProperties() {
     place("Flip Y", off, act([](Edit& e) { e.mirror(false); }));
     place("Copy", off, act([](Edit& e) { e.duplicate(); }));
     place("Delete", "GJ_button_06.png", act([](Edit& e) { e.remove(); }));
+}
+
+// Where the part that is analysed starts and ends.
+void ZoneEditor::buildPart() {
+    const auto size = CCDirector::get()->getWinSize();
+    const float high = 43, low = 16, right = size.width - 150;
+    char const *on = "GJ_button_02.png", *off = "GJ_button_04.png";
+    const bool end = m_edit.placingEnd;
+    auto const& part = m_edit.part;
+    auto const& route = m_edit.route;
+    const int index = m_edit.markIndex(end);
+    auto choose = [this](bool which) { return [this, which] { m_edit.placingEnd = which; goToMark(); refresh(); }; };
+    button("Start", end ? off : on, .42f, {26, high}, choose(false));
+    button("End", end ? on : off, .42f, {66, high}, choose(true));
+
+    auto input = TextInput::create(62, "", "bigFont.fnt");
+    input->setCommonFilter(CommonFilter::Float);
+    input->setMaxCharCount(6);
+    input->setString(fmt::format("{:.1f}", end ? part.to : part.from));
+    input->setScale(.6f);
+    input->setPosition({108, high});
+    input->setCallback([this](std::string const& typed) {
+        if (auto number = numFromString<float>(typed)) {
+            m_edit.placeAt(std::clamp(number.unwrap(), 0.f, 100.f));
+            goToMark();
+            drawZones();
+        }
+    });
+    m_ui->addChild(input, 3);
+    m_inputs.push_back(input);
+    text("%", "bigFont.fnt", .3f, {129, high}, {0, .5f});
+
+    // The same place several times: which one is meant.
+    float x = 146;
+    const auto all = gdp::passes(route, m_edit.mark(end));
+    if (all.size() > 1 && (end ? part.end.has_value() : part.start.has_value())) {
+        const int at = (int)(std::find(all.begin(), all.end(), index) - all.begin());
+        button("<", off, .36f, {x + 6, high}, [this] { m_edit.nextPass(-1); refresh(); });
+        text(fmt::format("Pass {} of {}", at + 1, all.size()), "bigFont.fnt", .28f, {x + 48, high}, {.5f, .5f}, 66);
+        button(">", off, .36f, {x + 90, high}, [this] { m_edit.nextPass(1); refresh(); });
+        x += 104;
+    }
+    if (!end) {
+        button("State", part.start && part.start->own ? on : off, .4f, {x + 18, high}, [this] {
+            auto start = m_edit.part.start;
+            const int i = m_edit.markIndex(false);
+            if (!start && i >= 0) start = gdp::startFrom(m_edit.route, i);
+            StartPanel::open(start, [self = Ref(this)](std::optional<StartAt> at) {
+                if (!self->getParent()) return;
+                if (at) {
+                    const Point place{at->x, at->y + gdp::kGroundY};
+                    const auto all = gdp::passes(self->m_edit.route, place);
+                    if (gdp::indexOf(self->m_edit.route, *at) < 0 || at->pass >= (int)all.size()) at->pass = std::max(0, gdp::nearest(self->m_edit.route, all, place));
+                }
+                self->m_edit.setStart(at);
+                self->refresh();
+            });
+        });
+        x += 40;
+    }
+    if (end ? part.end.has_value() || part.to < 100 : part.start.has_value()) {
+        button("Clear", "GJ_button_06.png", .4f, {x + 18, high}, [this] { m_edit.clearMark(); refresh(); });
+        x += 40;
+    }
+
+    std::string line;
+    if (!end) {
+        gdp::Place p = index >= 0 ? route[index] : gdp::Place{};
+        const auto s = part.start ? *part.start : index >= 0 ? gdp::startFrom(route, index) : StartAt{};
+        static constexpr char const* speeds[] = {"0.5x", "1x", "2x", "3x", "4x"};
+        line = fmt::format("{}, {}{}{}{}{}{}", gdp::modeName(s.mode), speeds[std::clamp(s.speed, 0, 4)], s.mini ? ", mini" : "", s.dual ? ", dual" : "", s.flipped ? ", upside down" : "", s.reverse ? ", reverse" : "", s.sideways ? ", rotated" : "");
+        line += s.own ? "  (set by hand)" : p.flown ? "  (as you played it)" : "  (from the portals before it)";
+    }
+    const bool wrong = part.end ? gdp::passesUntil(route, part) < 1 : part.to <= part.from;
+    if (wrong) line = "The end lies before the start.";
+    if (!line.empty()) {
+        auto label = text(line, "chatFont.fnt", .55f, {10, low + 9}, {0, .5f}, right - 14);
+        if (wrong) label->setColor({255, 120, 120});
+    } else text("Click or drag to set the end. The line is where the player has to come past.", "chatFont.fnt", .55f, {10, low + 9}, {0, .5f}, right - 14);
+    text("Drag the green box or the yellow line, or click a free place. Dashed: the way worked out from the portals; it gets exact by playing.", "chatFont.fnt", .5f, {10, low - 5}, {0, .5f}, right - 14)->setOpacity(150);
 }

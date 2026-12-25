@@ -1,0 +1,78 @@
+// The way of the player through the level as a line of places over time. It connects a spot on the screen
+// with a moment: levels may pass the same spot several times, so a spot alone does not say when.
+#pragma once
+#include "Zones.hpp"
+#include <optional>
+#include <vector>
+
+namespace gdp {
+
+struct Place {
+    float x = 0, y = 105;       // in the level
+    double time = 0;            // seconds
+    float percent = 0;
+    Mode mode = Mode::Cube;
+    uint8_t speed = 1;
+    bool mini = false, dual = false, flipped = false, left = false, sideways = false;
+    int order = 0, channel = 0; // of the gameplay, see StartAt
+    bool flown = false;         // seen in the game, not worked out from the portals
+
+    float along() const { return sideways ? y : x; }
+    float across() const { return sideways ? x : y; }
+};
+using Route = std::vector<Place>;
+
+// Where a part starts, like a start position of the level editor: the ground is at height 0.
+struct StartAt {
+    float x = 0, y = 15;
+    Mode mode = Mode::Cube;
+    int speed = 1;              // 0 half, 1 normal, 2 double, 3 triple, 4 quadruple
+    bool mini = false, dual = false, flipped = false, reverse = false, sideways = false;
+    int order = 0, channel = 0; // tell the game which pass is meant
+    int pass = 0;               // of the route, from 0
+    bool own = false;           // the state was chosen by hand and does not follow the route
+    bool operator==(StartAt const&) const = default;
+};
+// Where it ends: when the player passes this place (in the level) for the given time.
+struct EndAt {
+    float x = 0, y = 0;
+    int pass = 0;
+    bool operator==(EndAt const&) const = default;
+};
+// Without a place, the percentages count.
+struct Part {
+    std::optional<StartAt> start;
+    std::optional<EndAt> end;
+    float from = 0, to = 100;
+    bool operator==(Part const&) const = default;
+};
+
+// Something that changes how the player goes on.
+struct Sign { Object what; int order = 0, channel = -1; }; // -1: does not change the channel
+
+struct Journey {
+    float xSpeed[5] = {4.186f, 5.193f, 6.457f, 7.8f, 9.6f}; // units per 1/60 s
+    float length = 0;           // x at which the level ends
+    double seconds = 0;         // percentages are shares of this time; 0: of the length
+};
+// Goes on from the last place to the end of the level by following the portals. Which of several portals above
+// one another is taken is a guess: the one nearest to the last known height.
+void walk(Route& route, std::vector<Sign> const& signs, Journey const& journey);
+
+// Whether the player passes the height or width of `at` in this step, whichever way they are going.
+bool crosses(Place const& a, Place const& b, Point at);
+std::vector<int> passes(Route const& route, Point at);      // indices of the first places behind it
+int nearest(Route const& route, std::vector<int> const& passes, Point at); // the pass closest to it; -1: none
+int atPercent(Route const& route, float percent);           // index of the first place there
+StartAt startFrom(Route const& route, int index);
+int indexOf(Route const& route, StartAt const& start);      // -1: the route does not go there
+int indexOf(Route const& route, EndAt const& end);
+int startOf(Route const& route, Part const& part);
+int endOf(Route const& route, Part const& part);
+// How many times the end is passed after the start until it counts; 0: never.
+int passesUntil(Route const& route, Part const& part);
+
+// Puts an icon of this size on the nearest surface within `reach`.
+Point settle(std::vector<Object> const& objects, Point at, float half, float reach);
+
+} // namespace gdp

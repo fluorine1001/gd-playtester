@@ -22,26 +22,27 @@ bool joined(Rings const& a, Rings const& b) { return separate(unite({a, b})).siz
 } // namespace
 
 char const* toolName(Tool tool) {
-    static char const* names[] = {"Selection", "Direct selection", "Pen", "Rectangle", "Ellipse", "Brush", "Eraser", "Fill gap", "Hand"};
+    static char const* names[] = {"Selection", "Direct selection", "Pen", "Rectangle", "Ellipse", "Brush", "Eraser", "Fill gap", "Hand", "Start and end"};
     return names[(int)tool];
 }
 
 // ---- history and selection ------------------------------------------------------------------------
 
-void ZoneEdit::commit(std::vector<Zone> before) {
-    if (before == zones) return;
+void ZoneEdit::commit(std::vector<Zone> before) { commit(Shot{std::move(before), part}); }
+void ZoneEdit::commit(Shot before) {
+    if (before.zones == zones && before.part == part) return;
     m_undo.push_back(std::move(before));
     if (m_undo.size() > 200) m_undo.erase(m_undo.begin());
     m_redo.clear();
     m_sameStep = false;
 }
 
-void ZoneEdit::restoreAfter(std::vector<Zone> other) {
+void ZoneEdit::restoreAfter(Shot other) {
     // What changed stays selected, so that the effect of undoing can be seen.
     selection.clear(); anchors.clear();
-    for (int i = 0; i < (int)other.size(); ++i)
-        if (std::find(zones.begin(), zones.end(), other[i]) == zones.end()) selection.push_back(i);
-    zones = std::move(other);
+    for (int i = 0; i < (int)other.zones.size(); ++i)
+        if (std::find(zones.begin(), zones.end(), other.zones[i]) == zones.end()) selection.push_back(i);
+    zones = std::move(other.zones); part = std::move(other.part);
     m_sameStep = false;
 }
 bool ZoneEdit::undo() {
@@ -49,14 +50,14 @@ bool ZoneEdit::undo() {
     if (!m_pen.empty()) { m_pen.pop_back(); return true; }
     if (m_undo.empty()) return false;
     auto before = std::move(m_undo.back()); m_undo.pop_back();
-    m_redo.push_back(zones);
+    m_redo.push_back({zones, part});
     restoreAfter(std::move(before));
     return true;
 }
 bool ZoneEdit::redo() {
     if (busy() || m_redo.empty()) return false;
     auto after = std::move(m_redo.back()); m_redo.pop_back();
-    m_undo.push_back(zones);
+    m_undo.push_back({zones, part});
     restoreAfter(std::move(after));
     return true;
 }
@@ -82,6 +83,7 @@ void ZoneEdit::choose(Tool tool) {
     if (busy()) return;
     finishPen();
     anchors.clear();
+    if (tool == Tool::Section) deselect(); // the keys are for the start and the end now
     m_tool = tool;
 }
 
@@ -171,7 +173,7 @@ Point ZoneEdit::handle(int x, int y, float pixel) const {
 
 void ZoneEdit::press(Point at, float pixel, Keys keys) {
     if (busy()) return;
-    m_start = zones; m_startSelection = selection;
+    m_start = zones; m_startPart = part; m_startSelection = selection;
     m_from = m_to = at; m_pixel = pixel; m_keys = keys;
     m_moved = m_copied = false; m_hit = -1;
     m_sameStep = false;
@@ -245,6 +247,19 @@ void ZoneEdit::press(Point at, float pixel, Keys keys) {
             drag(at, keys);
             return;
         }
+        case Tool::Section: {
+            // Markers can be dragged; a free place gets the one that is due.
+            const bool start = onMark(at, false), end = onMark(at, true);
+            const Point s = mark(false);
+            m_drag = Drag::Mark;
+            if (start || end) {
+                placingEnd = end && !(start && distance(s, at) < 15);
+                const Point p = mark(placingEnd);
+                m_grabbed = {p.x - at.x, p.y - at.y};
+                m_hit = 0;
+            } else { m_grabbed = {}; putMark(at); }
+            return;
+        }
         case Tool::Hand: case Tool::Count: return;
         default: m_drag = Drag::Draw; m_line = {at}; return;
     }
@@ -266,6 +281,7 @@ void ZoneEdit::drag(Point at, Keys keys) {
         m_pen.back() = p;
         return;
     }
+    if (m_drag == Drag::Mark && (m_moved || m_hit < 0)) { putMark({at.x + m_grabbed.x, at.y + m_grabbed.y}); return; }
     if (!m_moved) return;
     Point by{at.x - m_from.x, at.y - m_from.y};
     auto straight = [&](Point& p) { if (keys.shift) (std::fabs(by.x) >= std::fabs(by.y) ? p.y : p.x) = 0; };
@@ -367,6 +383,12 @@ void ZoneEdit::release() {
             return;
         }
         case Drag::Draw: finishDrawing(); break;
+        case Drag::Mark: {
+            const bool fresh = m_hit < 0;
+            commit(Shot{std::move(m_start), m_startPart});
+            if (fresh && !placingEnd && !part.end && part.to >= 100) placingEnd = true; // the start is set: the end comes next
+            return;
+        }
         default: break;
     }
     if (m_copied) m_start.resize(m_start.size() - selection.size()); // the copies are part of this step
@@ -375,6 +397,7 @@ void ZoneEdit::release() {
 
 void ZoneEdit::cancel() {
     if (busy()) {
+        part = m_startPart;
         if (m_drag != Drag::Pen) { zones = std::move(m_start); if (m_copied) zones.resize(zones.size() - selection.size()); selection = m_startSelection; anchors.clear(); }
         m_drag = Drag::None;
     }
@@ -449,6 +472,110 @@ bool ZoneEdit::marquee(Bounds& area) const {
     if (m_drag != Drag::Marquee || !m_moved) return false;
     area = {std::min(m_from.x, m_to.x), std::min(m_from.y, m_to.y), std::max(m_from.x, m_to.x), std::max(m_from.y, m_to.y)};
     return true;
+}
+
+// ---- start and end ----------------------------------------------------------------------------------
+
+Point ZoneEdit::mark(bool end) const {
+    if (end ? part.end.has_value() : part.start.has_value()) return end ? Point{part.end->x, part.end->y} : Point{part.start->x, part.start->y + kGroundY};
+    const int i = markIndex(end);
+    return i < 0 ? Point{0, 105} : Point{route[i].x, route[i].y};
+}
+
+bool ZoneEdit::onMark(Point p, bool end) const {
+    const Point m = mark(end);
+    const float near = kNear * m_pixel;
+    if (!end) return std::fabs(p.x - m.x) < 15 + near && std::fabs(p.y - m.y) < 15 + near;
+    // The end is a line across the way.
+    const int i = markIndex(true);
+    const bool lying = i >= 0 && route[i].sideways;
+    return std::fabs(lying ? p.y - m.y : p.x - m.x) < near && std::fabs(lying ? p.x - m.x : p.y - m.y) < kMarkReach + near;
+}
+
+void ZoneEdit::putMark(Point at) {
+    if (route.empty()) return;
+    if (!placingEnd) {
+        // On top of something, otherwise at the edges of objects or in the grid like everything else.
+        const float half = part.start && part.start->mini ? 9.f : 15.f;
+        Point p = at;
+        if (grid > 0) p.x = std::round((at.x - 15) / (grid / 2)) * grid / 2 + 15;
+        if (snapToObjects) p = settle(objects, p, half, 20 * m_pixel);
+        if (p.y == at.y && grid > 0) p.y = std::round((at.y - half) / grid) * grid + half;
+        const auto all = passes(route, p);
+        const int k = nearest(route, all, p);
+        StartAt s = k < 0 ? StartAt{} : startFrom(route, all[k]);
+        if (part.start && part.start->own) { const int pass = std::max(k, 0); s = *part.start; s.pass = pass; }
+        else if (k < 0 && part.start) s = *part.start;
+        s.x = p.x; s.y = p.y - kGroundY; s.pass = std::max(k, 0);
+        part.start = s;
+        if (k >= 0) part.from = route[all[k]].percent;
+        return;
+    }
+    Point p = at;
+    snapAxis(p.x, at.y, true); snapAxis(p.y, at.x, false);
+    const auto all = passes(route, p);
+    // What comes after the start makes sense, so it goes first.
+    const int start = startOf(route, part);
+    std::vector<int> later;
+    for (int i : all) if (i > start) later.push_back(i);
+    int k = nearest(route, later, p);
+    if (k >= 0) k += (int)(all.size() - later.size()); else k = nearest(route, all, p);
+    if (k < 0) return; // the player never comes past here
+    part.end = EndAt{p.x, p.y, k};
+    part.to = route[all[k]].percent;
+}
+
+void ZoneEdit::placeAt(float percent) {
+    if (busy() || route.empty()) return;
+    const Shot before{zones, part};
+    if (placingEnd) { part.end.reset(); part.to = percent; }
+    else {
+        const auto old = part.start;
+        const float half = 15;
+        const int i = atPercent(route, percent);
+        StartAt s = startFrom(route, i);
+        if (!route[i].flown && !s.sideways) s.y = settle(objects, {s.x, s.y + kGroundY}, half, 45).y - kGroundY; // its height is a guess
+        if (old && old->own) { StartAt keep = *old; keep.x = s.x; keep.y = s.y; keep.pass = s.pass; s = keep; }
+        part.start = s; part.from = percent;
+    }
+    // Typing a number is one step.
+    if (m_sameStep) return;
+    commit(before);
+    m_sameStep = !(before.part == part);
+}
+
+void ZoneEdit::nextPass(int by) {
+    if (busy() || (placingEnd ? !part.end : !part.start)) return;
+    const Shot before{zones, part};
+    const auto all = passes(route, mark(placingEnd));
+    if (all.empty()) return;
+    int& pass = placingEnd ? part.end->pass : part.start->pass;
+    const int count = (int)all.size();
+    const int to = ((std::min(pass, count - 1) + by) % count + count) % count;
+    if (placingEnd) { pass = to; part.to = route[all[to]].percent; }
+    else {
+        StartAt s = part.start->own ? *part.start : startFrom(route, all[to]);
+        s.x = part.start->x; s.y = part.start->y; s.pass = to;
+        part.start = s; part.from = route[all[to]].percent;
+    }
+    commit(before);
+}
+
+void ZoneEdit::setStart(std::optional<StartAt> start) {
+    if (busy()) return;
+    const Shot before{zones, part};
+    part.start = std::move(start);
+    if (part.start) { if (const int i = indexOf(route, *part.start); i >= 0) part.from = route[i].percent; }
+    else part.from = 0;
+    commit(before);
+}
+
+void ZoneEdit::clearMark() {
+    if (!placingEnd) { setStart({}); return; }
+    if (busy()) return;
+    const Shot before{zones, part};
+    part.end.reset(); part.to = 100;
+    commit(before);
 }
 
 // ---- commands -------------------------------------------------------------------------------------------

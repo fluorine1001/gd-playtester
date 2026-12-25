@@ -8,13 +8,14 @@
 // Shows the level like the game's editor does and lets the user draw areas that plays must not touch.
 class ZoneEditor : public geode::Popup {
 public:
-    // `closed` is told whether the areas are different from before.
-    static void open(std::function<void(bool changed)> closed);
+    // `closed` is told whether the areas and whether the start or the end are different from before.
+    using Closed = std::function<void(bool areas, bool part)>;
+    static void open(Closed closed);
 
 protected:
     enum class Drag { None, Pan, Slide, Tool };
 
-    bool init(std::function<void(bool)> closed);
+    bool init(Closed closed);
     void onClose(cocos2d::CCObject*) override;
     bool ccTouchBegan(cocos2d::CCTouch* touch, cocos2d::CCEvent*) override;
     void ccTouchMoved(cocos2d::CCTouch* touch, cocos2d::CCEvent*) override;
@@ -42,6 +43,8 @@ protected:
     cocos2d::CCNode* m_objects = nullptr;
     cocos2d::CCDrawNode* m_grid = nullptr;
     cocos2d::CCDrawNode* m_overlay = nullptr;
+    cocos2d::CCDrawNode* m_marks = nullptr;             // start, end and the way between them
+    cocos2d::CCLabelBMFont* m_names[2] = {};
     cocos2d::CCNode* m_ui = nullptr;
     cocos2d::CCMenu* m_menu = nullptr;
     cocos2d::CCNode* m_thumb = nullptr;
@@ -58,6 +61,8 @@ protected:
     // --- the areas ---
     gdp::ZoneEdit m_edit;                               // what the tools do
     std::vector<gdp::Zone> m_before;
+    gdp::Part m_partBefore;
+    bool m_straight = true;                             // the level never passes a place twice
     Drag m_drag = Drag::None;
     cocos2d::CCPoint m_pressed, m_last;                 // on screen
     bool m_space = false;
@@ -70,12 +75,15 @@ protected:
     void goTo(int zone);                                // brings it into view
     void resizeBrush(float factor);
     void drawZones();
+    void drawPart();
+    void goToMark();
 
     // --- the bars ---
     void refresh();
     void buildTools();
     void buildList();
     void buildProperties();
+    void buildPart();
     bool overBars(cocos2d::CCPoint at) const;
     CCMenuItemSpriteExtra* button(char const* caption, char const* bg, float scale, cocos2d::CCPoint at, std::function<void()> action);
     void icon(char const* frame, float scale, cocos2d::CCPoint at, std::function<void()> action, bool enabled = true);
@@ -86,5 +94,5 @@ protected:
     bool typing() const;
     std::vector<geode::TextInput*> m_inputs;
 
-    std::function<void(bool)> m_closed;
+    Closed m_closed;
 };

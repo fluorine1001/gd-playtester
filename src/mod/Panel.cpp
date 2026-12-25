@@ -126,9 +126,12 @@ void Panel::refresh() {
 
     buildSetup();
     // The editor takes the whole screen; afterwards this window opens again.
-    button("No-go areas", "GJ_button_05.png", .42f, {kWidth - 52, 266}, [this] {
+    button("Edit in level", "GJ_button_05.png", .42f, {kWidth - 52, 266}, [this] {
         onClose(nullptr);
-        ZoneEditor::open([](bool changed) { if (!changed || !Session::get().searchAgain()) Panel::open(); });
+        ZoneEditor::open([](bool areas, bool part) {
+            // Other areas in the same part do not need another scan.
+            if (!areas || part || !Session::get().searchAgain()) Panel::open();
+        });
     }, Session::get().phase == Session::Phase::Idle);
     box(kList); box(kGraph); box(kDetails);
     auto& s = Session::get();
@@ -190,7 +193,20 @@ void Panel::buildSetup() {
         say(error);
     }, idle);
     button(s.startAt() ? "Start pos: on" : "Start pos", s.startAt() ? "GJ_button_02.png" : "GJ_button_04.png", .42f, {68, 262}, [this] {
-        StartPanel::open([self = Ref(this)] { self->refresh(); });
+        StartPanel::open(Session::get().startAt(), [self = Ref(this), layer = PlayLayer::get()](std::optional<StartAt> at) {
+            auto& session = Session::get();
+            auto part = session.part();
+            if (at) { // the first pass at about this height
+                const auto route = session.route(layer);
+                const gdp::Point place{at->x, at->y + gdp::kGroundY};
+                const auto all = gdp::passes(route, place);
+                at->pass = std::max(0, gdp::nearest(route, all, place));
+                part.from = all.empty() ? 0 : route[all[at->pass]].percent;
+            }
+            part.start = at;
+            session.setPart(layer, part);
+            self->refresh();
+        });
     }, idle);
     text("End", "bigFont.fnt", .38f, {172, y});
     m_end = TextInput::create(58, "100", "bigFont.fnt");
@@ -220,11 +236,7 @@ void Panel::buildSetup() {
     button("Analyze", "GJ_button_01.png", .5f, {429, y}, [this, layer] {
         std::string error;
         // Closing first: the game has to run while the part is scanned.
-        if (layer->m_isPlatformer || Session::get().endPercent() <= Session::get().startPercent() + .05f) {
-            Session::get().analyze(layer, error);
-            say(error);
-            return;
-        }
+        if (!Session::get().ready(layer, error)) { say(error); return; }
         onClose(nullptr);
         Session::get().analyze(layer, error);
     }, idle);

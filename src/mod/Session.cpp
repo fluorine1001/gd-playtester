@@ -121,6 +121,54 @@ void readPlace(GameObject* obj, float& x, float& y, float& w, float& h, float& a
     angle = 0;
 }
 
+const Speed kSpeeds[] = {Speed::Slow, Speed::Normal, Speed::Fast, Speed::Faster, Speed::Fastest};
+
+// What an object is and the space it takes up.
+bool readShape(GameObject* obj, gdp::Object& o) {
+    if (!readKind(obj, o.kind, o.speed)) return false;
+    o.uid = obj->m_uniqueID;
+    const float quarter = std::fabs(std::remainder(obj->getObjectRotation(), 90.f));
+    o.radius = o.kind == Kind::Hazard || o.kind == Kind::AnimatedHazard ? obj->m_objectRadius * std::max(std::fabs(obj->getScaleX()), std::fabs(obj->getScaleY())) : 0;
+    o.oriented = o.radius <= 0 && quarter > 0.5f && o.kind != Kind::Slope;
+    readPlace(obj, o.x, o.y, o.w, o.h, o.angle, o.oriented);
+    o.oneWay = o.kind == Kind::Breakable || (o.kind == Kind::Solid && obj->m_isPassable);
+    if (o.kind == Kind::Slope) {
+        const float inset = o.w * 0.1f;
+        o.slopeUp = obj->slopeYPos(o.x + inset) > obj->slopeYPos(o.x - inset);
+        const int d = obj->m_slopeDirection;
+        o.slopeCeiling = d == 1 || d == 3 || d == 5 || d == 6;
+    }
+    return true;
+}
+
+// Things that send the player another way. False if the object does nothing by itself.
+bool readTurn(EffectGameObject* effect, gdp::Object& o) {
+    o.reverse = effect->m_isReverse && o.kind != Kind::Reverse;
+    if (o.kind == Kind::Reverse || o.kind == Kind::Rotate) {
+        if (effect->m_isSpawnTriggered) return false;
+        if (!effect->m_isTouchTriggered) { o.x += 15; o.w = 0; o.h = 1e5f; } // goes off when the player's centre passes
+    }
+    return true;
+}
+bool readExit(PlayLayer* layer, TeleportPortalObject* portal, gdp::Object& o) {
+    o.keepX = portal->m_ignoreX || portal->m_objectID == 747; // the oldest portals only change the height
+    o.keepY = portal->m_ignoreY;
+    if (portal->m_orangePortal) {
+        auto exit = portal->m_orangePortal->getRealPosition();
+        o.exitX = exit.x; o.exitY = exit.y; o.hasExit = true;
+    } else if (auto target = portal->m_targetGroupID > 0 ? layer->tryGetMainObject(portal->m_targetGroupID) : nullptr) {
+        o.exitX = (float)target->m_positionX; o.exitY = (float)target->m_positionY; o.hasExit = true;
+    }
+    return o.hasExit;
+}
+
+gdp::Place placeOf(gdp::Player const& p) {
+    gdp::Place at;
+    at.x = p.worldX(); at.y = p.worldY(); at.mode = p.mode; at.speed = p.speed;
+    at.mini = p.mini; at.flipped = p.flipped; at.left = p.left; at.sideways = p.sideways;
+    return at;
+}
+
 // Where the game plays the level's song from; empty if there is no file.
 std::string songFile(GJGameLevel* level) {
     std::string path;
@@ -205,7 +253,7 @@ void Session::joinWorker() {
 
 void Session::levelOpened() {
     joinWorker();
-    m_job.reset(); m_startAt.reset(); m_startObject = m_ownStart = nullptr; m_ownTest = false; m_flown.clear(); attempt.reset(); m_moving.clear(); m_sources.clear(); m_runs.clear(); m_turns.clear(); m_flight.clear(); m_percent.clear();
+    m_job.reset(); m_startAt.reset(); m_endAt.reset(); m_trip.clear(); m_farthest.clear(); m_startObject = m_ownStart = nullptr; m_ownTest = false; m_flown.clear(); attempt.reset(); m_moving.clear(); m_sources.clear(); m_runs.clear(); m_turns.clear(); m_flight.clear(); m_percent.clear();
     groups.clear(); groupsChanged(); notes.clear(); message.clear(); showOverall = true;
     phase = Phase::Idle; m_waiting = false; selected = 0; m_startPercent = 0; m_endPercent = 100; m_tick = 0; complete = coarse = false;
 }
@@ -220,7 +268,7 @@ bool Session::setStart(PlayLayer* layer, std::string& error) {
     layer->markCheckpoint(); // the game itself restores this state for every scan and replay
     ph.hangs = !layer->m_levelSettings->m_fixGravityBug;
     m_startPercent = layer->getCurrentPercent();
-    if (m_endPercent <= m_startPercent) m_endPercent = 100;
+    if (m_endPercent <= m_startPercent && !m_endAt) m_endPercent = 100;
     return true;
 }
 
@@ -235,7 +283,7 @@ void Session::begin(PlayLayer* layer, Phase next) {
 
 StartAt Session::whereNow(PlayLayer* layer) {
     const auto p = readPlayer(layer, layer->m_player1, layer->m_gameState.m_isDualMode);
-    return {(float)layer->m_player1->m_position.x, (float)layer->m_player1->m_position.y - gdp::kGroundY, p.mode, p.speed, p.mini, layer->m_gameState.m_isDualMode, p.flipped, p.left};
+    return {(float)layer->m_player1->m_position.x, (float)layer->m_player1->m_position.y - gdp::kGroundY, p.mode, p.speed, p.mini, layer->m_gameState.m_isDualMode, p.flipped, p.left, p.sideways};
 }
 
 void Session::setStartAt(PlayLayer* layer, std::optional<StartAt> const& at) {
@@ -249,17 +297,18 @@ void Session::setStartAt(PlayLayer* layer, std::optional<StartAt> const& at) {
         auto settings = LevelSettingsObject::objectFromString(layer->m_levelSettings->getSaveString());
         settings->m_level = layer->m_level;
         settings->m_startMode = at->mode == gdp::Mode::Wave ? 4 : at->mode == gdp::Mode::Ufo ? 3 : at->mode == gdp::Mode::Ball ? 2 : (int)at->mode;
-        static const Speed speeds[] = {Speed::Slow, Speed::Normal, Speed::Fast, Speed::Faster, Speed::Fastest};
-        settings->m_startSpeed = speeds[std::clamp(at->speed, 0, 4)];
+        settings->m_startSpeed = kSpeeds[std::clamp(at->speed, 0, 4)];
         settings->m_startMini = at->mini; settings->m_startDual = at->dual;
         settings->m_isFlipped = at->flipped; settings->m_reverseGameplay = at->reverse;
+        settings->m_rotateGameplay = at->sideways;
+        settings->m_targetOrder = at->order; settings->m_targetChannel = at->channel; // which pass of this place
         settings->m_disableStartPos = false;
         object->setSettings(settings);
         object->setStartPos({at->x, at->y + gdp::kGroundY});
         object->setPosition({at->x, at->y + gdp::kGroundY});
         m_startObject = object;
         m_startPercent = layer->m_levelLength > 0 ? std::clamp(at->x / layer->m_levelLength * 100, 0.f, 100.f) : 0;
-        if (m_endPercent <= m_startPercent) m_endPercent = 100;
+        if (m_endPercent <= m_startPercent && !m_endAt) m_endPercent = 100;
     } else m_startPercent = 0;
     if (layer->m_startPosObject != m_startObject.data()) {
         if (m_startObject) m_startObject->retain();
@@ -297,9 +346,15 @@ void Session::nextCheck() {
     });
 }
 
-bool Session::analyze(PlayLayer* layer, std::string& error) {
+bool Session::ready(PlayLayer* layer, std::string& error) const {
     if (layer->m_isPlatformer) { error = "Platformer levels are not supported."; return false; }
-    if (m_endPercent <= m_startPercent + 0.05f) { error = "The end must come after the start."; return false; }
+    if (m_endAt ? gdp::passesUntil(route(layer), part()) < 1 : m_endPercent <= m_startPercent + 0.05f) { error = "The end must come after the start."; return false; }
+    return true;
+}
+
+bool Session::analyze(PlayLayer* layer, std::string& error) {
+    if (!ready(layer, error)) return false;
+    m_endPasses = gdp::passesUntil(route(layer), part());
     joinWorker();
     m_job = std::make_shared<Job>();
     groups.clear(); groupsChanged(); notes.clear(); message.clear(); selected = 0; showOverall = true; attempt.reset(); m_flown.clear(); m_shown = 0; m_percent.clear();
@@ -364,7 +419,8 @@ void Session::collectObjects(PlayLayer* layer) {
     std::set<std::string> found;
     const float from = m_job->section.start.p1.x - 200;
     // The end position is only known as a percentage, so take a generous range for now.
-    const float to = m_job->section.start.p1.x + (m_endPercent - m_startPercent) / 100.f * layer->m_levelLength * 1.6f + 1500;
+    float to = m_job->section.start.p1.x + (m_endPercent - m_startPercent) / 100.f * layer->m_levelLength * 1.6f + 1500;
+    if (m_endAt) to = std::max(to, m_endAt->x + 1500);
     // A player who can turn may come back to anything.
     bool turns = m_job->section.start.p1.left || world.vertical, songTriggers = false;
     for (auto obj : CCArrayExt<GameObject*>(layer->m_objects)) {
@@ -380,33 +436,17 @@ void Session::collectObjects(PlayLayer* layer) {
         const float at = (float)obj->m_positionX;
         if (!moves && !turns && (at < from || at > to)) continue;
         gdp::Object o;
-        if (!readKind(obj, o.kind, o.speed)) continue;
-        o.uid = obj->m_uniqueID;
+        if (!readShape(obj, o)) continue;
         const float spin = obj->getObjectRotation();
-        const float quarter = std::fabs(std::remainder(spin, 90.f));
-        o.radius = o.kind == Kind::Hazard || o.kind == Kind::AnimatedHazard ? obj->m_objectRadius * std::max(std::fabs(obj->getScaleX()), std::fabs(obj->getScaleY())) : 0;
-        o.oriented = o.radius <= 0 && quarter > 0.5f && o.kind != Kind::Slope;
-        readPlace(obj, o.x, o.y, o.w, o.h, o.angle, o.oriented);
         if (o.radius <= 0 && (o.w <= 0 || o.h <= 0)) continue;
-        o.oneWay = o.kind == Kind::Breakable || (o.kind == Kind::Solid && obj->m_isPassable);
         o.flipped = obj->isFacingDown();
         o.flippedSide = obj->isFacingLeft();
-        if (o.kind == Kind::Slope) {
-            const float inset = o.w * 0.1f;
-            o.slopeUp = obj->slopeYPos(o.x + inset) > obj->slopeYPos(o.x - inset);
-            const int d = obj->m_slopeDirection;
-            o.slopeCeiling = d == 1 || d == 3 || d == 5 || d == 6;
-            o.slopeHazard = obj->m_slopeIsHazard;
-        }
+        if (o.kind == Kind::Slope) o.slopeHazard = obj->m_slopeIsHazard;
         if (o.kind == Kind::DashOrb || o.kind == Kind::GravityDashOrb)
             o.dashAngle = -std::remainder(spin + (obj->isFlipX() ? 180.f : 0.f), 180.f) * kRad;
         if (auto effect = typeinfo_cast<EffectGameObject*>(obj)) {
             o.noBounds = effect->m_cameraIsFreeMode;
-            o.reverse = effect->m_isReverse && o.kind != Kind::Reverse;
-            if (o.kind == Kind::Reverse || o.kind == Kind::Rotate) {
-                if (effect->m_isSpawnTriggered) { found.insert("turns set off by other triggers"); continue; }
-                if (!effect->m_isTouchTriggered) { o.x += 15; o.w = 0; o.h = 1e5f; } // goes off when the player's centre passes
-            }
+            if (!readTurn(effect, o)) { found.insert("turns set off by other triggers"); continue; }
             if (o.kind == Kind::Rotate) {
                 world.vertical = true;
                 auto known = m_turns.find(o.uid);
@@ -423,14 +463,7 @@ void Session::collectObjects(PlayLayer* layer) {
         }
         if (auto portal = typeinfo_cast<TeleportPortalObject*>(obj); portal && (o.kind == Kind::Teleport || o.kind == Kind::TeleportOrb)) {
             if (portal->m_isYellowPortal) continue; // the exit side does nothing by itself
-            o.keepX = portal->m_ignoreX || obj->m_objectID == 747; // the oldest portals only change the height
-            o.keepY = portal->m_ignoreY;
-            if (portal->m_orangePortal) {
-                auto exit = portal->m_orangePortal->getRealPosition();
-                o.exitX = exit.x; o.exitY = exit.y; o.hasExit = true;
-            } else if (auto target = portal->m_targetGroupID > 0 ? layer->tryGetMainObject(portal->m_targetGroupID) : nullptr) {
-                o.exitX = (float)target->m_positionX; o.exitY = (float)target->m_positionY; o.hasExit = true;
-            } else found.insert("teleports without a fixed exit");
+            if (!readExit(layer, portal, o)) found.insert("teleports without a fixed exit");
         }
         world.objects.push_back(o);
         const int index = (int)world.objects.size() - 1;
@@ -576,7 +609,7 @@ void Session::beforeStep(PlayLayer* layer) {
                 if (!m_turns.empty() && !m_probed) { probeTurns(layer); restart(layer); return; }
                 m_percent.clear(); m_flight.clear(); m_extra = 0;
                 auto& section = m_job->section;
-                section.endTurns = 0;
+                section.endTurns = 0; m_passed = 0;
                 m_wasLeft = section.start.p1.left; m_wasSideways = section.start.p1.sideways;
             }
         } else recordMoving();
@@ -593,7 +626,15 @@ void Session::beforeStep(PlayLayer* layer) {
         if (!m_extra) {
             section.endTurns += p.left != m_wasLeft || p.sideways != m_wasSideways;
             m_wasLeft = p.left; m_wasSideways = p.sideways;
-            if (percent >= std::min(m_endPercent, 99.9f) || (!p.sideways && !p.left && p.x >= layer->m_levelLength)) {
+            const bool over = !p.sideways && !p.left && p.x >= layer->m_levelLength;
+            bool there = over || percent >= std::min(m_endPercent, 99.9f);
+            if (m_endAt) {
+                const size_t n = m_flight.size();
+                there = n > 1 && gdp::crosses(placeOf(m_flight[n - 2]), placeOf(p), {m_endAt->x, m_endAt->y}) && ++m_passed == m_endPasses;
+                if (there) m_endPercent = percent;
+                else if (over || percent >= 100) { message = "The player did not come past the end. Place it again."; finish(layer); return; }
+            }
+            if (there) {
                 section.endX = p.x; section.endSideways = p.sideways; section.endLeft = p.left;
                 m_extra = 1;
             }
@@ -624,6 +665,7 @@ void Session::beforeStep(PlayLayer* layer) {
 }
 
 void Session::afterCommands(PlayLayer* layer) {
+    if (!controlsGame() && !m_waiting) record(layer);
     if (!controlsGame() || m_waiting) return;
     if (phase != Phase::Scanning && current()) {
         auto const& path = current()->play.path;
@@ -829,18 +871,71 @@ void Session::drawPaths(PlayLayer* layer) {
 
 // ---- for the area editor ----------------------------------------------------------------------------
 
-bool Session::readObject(GameObject* obj, gdp::Object& o) const {
-    if (!readKind(obj, o.kind, o.speed)) return false;
-    o.uid = obj->m_uniqueID;
-    o.radius = o.kind == Kind::Hazard || o.kind == Kind::AnimatedHazard ? obj->m_objectRadius * std::fabs(obj->getScale()) : 0;
-    o.oriented = o.radius <= 0 && std::fabs(std::remainder(obj->getObjectRotation(), 90.f)) > .5f && o.kind != Kind::Slope;
-    readPlace(obj, o.x, o.y, o.w, o.h, o.angle, o.oriented);
-    if (o.kind == Kind::Slope) {
-        o.slopeUp = obj->slopeYPos(o.x + o.w * .1f) > obj->slopeYPos(o.x - o.w * .1f);
-        const int d = obj->m_slopeDirection;
-        o.slopeCeiling = d == 1 || d == 3 || d == 5 || d == 6;
+bool Session::readObject(GameObject* obj, gdp::Object& o) const { return readShape(obj, o); }
+
+// Where the player has been, to know which moment a place stands for.
+void Session::record(PlayLayer* layer) {
+    if (++m_steps % 4 || layer->m_player1->m_isDead) return;
+    const double now = layer->m_gameState.m_levelTime;
+    if (!m_trip.empty() && m_trip.back().time >= now) { // back at the beginning or at a checkpoint
+        if (m_farthest.empty() || m_trip.back().time > m_farthest.back().time) m_farthest = m_trip;
+        while (!m_trip.empty() && m_trip.back().time >= now) m_trip.pop_back();
     }
-    return true;
+    if (now - (m_trip.empty() ? 0 : m_trip.back().time) > .25) return; // started somewhere else: something would be missing
+    auto place = placeOf(readPlayer(layer, layer->m_player1, false));
+    place.time = now; place.percent = layer->getCurrentPercent();
+    place.dual = layer->m_gameState.m_isDualMode; place.flown = true;
+    m_trip.push_back(place);
+}
+
+gdp::Route Session::route(PlayLayer* layer) const {
+    const bool current = m_farthest.empty() || (!m_trip.empty() && m_trip.back().time >= m_farthest.back().time);
+    gdp::Route route = current ? m_trip : m_farthest;
+    if (route.empty()) {
+        auto settings = layer->m_levelSettings;
+        gdp::Place first;
+        first.x = 0; first.y = gdp::kGroundY + 15;
+        first.mode = (gdp::Mode)std::clamp(settings->m_startMode, 0, 7);
+        for (int i = 0; i < 5; ++i) if (kSpeeds[i] == settings->m_startSpeed) first.speed = (uint8_t)i;
+        first.mini = settings->m_startMini; first.dual = settings->m_startDual; first.flipped = settings->m_isFlipped;
+        first.left = settings->m_reverseGameplay; first.sideways = settings->m_rotateGameplay;
+        route.push_back(first);
+    }
+    std::vector<gdp::Sign> signs;
+    for (auto obj : CCArrayExt<GameObject*>(layer->m_objects)) {
+        if (!obj || obj->m_isNoTouch) continue;
+        auto effect = typeinfo_cast<EffectGameObject*>(obj); // everything of interest is one
+        gdp::Sign sign;
+        if (!effect || !readShape(obj, sign.what) || !readTurn(effect, sign.what)) continue;
+        sign.order = effect->m_ordValue;
+        if (sign.what.kind == Kind::Teleport) {
+            auto portal = typeinfo_cast<TeleportPortalObject*>(obj);
+            if (!portal || portal->m_isYellowPortal || !readExit(layer, portal, sign.what)) continue;
+        }
+        if (auto turn = typeinfo_cast<RotateGameplayGameObject*>(obj)) {
+            if (turn->m_changeChannel) sign.channel = turn->m_targetChannelID;
+            if (auto known = m_turns.find(obj->m_uniqueID); m_probed && known != m_turns.end()) {
+                sign.what.toSideways = known->second.sideways; sign.what.toLeft = known->second.left; sign.what.toFlipped = known->second.flipped;
+            } else { // up, down, left, right
+                sign.what.toSideways = turn->m_moveDirection == 1 || turn->m_moveDirection == 2;
+                sign.what.toLeft = turn->m_moveDirection == 2 || turn->m_moveDirection == 3;
+                sign.what.toFlipped = turn->m_groundDirection == 1;
+            }
+        }
+        signs.push_back(sign);
+    }
+    gdp::Journey journey;
+    journey.length = layer->m_levelLength;
+    if (layer->m_level->m_timestamp > 0) journey.seconds = layer->m_level->m_timestamp / (double)gdp::kTps;
+    gdp::walk(route, signs, journey);
+    return route;
+}
+
+void Session::setPart(PlayLayer* layer, gdp::Part const& part) {
+    if (part.start != m_startAt) setStartAt(layer, part.start);
+    if (part.start) m_startPercent = part.from;
+    m_endAt = part.end;
+    m_endPercent = part.to;
 }
 
 gdp::Pose Session::whereMet(GameObject* obj, gdp::Pose const& now) const {

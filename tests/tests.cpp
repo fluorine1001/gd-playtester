@@ -91,6 +91,11 @@ int main(int argc, char** argv) {
     { Level l; for (int x = 8; x < 11; ++x) l.block(x, 0); l.spike(11, 0); l.spike(12, 0); run("platform", l, section(16)); }
     { Level l; for (int x = 6; x < 14; ++x) l.spike(x, 0); l.add(Kind::YellowOrb, 8.2f, 2, 36, 36); l.add(Kind::PinkOrb, 8.2f, 3, 36, 36); run("orbs", l, section(18), 40000, 0.03); }
     { Level l; l.wall(10, 3, 6); auto r = run("ship pillar", l, section(20, Mode::Ship), 20000, 0.05); if (only.empty()) CHECK(r.groups.size() == 2, "routes %zu", r.groups.size()); }
+    for (float x : {8.f, 10.f, 14.f}) for (bool stands : {false, true}) { // over it and under it, wherever it is
+        Level l; l.wall(x, 4, 5); l.wall(x + 1, 4, 5); auto s = section(16, Mode::Ship); s.start.p1.grounded = stands;
+        auto r = run("block", l, s, 20000, 0.05); if (!r.nodes) continue;
+        CHECK(r.groups.size() == 2, "around a block at %.0f: %zu", x, r.groups.size());
+    }
     { Level l; l.wall(8, 0, 3); l.wall(8, 6, 9); l.wall(14, 0, 1); l.wall(14, 4, 9); auto r = run("ship gaps", l, section(20, Mode::Ship), 20000, 0.05); if (only.empty()) CHECK(r.groups.size() == 1, "%zu", r.groups.size()); }
     { Level l; l.wall(8, 0, 3); l.wall(8, 5, 9); l.wall(12, 0, 5); l.wall(12, 7, 9); run("wave", l, section(18, Mode::Wave), 20000, 0.05); }
     { Level l; l.wall(8, 4, 4); l.wall(14, 0, 3); run("ufo", l, section(20, Mode::Ufo), 20000, 0.05); }
@@ -171,9 +176,9 @@ int main(int argc, char** argv) {
             last = d.rating;
         }
         CHECK(worst < 1.05, "a jump of %f", worst); // never grows faster than the window shrinks
-        Difficulty d = rate(r.groups.at(0), r, sim.physics); // the same jump again and again gets familiar
+        Difficulty d = rate(r.groups.at(0), r, sim.physics); // the same jump right after another one gets familiar
         std::vector<double> unusual; for (auto& in : d.inputs) if (in.press) unusual.push_back(in.unusual);
-        CHECK(unusual.size() < 3 || unusual.back() <= unusual.front() + 0.05, "%f %f", unusual.front(), unusual.back());
+        CHECK(unusual.size() < 3 || unusual.back() < unusual[1], "%f %f", unusual[1], unusual.back());
     }
     printf(fails ? "%d checks failed\n" : "all checks passed\n", fails);
     return fails != 0;

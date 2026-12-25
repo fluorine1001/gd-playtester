@@ -548,6 +548,9 @@ private:
             const int from = most(places[p].prev);
             places[p].id = from >= 0 && most(places[from].next) == p ? places[from].id : ++ids;
         }
+        // Going over from one place to another at one obstacle is not the same as doing so at a later one.
+        struct Crossing { int layer, id; };
+        std::map<std::pair<int, int>, Crossing> crossings;
         for (int n = 0; n < (int)m_nodes.size(); ++n) {
             if (place[n] < 0) continue;
             for (int i = 0; i < 2; ++i) {
@@ -555,7 +558,11 @@ private:
                 if (c < 0 || place[c] < 0 || places[place[c]].id == places[place[n]].id) continue;
                 if (m_sec.reached(stateOf(c), -m_opt.quietDistance)) continue;
                 auto events = m_labels[m_nodes[n].label[i]];
-                events.push_back({EventKind::Route, places[place[c]].id});
+                const int to = places[place[c]].id;
+                auto [at, added] = crossings.try_emplace({places[place[n]].id, to}, Crossing{m_layerOf[n], to});
+                if (!added && m_layerOf[n] > at->second.layer + 1) at->second.id = ++ids;
+                at->second.layer = m_layerOf[n];
+                events.push_back({EventKind::Route, at->second.id});
                 m_nodes[n].label[i] = labelOf(events);
             }
         }
@@ -1115,7 +1122,7 @@ private:
         int budget = 80;
         for (size_t k = 0; k + 1 < g.inputs.size() && budget > 0;) {
             const InputTiming a = g.inputs[k], b = g.inputs[k + 1];
-            if (b.tick - a.tick > 30) { ++k; continue; }
+            if (b.tick - a.tick > 90) { ++k; continue; }
             --budget;
             // Skip both inputs: hold the old button until `b`, then plan the rest again.
             InputTiming hold = a; hold.press = !a.press;
@@ -1175,14 +1182,34 @@ private:
                     if (s.dead()) return false;
                     if (m_sec.reached(s)) return true;
                 }
-                const int around = stageAt[std::min<size_t>(t, stageAt.size() - 1)];
-                for (int d : {0, 1, -1}) {
-                    int stage = around + d;
-                    if (stage < 0 || stage >= (int)m_stages.size()) continue;
-                    int v = lookup(s, t, stage);
-                    if (v < 0) continue;
-                    scratch.clear();
-                    if (follow(s, v, scratch, 40)) return true; // confirm on the exact simulation
+                auto joins = [&](State const& from, int at) {
+                    const int around = stageAt[std::min<size_t>(at, stageAt.size() - 1)];
+                    for (int d : {0, 1, -1}) {
+                        int stage = around + d;
+                        if (stage < 0 || stage >= (int)m_stages.size()) continue;
+                        int v = lookup(from, at, stage);
+                        if (v < 0) continue;
+                        scratch.clear();
+                        if (follow(from, v, scratch, 40)) return true; // confirm on the exact simulation
+                    }
+                    return false;
+                };
+                if (joins(s, t)) return true;
+                // A state that merging left out may still get back to known ones a little later.
+                std::vector<State> now{s}, next;
+                for (int layer = layerAt(t), turn = 0; turn < 24 && layer + 1 < (int)m_layers.size() && !now.empty(); ++layer, ++turn) {
+                    Layer const& l = m_layers[layer];
+                    next.clear();
+                    for (State const& from : now) for (int k = 0; k < 2; ++k) {
+                        State n = from;
+                        for (int i = 0; i < l.length && !n.dead() && !m_sec.reached(n); ++i) m_sim.step(n, k, m_sec.startTick + l.tick + i);
+                        if (n.dead()) continue;
+                        if (m_sec.reached(n)) return true;
+                        const bool copy = std::any_of(next.begin(), next.end(), [&](State const& o) { return std::fabs(o.p1.y - n.p1.y) < 1 && std::fabs(o.p1.vy - n.p1.vy) < 0.2 && o.p1.button == n.p1.button; });
+                        if (!copy && next.size() < 24) next.push_back(n);
+                    }
+                    std::swap(now, next);
+                    if (turn % 6 == 5) for (State const& n : now) if (joins(n, l.tick + l.length)) return true;
                 }
                 return false;
             };

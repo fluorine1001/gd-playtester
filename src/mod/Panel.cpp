@@ -18,29 +18,26 @@ const ccColor3B kFactorColors[] = {{0, 200, 255}, {125, 255, 0}, {255, 75, 75}, 
 
 ccColor4F tint(ccColor3B c, float a = 1) { return {c.r / 255.f, c.g / 255.f, c.b / 255.f, a}; }
 
-// "Jump x3, Orb x1, Path 2": what tells this type apart from the others.
-std::string describe(gdp::Group const& g) {
-    std::vector<std::pair<std::string, int>> parts;
-    std::string route;
-    auto count = [&](char const* name) {
-        for (auto& p : parts) if (p.first == name) { ++p.second; return; }
-        parts.push_back({name, 1});
+// What sets a type apart: the things it uses, and a number for the ways that use the same.
+std::string describe(size_t index) {
+    auto uses = [](gdp::Group const& g) {
+        std::vector<std::pair<std::string, int>> parts;
+        for (auto const& e : g.type) {
+            const char* name = e.kind == gdp::EventKind::Orb ? "Orb" : e.kind == gdp::EventKind::Pad ? "Pad" : e.kind == gdp::EventKind::Teleport ? "Portal"
+                : e.kind == gdp::EventKind::Trigger ? "Trigger" : nullptr;
+            if (!name) continue;
+            auto at = std::find_if(parts.begin(), parts.end(), [&](auto const& p) { return p.first == name; });
+            if (at == parts.end()) parts.push_back({name, 1}); else ++at->second;
+        }
+        std::string out;
+        for (auto const& [name, n] : parts) out += fmt::format(", {} x{}", name, n);
+        return out;
     };
-    for (auto const& e : g.events) switch (e.kind) {
-        case gdp::EventKind::Jump: count("Jump"); break;
-        case gdp::EventKind::Flip: count("Flip"); break;
-        case gdp::EventKind::SpiderJump: count("Teleport"); break;
-        case gdp::EventKind::Orb: count("Orb"); break;
-        case gdp::EventKind::Pad: count("Pad"); break;
-        case gdp::EventKind::Teleport: count("Portal"); break;
-        case gdp::EventKind::Route: route += (route.empty() ? "" : "-") + std::to_string(e.id % 16 + 1); break; // 1 = lowest gap
-        case gdp::EventKind::Trigger: count("Trigger"); break;
-        default: break;
-    }
-    std::string out;
-    for (auto const& [name, n] : parts) out += fmt::format("{}{} x{}", out.empty() ? "" : ", ", name, n);
-    if (!route.empty()) out += fmt::format("{}Path {}", out.empty() ? "" : ", ", route);
-    return out.empty() ? (g.clicks ? "Fly" : "No clicks") : out;
+    auto const& groups = Session::get().groups;
+    const std::string own = uses(groups[index].play);
+    int way = 1;
+    for (size_t i = 0; i < index; ++i) way += uses(groups[i].play) == own;
+    return fmt::format("Way {}{}", way, own);
 }
 } // namespace
 
@@ -243,7 +240,7 @@ void Panel::buildList() {
         auto mark = CCLayerColor::create({colorOf(i).r, colorOf(i).g, colorOf(i).b, 255}, 4, rowHeight - 8);
         mark->setPosition({4, 3});
         row->addChild(mark, 1);
-        add(describe(g.play), "chatFont.fnt", .55f, {13, 16}, {0, .5f}, 88, {255, 255, 255});
+        add(describe(i), "chatFont.fnt", .55f, {13, 16}, {0, .5f}, 88, {255, 255, 255});
         std::string sub = fmt::format("{} click{}", g.play.clicks, g.play.clicks == 1 ? "" : "s");
         ccColor3B subColor{215, 190, 160};
         if (g.check == RatedGroup::Check::Passed) { sub += "  works"; subColor = {125, 255, 100}; }

@@ -72,12 +72,46 @@ that can be reached. Tap a mark to see it over the part. The marks stand apart f
 | Mark | 10 means | Lowered by | Idea from | Assumed |
 | --- | --- | --- | --- | --- |
 | Sync | every click on a note | clicks off the notes; 0 is what random clicks would get. Not shown without a song or when notes are everywhere | [Making Sync](https://www.gdcreatorschool.com/docs/guides/gameplay-1/making-sync/); musicians notice an offset of 102 ms on average (PLoS ONE 9(2) e87176) | 40 ms spread, notes of all strengths count the same |
-| Flow | each click follows from the last | sudden changes of pace, odd gaps, holds without a rest | [Click Patterns](https://www.gdcreatorschool.com/docs/guides/gameplay-1/making-click-patterns/) | the limits: more than twice the pace, a rest of 70 ms |
-| Readability | as much time to look as at normal speed | high speed, clicks right after portals | [layout course, part 2](https://gall.dcinside.com/mgallery/board/view/?id=geometrydash&no=30427) (Korean) | the scale. Decoration cannot be judged |
+| Flow | each click follows from the last | sudden changes of pace, odd gaps, holds without a rest, forced micro clicks | [Click Patterns](https://www.gdcreatorschool.com/docs/guides/gameplay-1/making-click-patterns/) | the limits: more than twice the pace, a rest of 70 ms, 0.1 s for a micro click |
+| Control | the player steers | clicks that show late compared with the time left; gaps that look wide but do not fit the hop; slips that live now and kill later whatever comes next | [gamemodes](#why-some-gamemodes-are-disliked) | 0.1 s feels immediate, slips of 50 ms, half the timing the gap suggests is enough |
+| Readability | as much time to look as at normal speed | high speed, clicks right after portals or a teleport, two icons that neither mirror each other nor move alike | [layout course, part 2](https://gall.dcinside.com/mgallery/board/view/?id=geometrydash&no=30427) (Korean) | the scale. Decoration cannot be judged |
 | Fairness | a death is the player's fault | ways that look fine but are already lost; clicks where a slightly bigger slip lives and a smaller one dies | [Fairness](https://www.gdcreatorschool.com/docs/guides/gameplay-2/pacing-3-fairness/), [Pacing](https://www.gdcreatorschool.com/docs/guides/gameplay-2/pacing-1-basics/) | slips up to 50 ms |
 | Balance | the same difficulty everywhere | choke points | [Pacing](https://www.gdcreatorschool.com/docs/guides/gameplay-2/pacing-1-basics/) | the formula |
 | Variety | no pattern returns within 10 s | repetition | [Click Patterns](https://www.gdcreatorschool.com/docs/guides/gameplay-1/making-click-patterns/) | the 10 s. New compared with *other levels* is not measured |
 | Fun | all of the above, and two clicks per second | anything above, and empty stretches | see below | equal weights |
+
+### Why some gamemodes are disliked
+
+No mark looks up whether a mode is popular. Players give reasons, and the reasons are measured, so a swing or spider
+part that avoids them gets full marks and a cube part that has them does not. `tests/gameplay.cpp` checks such pairs.
+
+| Mode | Reason given | Measured as |
+| --- | --- | --- |
+| Swing | "confusing delay on every click", used like a ship | Control: the way it keeps drifting against the room until the next click |
+| UFO | "the timing is annoying", one wrong click and "you're just dead" | Control: the hop has one height, so a wide gap can have a narrow timing |
+| Spider | parts "feel the same"; teleports are confusing | Variety: where clicks lead; Readability: time after a teleport |
+| Robot | micro clicks | Flow: holds that must end within 0.1 s |
+| Wave | spam, hard changes in and out | Flow, Readability |
+| Ship | floating along with nothing to do | Fun: how busy the player is |
+| Cube, ball | a fixed path can bore | Variety |
+| Dual | not symmetrical, two things to watch | Readability: divided by 1.49, the timing spread with a second task (PMC12550904) |
+
+Sources: GD Creator School, [Using Gamemodes](https://www.gdcreatorschool.com/docs/guides/gameplay-1/using-gamemodes/) and
+[Making Duals](https://www.gdcreatorschool.com/docs/guides/gameplay-1/making-duals/); Steam discussions
+[1](https://steamcommunity.com/app/322170/discussions/0/3423312514201719716/),
+[2](https://steamcommunity.com/app/322170/discussions/0/563659290304454573/),
+[3](https://steamcommunity.com/app/322170/discussions/0/761806262586563283/). These are opinions of few people, and every one
+of these modes also has defenders there. Wrong gravity after a dual, a complaint as well, is not measured.
+
+The marks also follow what the button does in each mode (assumed from the controls):
+
+| | Holding | Letting go | So |
+| --- | --- | --- | --- |
+| Ship, wave | steers | steers | releases count as something to do, hold lengths as variety; no steady rhythm is asked. In the wave a release belongs on a note too; ship taps are not micro clicks |
+| Robot | sets the height | ends the climb | releases count as something to do, hold lengths as variety |
+| Swing | nothing | nothing | hold length is ignored; no steady rhythm is asked |
+| UFO, ball, spider | nothing | nothing | hold length is ignored; clicks should form a rhythm |
+| Cube | jumps again | nothing | long holds need a rest |
 
 ### What is known about fun
 

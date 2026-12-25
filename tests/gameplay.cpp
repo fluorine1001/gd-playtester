@@ -1,10 +1,11 @@
 // Each mark has to react to the flaw it stands for, and to nothing that is not a flaw.
 #include "../src/core/Gameplay.hpp"
 #include "../src/core/Song.hpp"
+#include <functional>
+#include <future>
 #include <chrono>
 #include <cmath>
 #include <cstdio>
-#include <functional>
 #include <random>
 using namespace gdp;
 
@@ -14,6 +15,7 @@ static int fails = 0;
 struct Level {
     World w; int uid = 1;
     Object& add(Kind k, float x, float y, float ww, float hh) { Object o; o.uid = uid++; o.kind = k; o.x = x; o.y = y; o.w = ww; o.h = hh; w.objects.push_back(o); return w.objects.back(); }
+    void spike2(float bx, float by) { add(Kind::Hazard, bx * 30 + 15, 105 + by * 30, 6, 12); }
     void spike(float x) { add(Kind::Hazard, x, 105, 6, 12); }
 };
 
@@ -36,6 +38,26 @@ static Judged play(std::vector<double> const& spikes, double length, std::vector
     j.marks = judge(g, r, j.d, sim, s, onsets);
     j.seconds = std::chrono::duration<double>(std::chrono::steady_clock::now() - t0).count();
     return j;
+}
+// A course for any mode; the easiest play found is judged.
+static Gameplay course(Mode m, float blocks, std::function<void(Level&)> build, float portal = 240, bool dual = false, Mode second = Mode::Cube) {
+    Level l; build(l); l.w.build(); Simulator sim(l.w);
+    const bool fly = m == Mode::Ship || m == Mode::Ufo || m == Mode::Wave || m == Mode::Swing;
+    Section s; s.start.p1.mode = m; s.start.p1.grounded = !fly; s.start.p1.y = fly ? 225 : 105; s.endX = blocks * 30;
+    if (m != Mode::Cube && m != Mode::Robot) Simulator::corridor(s.start.p1, portal, false, dual);
+    if (dual) {
+        s.start.dual = true; Simulator::corridor(s.start.p1, 225, false, true);
+        s.start.p2 = s.start.p1; s.start.p2.mode = second; s.start.p2.flipped = true; s.start.p2.y = s.start.p1.ceil - 15;
+    }
+    SearchOptions so; so.maxGroups = 6; so.maxLayer = 1500;
+    auto r = findPlays(sim, s, so);
+    CHECK(!r.groups.empty(), "no play in %s", modeName(m));
+    Gameplay best; double least = 1e18;
+    for (auto const& g : r.groups) { auto d = rate(g, r, sim.physics); if (d.rating < least) { least = d.rating; best = judge(g, r, d, sim, s, {}); } }
+    return best;
+}
+static void gate(Level& l, float x, int from, int height) {
+    for (int y = 0; y < 10; ++y) if (y < from || y >= from + height) l.add(Kind::Solid, x * 30 + 15, 105 + y * 30.f, 30, 30);
 }
 static void show(const char* name, Judged const& j) {
     printf("%-12s", name);
@@ -99,6 +121,59 @@ int main() {
     auto empty = play({1.5, 11}, 12.5, {}); show("empty", empty);
     CHECK(empty.marks.engaged < base.marks.engaged - .2 && empty.marks[Element::Fun].value < base.marks[Element::Fun].value, "engaged");
     CHECK(good.marks[Element::Fun].value > late.marks[Element::Fun].value + 1, "fun");
+    // What makes modes unpopular is judged by what happens, not by the mode: each can do well and badly.
+    struct Pair { const char* what; Element element; std::future<Gameplay> good, bad; };
+    std::vector<Pair> pairs;
+    using Build = std::function<void(Level&)>;
+    auto pair = [&](const char* what, Element e, Mode m, float blocks, Build good, Build bad, float portal = 240) {
+        pairs.push_back({what, e, std::async(std::launch::async, course, m, blocks, good, portal, false, Mode::Cube),
+                         std::async(std::launch::async, course, m, blocks, bad, portal, false, Mode::Cube)});
+    };
+    pair("swing: wide arcs / narrow corridor", Element::Control, Mode::Swing, 60,
+        [](Level& l) { for (int k = 0; k < 5; ++k) gate(l, 10 + k * 11.f, k % 2 ? 6 : 1, 4); },
+        [](Level& l) { for (int k = 0; k < 13; ++k) gate(l, 9 + k * 4.f, 4, 2); });
+    // Gates of the same height and distance; in the second row they are one block off the hops.
+    pair("ufo: gates that fit the hop / not", Element::Control, Mode::Ufo, 60,
+        [](Level& l) { for (int k = 0; k < 7; ++k) gate(l, 9 + k * 7.f, 3, 4); },
+        [](Level& l) { for (int k = 0; k < 7; ++k) gate(l, 9 + k * 7.f, 3 + k % 2, 4); });
+    auto ceilings = [](float gap) { return [gap](Level& l) { bool up = false; for (float x = 9; x < 50; x += gap, up = !up) l.spike2(x, up ? 8 : 0); }; };
+    pair("spider: time to look / at once", Element::Readability, Mode::Spider, 54, ceilings(11), ceilings(3.5f), 225);
+    auto hops = [](bool low) { return [low](Level& l) {
+        for (float x : {9.f, 17.f, 25.f, 33.f}) {
+            l.spike2(x, 0);
+            if (low) for (int i = -3; i < 4; ++i) l.add(Kind::Hazard, (x + i) * 30 + 15, 105 + 1.7f * 30, 30, 10);
+        }
+    }; };
+    pair("robot: free hops / micro clicks", Element::Flow, Mode::Robot, 40, hops(false), hops(true));
+    Build both = [](Level& l) { for (float x : {9.f, 17.f, 25.f, 33.f}) { l.spike2(x, 0); l.spike2(x, 8); } };
+    pairs.push_back({"dual: mirrored / different modes", Element::Readability,
+        std::async(std::launch::async, course, Mode::Cube, 40.f, both, 225.f, true, Mode::Cube),
+        std::async(std::launch::async, course, Mode::Cube, 40.f, both, 225.f, true, Mode::Ship)});
+    for (auto& p : pairs) {
+        auto good = p.good.get(), bad = p.bad.get();
+        printf("%-36s %-11s %.1f / %.1f\n", p.what, elementName(p.element), good[p.element].value, bad[p.element].value);
+        CHECK(good[p.element].value > 8, "%s: the good one", p.what);
+        CHECK(good[p.element].value > bad[p.element].value + 0.3, "%s", p.what);
+    }
+
+    // How long the button is held is no difference to the player where holding does nothing.
+    for (Mode m : {Mode::Ufo, Mode::Swing, Mode::Ship, Mode::Wave}) {
+        Level l; for (int k = 0; k < 5; ++k) gate(l, 9 + k * 7.f, k % 2 ? 5 : 2, 4);
+        l.w.build(); Simulator sim(l.w);
+        Section s; s.start.p1.mode = m; s.start.p1.y = 225; s.endX = 1350; Simulator::corridor(s.start.p1, 240, false, false);
+        SearchOptions so; so.maxGroups = 1; so.maxLayer = 800;
+        auto r = findPlays(sim, s, so);
+        CHECK(!r.groups.empty(), "no play in %s", modeName(m));
+        if (r.groups.empty()) continue;
+        auto g = r.groups[0]; auto d = rate(g, r, sim.physics);
+        const auto was = judge(g, r, d, sim, s, {});
+        for (size_t i = 1; i < g.inputs.size(); ++i) if (!g.inputs[i].press) g.inputs[i].tick = g.inputs[i - 1].tick + 1 + (int)(i * 7 % 12);
+        const auto now = judge(g, r, d, sim, s, {});
+        const bool same = was[Element::Variety].value == now[Element::Variety].value && was[Element::Flow].value == now[Element::Flow].value && was.engaged == now.engaged;
+        printf("%-5s holds changed: variety %.1f / %.1f, engaged %.2f / %.2f\n", modeName(m), was[Element::Variety].value, now[Element::Variety].value, was.engaged, now.engaged);
+        CHECK(same == (m == Mode::Ufo || m == Mode::Swing), "%s: hold length", modeName(m));
+    }
+
     auto none = play({}, 3, {}); CHECK(!none.marks[Element::Fun].known, "nothing to do");
     printf(fails ? "%d checks failed\n" : "all checks passed\n", fails);
     return fails != 0;

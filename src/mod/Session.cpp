@@ -627,13 +627,16 @@ bool Session::update() {
 void Session::logMarks(PlayLayer* layer) {
     if (groups.empty()) return;
     const auto path = std::filesystem::path(Mod::get()->getSaveDir().string()) / "gameplay.csv";
-    const bool fresh = !std::filesystem::exists(path);
-    std::ofstream file(path, std::ios::app);
-    if (fresh) {
-        file << "level,from,to,difficulty,engaged";
-        for (int e = 0; e < (int)gdp::Element::Count; ++e) file << ',' << gdp::elementName((gdp::Element)e);
-        file << '\n';
+    std::string header = "level,from,to,difficulty,engaged", known;
+    for (int e = 0; e < (int)gdp::Element::Count; ++e) header += std::string(",") + gdp::elementName((gdp::Element)e);
+    std::getline(std::ifstream(path), known);
+    if (!known.empty() && known != header) { // written by a version with other marks
+        std::error_code ignored;
+        std::filesystem::rename(path, std::filesystem::path(path).replace_filename("gameplay-old.csv"), ignored);
+        known.clear();
     }
+    std::ofstream file(path, std::ios::app);
+    if (known.empty()) file << header << '\n';
     auto const& g = groups[0]; // the easiest way, which most players take
     file << (int)layer->m_level->m_levelID << ',' << m_startPercent << ',' << m_endPercent << ',' << g.difficulty.rating << ',' << g.gameplay.engaged;
     for (auto const& m : g.gameplay.marks) { file << ','; if (m.known) file << m.value; }

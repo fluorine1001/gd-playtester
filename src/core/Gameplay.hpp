@@ -8,7 +8,7 @@
 
 namespace gdp {
 
-enum class Element { Sync, Flow, Readability, Fairness, Balance, Variety, Fun, Count };
+enum class Element { Sync, Flow, Control, Readability, Fairness, Balance, Variety, Fun, Count };
 const char* elementName(Element e);
 
 struct GameplayOptions {
@@ -18,9 +18,13 @@ struct GameplayOptions {
     double phrase = 1.8;         // s; clicks further apart are not one rhythm (Repp & Su 2013)
     double rest = 0.07;          // s between a hold and the next press: half a cycle of the fastest tapping (7.1 Hz)
     double reaction = 0.25;      // s; simple reactions to something seen
+    double prompt = 0.1;         // s; an effect that shows this soon feels immediate
+    double tap = 0.1;            // s; having to let go sooner than this is a micro click, assumed
+    double twoIcons = 1.49;      // two icons that move on their own: timing spread with a second task (PMC12550904)
+    double leap = 45;            // units in one step; the eye has to look for the player again
     double slip = 0.05;          // s; clicks this far off must not live and die by turns, assumed
     double memory = 10;          // s in which a repeated pattern is still felt as repeated, assumed
-    double pace = 2;             // clicks per second that count as fully busy: the tempo people like best is near 2 Hz
+    double pace = 2;             // moves per second (clicks, and releases that steer) that count as fully busy: the tempo people like best is near 2 Hz
     double width = 0.75;         // s; how local the curves are
 };
 

@@ -5,6 +5,7 @@
 // each mark is based on. Numbers that are not from a publication are marked "assumed".
 #pragma once
 #include "Difficulty.hpp"
+#include "Sight.hpp"
 
 namespace gdp {
 
@@ -29,6 +30,7 @@ struct GameplayOptions {
     double kept = 0.25;          // share of the suggested timing at which the promise is mostly kept, assumed
     // Readability
     double look = 0.5;           // s; time scale of taking in a view, assumed
+    double fate = 1.5;           // s after a mistimed input in which the obstacle that punishes it is looked for
     double leap = 45;            // units in one step at which the eye loses the player, assumed
     double twoIcons = 1.49;      // timing spread with a second task (PMC12550904)
     double ownWay = 15;          // units by which one icon leaves the path the other suggests, assumed
@@ -55,7 +57,8 @@ struct Gameplay {
 };
 
 // `onsets`: notes of the song in seconds from the start of the part, sorted; empty if there is no song.
+// `screen`: what was visible; without it everything up to a usual distance counts as seen.
 Gameplay judge(Group const& group, SearchResult const& result, Difficulty const& difficulty, Simulator const& sim,
-               Section const& section, std::vector<double> const& onsets, GameplayOptions const& options = {});
+               Section const& section, std::vector<double> const& onsets, Screen const* screen = nullptr, GameplayOptions const& options = {});
 
 } // namespace gdp

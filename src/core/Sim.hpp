@@ -119,6 +119,8 @@ public:
     }
     // Mirrored at the diagonal: what was up is now to the right.
     static Object turned(Object o);
+    // Puts a copy of object `i` where it is at a step; false while it is switched off.
+    bool place(int i, int tick, Activations const& acts, Object& o) const;
 
 private:
     static constexpr float kCell = 60.f;
@@ -132,7 +134,6 @@ private:
     };
     Grid fixed[2], moving[2]; // by x, by y
     static float extent(Object const& o);
-    bool place(int i, int tick, Activations const& acts, Object& o) const;
 };
 
 // Player coordinates are relative to the direction of movement: x along it, y across it. They

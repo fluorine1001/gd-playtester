@@ -107,7 +107,8 @@ does in a mode comes out of the simulation.
 | blind | Φ((250 ms - (T - ℓ)) / 80 ms) · (1 - (1 - H)(1 - G(δ / ½c))) | T: time to the next click; ℓ: time until the icon really goes where the click pushes it; H: entropy in bits of "up or down" among the clicks around; δ: how far a slip of 30 ms leads off by the next click; c: free space |
 | broken | exp(-(c / 150)²) · (1 - G(W / (¼ c / v))) | c / v: the timing the gap suggests; v: speed |
 | debt | chance that a slip of N(0, 30 ms) which lives now cannot be saved by the next click | |
-| Readability | G(sight / ½ s) · min(1 - lost · (1 - G(t / ½ s))) / (1 + 0.49 G(u / 15)) | sight: time from the screen edge; t: time since a portal (lost = 1) or a leap of L units (lost = G((L / 45)²)); u: units by which the second icon leaves the mirror image or copy of the first |
+| Readability | G(seen / ½ s) · min(1 - lost · (1 - G(t / ½ s))) / (1 + 0.49 G(u / 15)) | seen: see below; t: time since a portal (lost = 1) or a leap of L units (lost = G((L / 45)²)); u: units by which the second icon leaves the mirror image or copy of the first |
+| seen | min over what the click depends on of ∫ in · √opacity · icon · exp(-(m / 30)²) dt, up to the last moment at which the click still works | in: share of the obstacle inside the camera; icon: whether the player is shown; m: units by which it misses its later place if it goes on moving as it does now |
 | Fairness | (1 - chance of a slip that dies although a bigger one lives) · (1 - share of ways already lost) | slips N(0, 30 ms) |
 | Balance | exp(-abs(ln(D / median D))), weighted by D | D: difficulty at the click |
 | Variety | 1 / (1 + Σ exp(-½ dist² - Δt / 10 s)) over earlier clicks | dist: difference in gap and hold (half octaves) and in the way moved (blocks), for the click and the one before |
@@ -120,6 +121,28 @@ From publications: 102 ms for a noticeable offset (PLoS ONE 9(2) e87176), 1.8 s 
 70 ms as half a cycle of the fastest tapping (PMC6008331), 1.49 for a second task (PMC12550904), and the shape of Variety
 (diversity with similarities, Leinster & Cobbold 2012). 250 ms is a common value for a simple reaction. **All other numbers
 are assumed.** Decoration, bugs, the wrong gravity after a dual and what other levels do are not measured.
+
+### What is on the screen
+
+A click depends on the place where it is made, on the orb it uses, and on the obstacles that end the play when it comes
+just too early or just too late. The simulation finds them. A later click that could still save the play takes them out
+again, as far as it does anything. For each, *seen* adds up how long and how clearly it was shown beforehand. A release
+is treated the same way, by its effect. So an obstacle that is switched on, fades in, jumps in or enters the camera
+shortly before the click lowers the mark smoothly. One that comes steadily towards its place does not.
+
+The camera (position, zoom, rotation) and the opacity of the objects are recorded during the scan. If a play is higher
+or lower than the scan flight, the picture is moved with it to keep the icon 90 units from the edge. Many levels hide the
+obstacles and draw decoration in their place, so for each obstacle 1 - Π(1 - fit · opacity) over the objects drawn there
+counts, with fit = shared area / √(area · area). One course from `tests/gameplay.cpp`, spikes shown some time before
+they are reached (the click itself comes up to 0.27 s earlier):
+
+| | 1.2 s | 0.8 s | 0.5 s | 0.3 s | 0.1 s |
+| --- | --- | --- | --- | --- | --- |
+| Switched on: Readability | 9.8 | 8.7 | 5.0 | 1.7 | 0.0 |
+| Faded in: Readability | 9.8 | 9.5 | 7.3 | 4.2 | 1.1 |
+
+Not seen by this: obstacles covered by decoration in front of them, colours too close to the background, flashes and
+shaders, and what fades only because the player set off a trigger.
 
 ### Why some gamemodes are disliked
 
@@ -146,7 +169,7 @@ straight corridor the next click is due before the last one shows. `tests/gamepl
 | UFO, gates that fit the hop / one block off: Control | 9.8 | 5.3 |
 | Spider, time to look / at once: Readability | 9.8 | 4.1 |
 | Robot, free hops / micro clicks: Flow | 9.6 | 0.1 |
-| Dual, mirrored / different modes: Readability | 9.9 | 6.8 |
+| Dual, mirrored / different modes: Readability | 9.9 | 6.6 |
 
 Sources: GD Creator School, [Using Gamemodes](https://www.gdcreatorschool.com/docs/guides/gameplay-1/using-gamemodes/),
 [Making Duals](https://www.gdcreatorschool.com/docs/guides/gameplay-1/making-duals/),

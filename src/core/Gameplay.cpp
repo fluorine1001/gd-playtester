@@ -1,7 +1,6 @@
 #include "Gameplay.hpp"
 #include <algorithm>
 #include <cmath>
-#include <tuple>
 
 namespace gdp {
 
@@ -12,15 +11,10 @@ const char* elementName(Element e) {
 
 namespace {
 
-struct Sample { int tick; double value, weight; };
+// README.md explains the formulas under the same names. Nothing here depends
+// on the name of a game mode: what the button does in a mode comes out of the simulation.
 
-// The button means something else in each mode. The marks follow that, not a liking for a mode.
-// Steering: the icon is held on course, so clicks need not form a rhythm.
-bool steers(Mode m) { return m == Mode::Ship || m == Mode::Wave || m == Mode::Swing; }
-// Letting go is a move of its own: it ends the climb or the hop.
-bool releaseMoves(Mode m) { return m == Mode::Ship || m == Mode::Wave || m == Mode::Robot; }
-// Holding does something at all. Otherwise only the moment of the click counts.
-bool holdMatters(Mode m) { return releaseMoves(m) || m == Mode::Cube; }
+struct Sample { int tick; double value, weight; };
 
 struct Press {
     int tick; double time;
@@ -29,8 +23,16 @@ struct Press {
     Mode mode;
     InputTiming const* input;
     InputTiming const* release;  // null if the button stays down
-    int climb;                   // blocks up or down until the next press
+    InputTiming const* before;   // the last release, null at the start
+    double climb, climb2;        // blocks each icon moves until the next press
+    double effect, releaseEffect; // 0-1, how much the timing of the press and of the release moves the icon
 };
+
+double square(double x) { return x * x; }
+double below(double z) { return 0.5 * std::erfc(-z / std::sqrt(2.0)); }            // normal distribution
+double grown(double x) { return x > 0 ? -std::expm1(-x * x) : 0; }                 // 0 at 0, 0.63 at 1, then 1
+double seconds(int ticks) { return (double)ticks / kTps; }
+double window(InputTiming const& in) { return in.free ? std::max(1.0, seconds(in.window())) : seconds(in.window()); }
 
 // Mark = weighted mean of the samples; the curve is the same mean over the neighbourhood.
 GameplayMark markOf(std::vector<Sample> const& samples, int steps, GameplayOptions const& o) {
@@ -58,16 +60,34 @@ GameplayMark markOf(std::vector<Sample> const& samples, int steps, GameplayOptio
 }
 
 
-// The state right before every press, from one replay of the play.
-std::vector<State> statesBefore(std::vector<Press> const& presses, Group const& g, Simulator const& sim, Section const& section, int lead) {
+std::vector<State> statesBefore(std::vector<int> const& ticks, Group const& g, Simulator const& sim, Section const& section) {
     std::vector<State> out;
     State now = section.start;
     int at = 0;
-    for (auto const& p : presses) {
-        for (; at < p.tick - lead; ++at) sim.step(now, g.path[at + 1].button, section.startTick + at);
+    for (int tick : ticks) {
+        for (; at < tick; ++at) sim.step(now, g.path[at + 1].button, section.startTick + at);
         out.push_back(now);
     }
     return out;
+}
+
+double apart(State const& a, State const& b) {
+    const double first = std::fabs(a.p1.y - b.p1.y);
+    return a.dual && b.dual ? std::max(first, (double)std::fabs(a.p2.y - b.p2.y)) : first;
+}
+
+// How far the icon ends up from its path when the input at `tick` comes `delay` steps late. A tap that
+// would vanish that way is kept one step long.
+double shifted(State s, Group const& g, Simulator const& sim, Section const& section, int tick, int delay, int end) {
+    State late = s;
+    double far = 0;
+    const bool was = !g.path[tick + 1].button;
+    for (int t = tick; t < end && !s.dead() && !late.dead(); ++t) {
+        sim.step(s, g.path[t + 1].button, section.startTick + t);
+        sim.step(late, t < tick + delay ? was : t == tick + delay ? !was : g.path[t + 1].button, section.startTick + t);
+        far = std::max(far, apart(s, late));
+    }
+    return late.dead() && !s.dead() ? 1e9 : far; // off the path for good
 }
 
 // How well a click at `time` can meet the music when it may move by `free` seconds.
@@ -79,118 +99,139 @@ double onBeat(std::vector<double> const& onsets, double time, double early, doub
     return std::exp(-0.5 * off * off / (spread * spread));
 }
 
-// Compared with chance: in a dense song every click is near some note, which proves nothing.
+// Cohen's kappa: agreement with the notes beyond what random clicks would get.
 std::vector<Sample> syncOf(std::vector<Press> const& presses, std::vector<double> const& onsets, GameplayOptions const& o) {
     std::vector<Sample> out;
     double evidence = 0;
-    auto add = [&](InputTiming const& in) {
-        const double at = (double)in.tick / kTps;
-        const double early = std::min(o.syncFreedom, (double)in.early / kTps), late = std::min(o.syncFreedom, (double)in.late / kTps);
+    auto add = [&](InputTiming const& in, double effect) {
+        const double at = seconds(in.tick);
+        const double early = std::min(o.syncFreedom, seconds(in.early)), late = std::min(o.syncFreedom, seconds(in.late));
         double chance = 0; int count = 0;
         const double from = std::max(onsets.front(), at - o.songAround), to = std::min(onsets.back(), at + o.songAround);
         for (double t = from; t <= to; t += 0.005, ++count) chance += onBeat(onsets, t, early, late, o.syncSpread);
         if (!count) return;
-        chance /= count;
-        const double room = 1 - chance; // what is left to show that a click is on the beat
-        if (room < 0.05) return;
-        out.push_back({in.tick, (onBeat(onsets, at, early, late, o.syncSpread) - chance) / room, room});
-        evidence += room;
+        const double room = std::max(1e-6, 1 - chance / count);
+        out.push_back({in.tick, 1 - (1 - onBeat(onsets, at, early, late, o.syncSpread)) / room, effect * room});
+        evidence += effect * room;
     };
     for (auto const& p : presses) {
-        add(*p.input);
-        // The wave turns as sharply when the button is let go, so that belongs on a note as well.
-        if (p.mode == Mode::Wave && p.release && !p.release->free) add(*p.release);
+        add(*p.input, p.effect);
+        // Letting go is a move where it changes the path, but only a clean turn sounds like a beat.
+        if (p.release && !p.release->free) add(*p.release, p.releaseEffect * std::exp(-window(*p.release) / o.syncFreedom));
     }
     if (evidence < 1.5) out.clear(); // too few clicks to tell sync from luck
     return out;
 }
 
+// Rhythm * chance to let go in time * chance to be ready for the next press.
 std::vector<Sample> flowOf(std::vector<Press> const& presses, GameplayOptions const& o) {
+    static constexpr int kRatios[][2] = {{1, 1}, {2, 1}, {1, 2}, {3, 1}, {1, 3}, {3, 2}, {2, 3}, {4, 1}, {1, 4}, {4, 3}, {3, 4}};
     std::vector<Sample> out;
     for (size_t i = 0; i < presses.size(); ++i) {
-        double bad = 0;
+        auto const& p = presses[i];
+        double rhythm = 1;
         if (i >= 2) {
-            const double a = presses[i].time - presses[i - 1].time, b = presses[i - 1].time - presses[i - 2].time;
-            if (a < o.phrase && b < o.phrase) {
-                const double change = std::fabs(std::log2(a / b));
-                // Twice or half the pace is common in music; four times comes out of nowhere (assumed).
-                bad = std::clamp(change - 1, 0.0, 1.0);
-                if (!steers(presses[i].mode)) {
-                    // Gaps that are not simple fractions of each other do not form a rhythm.
-                    double off = 1;
-                    for (double r : {1.0, 1.5, 2.0, 3.0}) off = std::min(off, std::fabs(change - std::log2(r)));
-                    const double slack = std::min(0.5, (double)(presses[i].input->window() - 1) / 2 / kTps / a);
-                    bad = std::max(bad, 0.5 * std::clamp((off - slack) / 0.29, 0.0, 1.0)); // 0.29: as far off as possible
-                }
+            const double a = p.time - presses[i - 1].time, b = presses[i - 1].time - presses[i - 2].time;
+            // The gap as a player may play it: a wide window lets them bend it into the rhythm.
+            const double bend = window(*p.input) / std::sqrt(12.0) / a / std::log(2.0);
+            const double spread = std::hypot(o.rhythmSpread, bend);
+            double fits = 0;
+            for (auto const& r : kRatios) {
+                const double off = std::log2(a / b) - std::log2((double)r[0] / r[1]);
+                fits = std::max(fits, std::pow(r[0] * r[1], -o.ratioCost) * std::exp(-0.5 * square(off / spread)));
             }
+            const double together = std::exp(-0.5 * (square(a / o.phrase) + square(b / o.phrase)));
+            // Where the length of the hold draws the path, the gaps between presses are not the rhythm.
+            const double beats = 1 - 0.5 * (p.releaseEffect + presses[i - 1].releaseEffect);
+            rhythm = 1 - beats * together * (1 - fits);
         }
-        // Clicks that only work when let go at once. Tapping is how a ship is kept level, so not there.
-        if (auto const* up = presses[i].release; up && !up->free && holdMatters(presses[i].mode) && presses[i].mode != Mode::Ship) {
-            const double longest = presses[i].hold + (double)up->late / kTps;
-            bad = std::max(bad, std::clamp(1 - longest / o.tap, 0.0, 1.0));
+        double letGo = 1, ready = 1;
+        if (p.release && !p.release->free) letGo = 1 - p.releaseEffect * below((o.tap - p.hold - seconds(p.release->late)) / o.tapSpread);
+        if (p.before && !p.before->free) {
+            const double longest = p.rest + seconds(p.before->early) + seconds(p.input->late);
+            ready = below((longest - o.rest) / o.restSpread);
         }
-        // Holds in a row without letting go for a moment tire and trip.
-        if (i && holdMatters(presses[i].mode) && !steers(presses[i].mode) && presses[i - 1].hold > 0.3 && presses[i].rest < o.rest) bad = std::max(bad, 0.5 * (1 - presses[i].rest / o.rest));
-        out.push_back({presses[i].tick, 1 - bad, 1});
+        out.push_back({p.tick, rhythm * letGo * ready, 1});
     }
     return out;
 }
 
-// Whether the player steers, or only watches what earlier clicks have led to. Measured on the play
-// itself and never by game mode: the same mode can be good or bad here.
+// (1 - blind) * (1 - broken promise) * (1 - debt)
 std::vector<Sample> controlOf(std::vector<Press> const& presses, Group const& g, Simulator sim, Section const& section, int steps, GameplayOptions const& o) {
     std::vector<Sample> out;
     sim.minPressGap = 0;
-    const int slip = (int)std::lround(o.slip * kTps);
-    const auto before = statesBefore(presses, g, sim, section, 0);
+    std::vector<int> ticks;
+    for (auto const& p : presses) ticks.push_back(p.tick);
+    const auto before = statesBefore(ticks, g, sim, section);
+    const int slip = std::max(1, (int)std::lround(o.slip * kTps));
+    struct Answer { double late, up, error, room, across; };
+    std::vector<Answer> answers;
     for (size_t i = 0; i < presses.size(); ++i) {
         const int tick = presses[i].tick, next = i + 1 < presses.size() ? presses[i + 1].tick : steps;
-        const double room = std::min(1.0, (double)(next - tick) / kTps);
-
-        // Response: how long the player keeps going the old way after the click. That is fine in a
-        // wide arc, but not when the next click is due before this one shows.
+        // Compare with not clicking: which way the click pushes, and when the icon really goes there.
         State with = before[i], without = before[i];
-        double late = 0; int push[2] = {0, 0};
-        for (int t = tick; t < std::min(next, tick + kTps); ++t) {
+        Answer a{0, 0, 0, 1e9, 1};
+        int push[2] = {0, 0};
+        for (int t = tick; t < std::min(steps, tick + kTps); ++t) {
             sim.step(with, g.path[t + 1].button, section.startTick + t);
-            sim.step(without, false, section.startTick + t);
-            late = (double)(t + 1 - tick) / kTps;
+            sim.step(without, t >= next && g.path[t + 1].button, section.startTick + t);
+            a.late = seconds(t + 1 - tick);
             if (with.dead() || without.dead()) break;
-            auto turned = [&](Player const& a, Player const& b, int& way) {
-                if (!way && std::fabs(a.y - b.y) > 0.01) way = a.y > b.y ? 1 : -1;
-                return (way && a.vy * way >= 0) || a.grounded || a.dashing;
+            auto turned = [&](Player const& x, Player const& y, int& way) {
+                if (!way && std::fabs(x.y - y.y) > 0.01) way = x.y > y.y ? 1 : -1;
+                return (way && x.vy * way >= 0) || x.grounded || x.dashing;
             };
             // One of two icons that answers is enough to feel the click.
-            if (turned(with.p1, without.p1, push[0]) || (with.dual && without.dual && turned(with.p2, without.p2, push[1]))) break;
+            const bool first = turned(with.p1, without.p1, push[0]);
+            if (first || (with.dual && without.dual && turned(with.p2, without.p2, push[1]))) break;
         }
-        double value = 1 - std::clamp((late - o.prompt) / std::max(0.05, room), 0.0, 1.0);
-
-        // Reach: the space around the path is a promise. If the icon cannot be placed finely enough to
-        // use it, the timing is much stricter than the gap looks. Compared with a 45 degree path.
-        if (!presses[i].input->free) {
-            State s = before[i];
-            double least = 1e9, across = 1;
-            for (int t = tick; t < std::min(steps, tick + kTps / 2) && !s.dead(); ++t) {
-                sim.step(s, g.path[t + 1].button, section.startTick + t);
-                Player const& p = s.p1;
-                double up = 1e9, down = 1e9;
-                sim.world->nearby(p.x, p.half(), section.startTick + t, s.acts, p.sideways, [&](Object const& b) {
-                    if (b.kind != Kind::Solid && b.kind != Kind::Hazard && b.kind != Kind::AnimatedHazard) return;
-                    if (std::fabs(b.x - p.x) > p.half() + b.w / 2) return;
-                    if (b.y > p.y) up = std::min(up, (double)(b.y - b.h / 2 - p.y - p.half())); else down = std::min(down, (double)(p.y - p.half() - b.y - b.h / 2));
-                });
-                if (up + down < least) { least = up + down; across = sim.physics.xSpeed[p.speed] * 60; }
-            }
-            if (least < 150) value *= std::clamp((double)presses[i].input->window() / kTps / (0.5 * std::max(least, 1.0) / across), 0.0, 1.0);
+        a.up = push[0] ? push[0] > 0 : with.p1.flipped ? 0 : 1;
+        a.error = shifted(before[i], g, sim, section, tick, std::clamp(next - tick - 2, 1, slip), std::min(next, tick + kTps));
+        // The free space around the path in the next half second.
+        State s = before[i];
+        for (int t = tick; t < std::min(steps, tick + kTps / 2) && !s.dead(); ++t) {
+            sim.step(s, g.path[t + 1].button, section.startTick + t);
+            Player const& p = s.p1;
+            double up = 1e9, down = 1e9;
+            sim.world->nearby(p.x, p.half(), section.startTick + t, s.acts, p.sideways, [&](Object const& b) {
+                if (b.kind != Kind::Solid && b.kind != Kind::Hazard && b.kind != Kind::AnimatedHazard) return;
+                if (std::fabs(b.x - p.x) > p.half() + b.w / 2) return;
+                if (b.y > p.y) up = std::min(up, (double)(b.y - b.h / 2 - p.y - p.half())); else down = std::min(down, (double)(p.y - p.half() - b.y - b.h / 2));
+            });
+            if (up + down < a.room) { a.room = std::max(1.0, up + down); a.across = sim.physics.xSpeed[p.speed] * 60; }
         }
+        answers.push_back(a);
+    }
+    for (size_t i = 0; i < presses.size(); ++i) {
+        const int tick = presses[i].tick, next = i + 1 < presses.size() ? presses[i + 1].tick : steps;
+        auto const& a = answers[i];
 
-        // Debts: a slip that goes unpunished now, but kills later whatever the player does with
-        // the next click. (A slip that kills at once is difficulty, not a loss of control.)
+        // Blind: the next click is due before the result of this one has been seen, although it is
+        // needed. It is needed when an error grows towards the walls, or when the same button pushes
+        // up at one time and down at another, so that the hand has to know which is next.
+        double ups = 0, all = 0;
+        for (size_t j = 0; j < presses.size(); ++j) {
+            const double w = std::exp(-0.5 * square((presses[j].time - presses[i].time) / o.phrase));
+            ups += w * answers[j].up; all += w;
+        }
+        const double share = std::clamp(ups / all, 1e-9, 1 - 1e-9);
+        const double meanings = -(share * std::log2(share) + (1 - share) * std::log2(1 - share)); // bits
+        const double drift = grown(a.error / (a.room / 2));
+        const double unseen = i + 1 < presses.size() ? below((o.reaction - (seconds(next - tick) - a.late)) / o.reactionSpread) : 0;
+        const double blind = unseen * (1 - (1 - meanings) * (1 - drift));
+
+        // Promise: the timing that the gap suggests for a 45 degree path, against the real one.
+        const double promised = a.room / a.across;
+        const double broken = std::exp(-square(a.room / o.promise)) * (1 - grown(window(*presses[i].input) / (o.kept * promised)));
+
+        // Debt: chance that a slip which goes unpunished now kills later, whatever the next click does.
+        double owed = 0, alive = 0;
         if (i + 1 < presses.size()) {
-            int owed = 0, tried = 0;
             const int end = std::min({steps, next + kTps / 2, i + 2 < presses.size() ? presses[i + 2].tick : steps});
-            for (int d : {-slip, slip}) {
-                const int hold = (int)std::lround(presses[i].hold * kTps), start = tick + std::min(d, 0);
+            const int hold = (int)std::lround(presses[i].hold * kTps), nextHold = (int)std::lround(presses[i + 1].hold * kTps);
+            for (double z : {-1.5, -0.5, 0.5, 1.5}) {
+                const int d = (int)std::lround(z * slip), start = tick + std::min(d, 0);
+                const double weight = std::exp(-0.5 * z * z);
                 if (start < 0 || tick + d >= next) continue;
                 State s = section.start;
                 if (d < 0) { // go back a little: replay from the previous press
@@ -199,62 +240,66 @@ std::vector<Sample> controlOf(std::vector<Press> const& presses, Group const& g,
                     if (i) s = before[i - 1];
                     for (; at < start; ++at) sim.step(s, g.path[at + 1].button, section.startTick + at);
                 } else s = before[i];
-                const int decide = std::max(tick + d + 1, next - slip * 2);
+                const int decide = std::max(tick + d + 1, next - slip * 3);
                 for (int t = start; t < decide && !s.dead(); ++t) sim.step(s, t >= tick + d && t < tick + d + hold, section.startTick + t);
                 if (s.dead()) continue;
-                ++tried;
+                alive += weight;
                 bool saved = false;
-                const int nextHold = (int)std::lround(presses[i + 1].hold * kTps);
-                for (int e = -slip * 2; e <= slip * 2 && !saved; e += 3) for (double h : {1.0, 0.6, 1.5}) {
+                for (int e = -slip * 3; e <= slip * 3 && !saved; e += 3) for (double h : {1.0, 0.6, 1.5}) {
                     State r = s;
                     const int again = std::max(decide, next + e);
                     for (int t = decide; t < end && !r.dead(); ++t)
                         sim.step(r, t < again ? t < tick + d + hold && t < again - 1 : t < again + (int)(nextHold * h), section.startTick + t);
                     if (!r.dead()) { saved = true; break; }
                 }
-                owed += !saved;
+                owed += weight * !saved;
             }
-            if (tried) value *= 1 - (double)owed / tried;
         }
-        out.push_back({tick, value, 1});
+        const double debt = alive > 0 ? owed / alive : 0;
+        out.push_back({tick, (1 - blind) * (1 - broken) * (1 - debt), 1});
     }
     return out;
 }
 
+// Chance to have taken in the view ahead * to have found the icon again after a change, shared
+// between two icons as far as they move on their own.
 std::vector<Sample> readabilityOf(std::vector<Press> const& presses, Group const& g, Physics const& physics, GameplayOptions const& o) {
     std::vector<Sample> out;
-    // Full marks for the view at normal speed.
-    auto sight = [&](int speed) { return 330.0 / (physics.xSpeed[speed] * 60); };
-    auto enough = [&](double seen) { return std::clamp((seen - o.reaction) / (sight(1) - o.reaction), 0.0, 1.0); };
-    int changed = -kTps * 10, scanned = 0;
+    auto taken = [&](double s) { return grown(s / o.look); };
     for (auto const& p : presses) {
-        for (; scanned <= p.tick; ++scanned) {
-            // After a teleport (portal, orb or spider) the player has to be found again first.
-            auto const& now = g.path[scanned]; auto const& was = g.path[scanned ? scanned - 1 : 0];
-            const bool leapt = std::hypot(now.x - was.x, now.y - was.y) > o.leap || (now.dual && was.dual && std::hypot(now.x2 - was.x2, now.y2 - was.y2) > o.leap);
-            if (g.path[scanned].transitions || leapt) changed = scanned;
+        const double ahead = taken(330.0 / (physics.xSpeed[g.path[p.tick].speed] * 60));
+        double settled = 1;
+        for (int t = std::max(1, p.tick - (int)(4 * o.look * kTps)); t <= p.tick; ++t) {
+            auto const& now = g.path[t]; auto const& was = g.path[t - 1];
+            double leap = std::hypot(now.x - was.x, now.y - was.y);
+            if (now.dual && was.dual) leap = std::max(leap, (double)std::hypot(now.x2 - was.x2, now.y2 - was.y2));
+            const double lost = now.transitions ? 1 : grown(square(leap / o.leap));
+            settled = std::min(settled, 1 - lost * (1 - taken(seconds(p.tick - t))));
         }
-        const double ahead = enough(sight(g.path[p.tick].speed)), settled = enough((double)(p.tick - changed) / kTps);
-        // Two icons are one thing to watch as long as they mirror each other or move side by side.
         double split = 1;
         if (g.path[p.tick].dual) {
-            float sum[2] = {1e9f, -1e9f}, gap[2] = {1e9f, -1e9f};
+            // What is left of the second icon's movement when it is taken for a mirror image or a copy.
+            double n = 0, sum[2] = {0, 0}, squares[2] = {0, 0};
             for (int t = std::max(0, p.tick - kTps / 2); t <= p.tick + kTps / 2 && t < (int)g.path.size(); ++t) if (g.path[t].dual) {
-                const float a = g.path[t].y + g.path[t].y2, b = g.path[t].y - g.path[t].y2;
-                sum[0] = std::min(sum[0], a); sum[1] = std::max(sum[1], a); gap[0] = std::min(gap[0], b); gap[1] = std::max(gap[1], b);
+                const double v[2] = {(double)g.path[t].y + g.path[t].y2, (double)g.path[t].y - g.path[t].y2};
+                for (int k = 0; k < 2; ++k) { sum[k] += v[k]; squares[k] += v[k] * v[k]; }
+                ++n;
             }
-            if (std::min(sum[1] - sum[0], gap[1] - gap[0]) > 30) split = 1 / o.twoIcons;
+            double left = 1e9;
+            for (int k = 0; k < 2; ++k) left = std::min(left, std::sqrt(std::max(0.0, squares[k] / n - square(sum[k] / n))));
+            split = 1 / (1 + (o.twoIcons - 1) * grown(left / o.ownWay));
         }
-        out.push_back({p.tick, (ahead + settled) / 2 * split, 1});
+        out.push_back({p.tick, ahead * settled * split, 1});
     }
     return out;
 }
 
+// (1 - chance that a slip dies although a bigger one lives) * (1 - share of ways already lost)
 std::vector<Sample> fairnessOf(std::vector<Press> const& presses, Group const& g, SearchResult const& result, Simulator sim,
                                Section const& section, int steps, GameplayOptions const& o) {
     std::vector<Sample> out;
     sim.minPressGap = 0; // a shifted click is a slip, not a way to play
-    const int slip = (int)std::lround(o.slip * kTps);
+    const int slip = (int)std::lround(2.5 * o.slip * kTps);
     State now = section.start;
     int at = 0;
     for (size_t i = 0; i < presses.size(); ++i) {
@@ -264,80 +309,99 @@ std::vector<Sample> fairnessOf(std::vector<Press> const& presses, Group const& g
         const int length = (int)std::lround(presses[i].hold * kTps);
         const int next = i + 1 < presses.size() ? presses[i + 1].tick : steps;
         const int end = std::min({next, steps, tick + kTps / 2});
-        std::vector<char> lives;
+        std::vector<char> lives; std::vector<double> chance;
         for (int d = start - tick; d <= slip && tick + d < end; ++d) {
             State s = now;
             for (int t = start; t < end && !s.dead(); ++t) sim.step(s, t < tick ? (t >= tick + d || g.path[t + 1].button) : t >= tick + d && t < tick + d + length, section.startTick + t);
             lives.push_back(!s.dead());
+            chance.push_back(std::exp(-0.5 * square(seconds(d) / o.slip)));
         }
-        int first = -1, last = -1, holes = 0;
+        int first = -1, last = -1;
         for (int k = 0; k < (int)lives.size(); ++k) if (lives[k]) { if (first < 0) first = k; last = k; }
-        for (int k = first; k >= 0 && k <= last; ++k) holes += !lives[k];
-        const double random = lives.empty() ? 0 : (double)holes / (double)lives.size();
+        double odd = 0, all = 0;
+        for (int k = 0; k < (int)lives.size(); ++k) { all += chance[k]; if (!lives[k] && k > first && k < last) odd += chance[k]; }
         // Being lost without knowing it: ways of playing that look fine here but cannot reach the end.
         double trap = 0; int count = 0;
         for (int t = std::max(0, tick - 24); t <= tick + 24 && t < (int)result.trap.size(); ++t) { trap += result.trap[t]; ++count; }
-        out.push_back({tick, (1 - random) * (1 - (count ? trap / count : 0)), 1});
+        out.push_back({tick, (1 - (all > 0 ? odd / all : 0)) * (1 - (count ? trap / count : 0)), 1});
     }
     return out;
 }
 
-// How far the momentary difficulty is from the usual one. Hard spots weigh more: one choke point
-// among many easy clicks is what players mean by bad balance.
+// exp(-|ln(difficulty / usual difficulty)|). Hard spots weigh more: one choke point among many easy
+// clicks is what players mean by bad balance.
 std::vector<Sample> balanceOf(std::vector<Press> const& presses, Difficulty const& d) {
     std::vector<Sample> out;
     std::vector<double> values;
-    for (auto const& p : presses) values.push_back(p.tick < (int)d.curve.size() ? d.curve[p.tick] : 0);
+    for (auto const& p : presses) values.push_back(std::max(1e-3, p.tick < (int)d.curve.size() ? (double)d.curve[p.tick] : 0));
     if (values.size() < 3) return out;
     auto sorted = values;
     std::nth_element(sorted.begin(), sorted.begin() + sorted.size() / 2, sorted.end());
-    const double usual = std::max(1e-3, sorted[sorted.size() / 2]);
-    for (size_t i = 0; i < values.size(); ++i) {
-        const double v = std::max(1e-3, values[i]);
-        out.push_back({presses[i].tick, std::min(v, usual) / std::max(v, usual), v});
-    }
+    const double usual = sorted[sorted.size() / 2];
+    for (size_t i = 0; i < values.size(); ++i) out.push_back({presses[i].tick, std::exp(-std::fabs(std::log(values[i] / usual))), values[i]});
     return out;
 }
 
+// 1 / (1 + number of similar clicks still in memory), as in similarity-based diversity.
 std::vector<Sample> varietyOf(std::vector<Press> const& presses, GameplayOptions const& o) {
     std::vector<Sample> out;
-    // A pattern: the last two gaps in steps of half an octave, how long the click is held
-    // (in octaves where the length steers, not at all where it does nothing), the mode, and where the last two clicks led. Without that, flat and climbing parts would look the same.
-    using Pattern = std::tuple<int, int, int, Mode, int, int>;
-    std::vector<Pattern> seen;
-    auto gap = [&](size_t i) { return i ? (int)std::lround(2 * std::log2(std::min(o.phrase, presses[i].time - presses[i - 1].time))) : 99; };
-    auto held = [&](Press const& p) {
-        if (releaseMoves(p.mode)) return (int)std::lround(std::log2(std::max(1.0 / kTps, p.hold)));
-        return holdMatters(p.mode) && p.hold > 0.3 ? 1 : 0;
+    if (presses.size() < 3) return out;
+    struct Look { double gap, held, climb, climb2; };
+    std::vector<Look> looks;
+    for (size_t i = 0; i < presses.size(); ++i) {
+        auto const& p = presses[i];
+        const double gap = i ? std::min(o.phrase, p.time - presses[i - 1].time) : o.phrase;
+        // Gaps and holds in half octaves. A hold only counts as far as letting go does something.
+        looks.push_back({2 * std::log2(gap), 2 * p.releaseEffect * std::log2(std::max(1.0 / kTps, p.hold)), p.climb, p.climb2});
+    }
+    auto far = [&](size_t i, size_t j) {
+        auto const& a = looks[i]; auto const& b = looks[j];
+        return square(a.gap - b.gap) + square(a.held - b.held) + square(a.climb - b.climb) + square(a.climb2 - b.climb2) + 4 * (presses[i].mode != presses[j].mode);
     };
     for (size_t i = 0; i < presses.size(); ++i) {
-        const Pattern now{gap(i), i ? gap(i - 1) : 99, held(presses[i]), presses[i].mode, presses[i].climb, i ? presses[i - 1].climb : 99};
-        int before = 0;
-        for (size_t j = i; j-- > 0 && presses[i].time - presses[j].time <= o.memory;) before += seen[j] == now;
-        seen.push_back(now);
-        out.push_back({presses[i].tick, 1.0 / (1 + before), 1});
+        double alike = 0;
+        for (size_t j = 0; j < i; ++j) {
+            const double lead = i && j ? far(i - 1, j - 1) : 4; // what came before belongs to the pattern
+            alike += std::exp(-0.5 * (far(i, j) + lead) - (presses[i].time - presses[j].time) / o.memory);
+        }
+        out.push_back({presses[i].tick, 1 / (1 + alike), 1});
     }
-    return out.size() < 3 ? std::vector<Sample>{} : out;
+    return out;
 }
 
 } // namespace
 
-Gameplay judge(Group const& g, SearchResult const& result, Difficulty const& d, Simulator const& sim, Section const& section,
+Gameplay judge(Group const& g, SearchResult const& result, Difficulty const& d, Simulator const& given, Section const& section,
                std::vector<double> const& onsets, GameplayOptions const& o) {
     Gameplay out;
+    Simulator sim = given;
+    sim.minPressGap = 0;
     const int steps = std::min(g.steps, (int)g.path.size() - 1);
+    std::vector<InputTiming const*> inputs;
+    std::vector<int> ticks;
+    for (auto const& in : g.inputs) if (in.tick < steps) { inputs.push_back(&in); ticks.push_back(in.tick); }
+    const auto states = statesBefore(ticks, g, sim, section);
+    // How much an input does: what becomes of the path if it comes a little late.
+    const int slip = std::max(1, (int)std::lround(o.slip * kTps));
+    auto effect = [&](size_t k) {
+        const size_t after = k + (inputs[k]->press ? 2 : 1); // the next press
+        const int room = (after < inputs.size() ? ticks[after] : steps) - ticks[k];
+        return grown(shifted(states[k], g, sim, section, ticks[k], std::clamp(room - 2, 1, slip), std::min(steps, ticks[k] + kTps / 2)) / o.visible);
+    };
     std::vector<Press> presses;
-    int released = -kTps * 10;
-    for (size_t k = 0; k < g.inputs.size() && g.inputs[k].tick < steps; ++k) {
-        auto const& in = g.inputs[k];
-        if (!in.press) { released = in.tick; continue; }
-        const int until = k + 1 < g.inputs.size() ? g.inputs[k + 1].tick : (int)g.path.size() - 1;
-        presses.push_back({in.tick, (double)in.tick / kTps, (double)(until - in.tick) / kTps, (double)(in.tick - released) / kTps, g.path[in.tick].mode, &in, k + 1 < g.inputs.size() ? &g.inputs[k + 1] : nullptr, 0});
+    InputTiming const* released = nullptr;
+    for (size_t k = 0; k < inputs.size(); ++k) {
+        auto const& in = *inputs[k];
+        if (!in.press) { released = &in; continue; }
+        const bool ends = k + 1 < inputs.size();
+        const int until = ends ? ticks[k + 1] : (int)g.path.size() - 1;
+        presses.push_back({in.tick, seconds(in.tick), seconds(until - in.tick), released ? seconds(in.tick - released->tick) : 10, g.path[in.tick].mode,
+                           &in, ends ? inputs[k + 1] : nullptr, released, 0, 0, effect(k), ends ? effect(k + 1) : 0});
     }
     for (size_t i = 0; i < presses.size(); ++i) {
-        const int next = i + 1 < presses.size() ? presses[i + 1].tick : steps;
-        auto const& a = g.path[presses[i].tick]; auto const& b = g.path[next];
-        presses[i].climb = (int)std::lround((b.y - a.y) / 30) + (a.dual && b.dual ? 100 * (int)std::lround((b.y2 - a.y2) / 30) : 0);
+        auto const& a = g.path[presses[i].tick]; auto const& b = g.path[i + 1 < presses.size() ? presses[i + 1].tick : steps];
+        presses[i].climb = (b.y - a.y) / 30;
+        if (a.dual && b.dual) presses[i].climb2 = (b.y2 - a.y2) / 30;
     }
     if (presses.empty()) return out;
 
@@ -349,33 +413,33 @@ Gameplay judge(Group const& g, SearchResult const& result, Difficulty const& d, 
     out[Element::Balance] = markOf(balanceOf(presses, d), steps, o);
     out[Element::Variety] = markOf(varietyOf(presses, o), steps, o);
 
-    // Fun: the plain mean of the others and of how much there is to do. Equal weights, because no
-    // data exists yet that would tell them apart (see README).
+    // How busy the player is, from the moves per second around each moment.
     std::vector<float> busy;
     for (int t = 0; t <= steps; t += Gameplay::kStride) {
-        const double now = (double)t / kTps;
-        const double from = std::max(0.0, now - o.phrase / 2), to = std::min((double)steps / kTps, now + o.phrase / 2);
-        int moves = 0;
-        for (auto const& p : presses) {
-            moves += p.time >= from && p.time <= to;
-            const double up = p.time + p.hold;
-            if (p.release && !p.release->free && releaseMoves(p.mode)) moves += up >= from && up <= to;
-        }
-        busy.push_back((float)std::min(1.0, (double)moves / (o.pace * std::max(0.5, to - from))));
+        const double now = seconds(t), end = seconds(steps), s = o.phrase / 2;
+        double moves = 0;
+        auto add = [&](double at, double weight) { moves += weight * std::exp(-0.5 * square((at - now) / s)); };
+        for (auto const& p : presses) { add(p.time, p.effect); if (p.release && !p.release->free) add(p.time + p.hold, p.releaseEffect); }
+        const double span = s * std::sqrt(2 * 3.14159265) * (below((end - now) / s) - below(-now / s)); // the part of the kernel inside
+        busy.push_back((float)grown(moves / span / o.pace));
         out.engaged += busy.back();
     }
     out.engaged /= (double)busy.size();
+
+    // Fun: ideal point model. The distance from "everything at 10", so one big flaw counts more than
+    // several small ones. Equal weights, because no data exists yet that would tell them apart.
     auto& fun = out[Element::Fun];
     fun.known = true;
-    fun.value = 10 * out.engaged;
-    int parts = 1;
-    for (int e = 0; e < (int)Element::Fun; ++e) if (out.marks[e].known) { fun.value += out.marks[e].value; ++parts; }
-    fun.value /= parts;
+    auto from = [&](double engaged, auto&& mark) {
+        double sum = square(1 - engaged); int parts = 1;
+        for (int e = 0; e < (int)Element::Fun; ++e) if (out.marks[e].known) { sum += square(1 - mark(out.marks[e]) / 10); ++parts; }
+        return 10 * (1 - std::sqrt(sum / parts));
+    };
+    fun.value = from(out.engaged, [](GameplayMark const& m) { return m.value; });
     double worst = 1e9;
     for (size_t t = 0; t < busy.size(); ++t) {
-        double v = 10 * busy[t];
-        for (int e = 0; e < (int)Element::Fun; ++e) if (out.marks[e].known) v += out.marks[e].curve[t];
-        fun.curve.push_back((float)(v / parts));
+        const double v = from(busy[t], [&](GameplayMark const& m) { return (double)m.curve[t]; });
+        fun.curve.push_back((float)v);
         if (v < worst) { worst = v; fun.worstTick = (int)t * Gameplay::kStride; }
     }
     return out;

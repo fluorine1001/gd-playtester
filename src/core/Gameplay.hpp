@@ -12,19 +12,30 @@ enum class Element { Sync, Flow, Control, Readability, Fairness, Balance, Variet
 const char* elementName(Element e);
 
 struct GameplayOptions {
+    // Sync
     double syncSpread = 0.04;    // s; musicians notice 102 ms on average (PLoS ONE 9(2) e87176), which counts as off here. Size assumed
     double syncFreedom = 0.05;   // s; how far a player bends a wide window towards the music, assumed
     double songAround = 4;       // s of music on both sides that give the chance level
+    // Flow
     double phrase = 1.8;         // s; clicks further apart are not one rhythm (Repp & Su 2013)
-    double rest = 0.07;          // s between a hold and the next press: half a cycle of the fastest tapping (7.1 Hz)
-    double reaction = 0.25;      // s; simple reactions to something seen
-    double prompt = 0.1;         // s; an effect that shows this soon feels immediate
-    double tap = 0.1;            // s; having to let go sooner than this is a micro click, assumed
-    double twoIcons = 1.49;      // two icons that move on their own: timing spread with a second task (PMC12550904)
-    double leap = 45;            // units in one step; the eye has to look for the player again
-    double slip = 0.05;          // s; clicks this far off must not live and die by turns, assumed
-    double memory = 10;          // s in which a repeated pattern is still felt as repeated, assumed
-    double pace = 2;             // moves per second (clicks, and releases that steer) that count as fully busy: the tempo people like best is near 2 Hz
+    double ratioCost = 0.25;     // a gap ratio p:q is worth (p q)^-ratioCost, assumed
+    double rhythmSpread = 0.1;   // octaves by which a gap may miss a simple ratio, assumed
+    double tap = 0.09, tapSpread = 0.02;    // s; how long a quick tap lasts, assumed
+    double rest = 0.07, restSpread = 0.015; // s between release and press: half a cycle of the fastest tapping (7.1 Hz)
+    // Control
+    double reaction = 0.25, reactionSpread = 0.08; // s; simple reactions to something seen, with the spread assumed
+    double slip = 0.03;          // s; standard deviation of a click, assumed
+    double promise = 150;        // units; up to about this size a gap is taken as a measure of the timing, assumed
+    double kept = 0.25;          // share of the suggested timing at which the promise is mostly kept, assumed
+    // Readability
+    double look = 0.5;           // s; time scale of taking in a view, assumed
+    double leap = 45;            // units in one step at which the eye loses the player, assumed
+    double twoIcons = 1.49;      // timing spread with a second task (PMC12550904)
+    double ownWay = 15;          // units by which one icon leaves the path the other suggests, assumed
+    // Variety and fun
+    double memory = 10;          // s; time scale on which a pattern is forgotten, assumed
+    double visible = 3;          // units; a change of the path of this size is an effect, assumed
+    double pace = 1.2;           // moves per second; 94 % busy at 2 per second, the tempo people like best
     double width = 0.75;         // s; how local the curves are
 };
 

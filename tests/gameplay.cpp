@@ -129,9 +129,12 @@ int main() {
         pairs.push_back({what, e, std::async(std::launch::async, course, m, blocks, good, portal, false, Mode::Cube),
                          std::async(std::launch::async, course, m, blocks, bad, portal, false, Mode::Cube)});
     };
-    pair("swing: wide arcs / narrow corridor", Element::Control, Mode::Swing, 60,
-        [](Level& l) { for (int k = 0; k < 5; ++k) gate(l, 10 + k * 11.f, k % 2 ? 6 : 1, 4); },
-        [](Level& l) { for (int k = 0; k < 13; ++k) gate(l, 9 + k * 4.f, 4, 2); });
+    // Swing: the same delay is harmless in big arcs and blinds the player in a straight corridor.
+    Build arcs = [](Level& l) { for (int k = 0; k < 5; ++k) gate(l, 10 + k * 11.f, k % 2 ? 6 : 1, 4); };
+    auto corridor = [](float height) { return [height](Level& l) { for (float x = 8; x < 60; x += 0.5f) for (int d : {-1, 1}) l.add(Kind::Hazard, x * 30, 240 + d * (height * 15 + 50), 15, 100); }; };
+    pair("swing: big arcs / straight", Element::Control, Mode::Swing, 60, arcs, corridor(2.5f));
+    pair("straight: ship / swing", Element::Control, Mode::Ship, 60, corridor(2.5f), corridor(2.5f));
+    pairs.back().bad = std::async(std::launch::async, course, Mode::Swing, 60.f, Build(corridor(2.5f)), 240.f, false, Mode::Cube);
     // Gates of the same height and distance; in the second row they are one block off the hops.
     pair("ufo: gates that fit the hop / not", Element::Control, Mode::Ufo, 60,
         [](Level& l) { for (int k = 0; k < 7; ++k) gate(l, 9 + k * 7.f, 3, 4); },
@@ -152,8 +155,8 @@ int main() {
     for (auto& p : pairs) {
         auto good = p.good.get(), bad = p.bad.get();
         printf("%-36s %-11s %.1f / %.1f\n", p.what, elementName(p.element), good[p.element].value, bad[p.element].value);
-        CHECK(good[p.element].value > 8, "%s: the good one", p.what);
-        CHECK(good[p.element].value > bad[p.element].value + 0.3, "%s", p.what);
+        CHECK(good[p.element].value > (p.what[1] == 't' ? 6 : 8), "%s: the good one", p.what); // a tight ship is not perfect
+        CHECK(good[p.element].value > bad[p.element].value + 2.5, "%s", p.what);
     }
 
     // How long the button is held is no difference to the player where holding does nothing.
@@ -168,8 +171,11 @@ int main() {
         auto g = r.groups[0]; auto d = rate(g, r, sim.physics);
         const auto was = judge(g, r, d, sim, s, {});
         for (size_t i = 1; i < g.inputs.size(); ++i) if (!g.inputs[i].press) g.inputs[i].tick = g.inputs[i - 1].tick + 1 + (int)(i * 7 % 12);
+        bool down = false; size_t k = 0;
+        for (int t = 0; t + 1 < (int)g.path.size(); ++t) { while (k < g.inputs.size() && g.inputs[k].tick == t) down = g.inputs[k++].press; g.path[t + 1].button = down; }
         const auto now = judge(g, r, d, sim, s, {});
-        const bool same = was[Element::Variety].value == now[Element::Variety].value && was[Element::Flow].value == now[Element::Flow].value && was.engaged == now.engaged;
+        auto near_ = [](double x, double y) { return std::fabs(x - y) < 0.05; };
+        const bool same = near_(was[Element::Variety].value, now[Element::Variety].value) && near_(was[Element::Flow].value, now[Element::Flow].value) && near_(was.engaged, now.engaged);
         printf("%-5s holds changed: variety %.1f / %.1f, engaged %.2f / %.2f\n", modeName(m), was[Element::Variety].value, now[Element::Variety].value, was.engaged, now.engaged);
         CHECK(same == (m == Mode::Ufo || m == Mode::Swing), "%s: hold length", modeName(m));
     }

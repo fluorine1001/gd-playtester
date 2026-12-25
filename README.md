@@ -13,6 +13,27 @@ play through a part of a level, lets you watch each one, and rates how hard it i
 4. Pick a type on the left. **Play** shows it in the game; **Check all** runs every type through the
    game's own physics and marks the ones that really work.
 
+## No-go areas
+
+**No-go areas** in the window shows the level like the game's editor: blocks, hitboxes, the plays found so far. What is
+drawn there is closed: a play whose hitbox touches an area does not count. After **Done** the search runs again at once,
+without another scan if there has been one. Areas are saved per level (levels that were never uploaded: by name).
+
+| Key | Tool | |
+| --- | --- | --- |
+| V | Selection | click, or drag a frame; the handles scale (Shift: in proportion, Alt: from the centre) and rotate (Shift: 15° steps); Alt+drag copies |
+| A | Direct selection | drags single points, several points or whole sides |
+| P | Pen | corner after corner; on a selected area it adds points to sides and removes points |
+| M, L | Rectangle, ellipse | snap to the grid and to the edges of blocks; a click fills one cell |
+| B, E | Brush, eraser | [ and ] change the size; painting on from a selected area makes it larger |
+| G | Fill gap | one click closes the way between floor and ceiling; dragging follows their shape |
+| H, Space | Hand | |
+
+Ctrl+Z / Ctrl+Shift+Z, Ctrl+C / X / V, Ctrl+F (paste in place), Ctrl+D (copy next to it), Ctrl+A, Delete, arrow keys (Shift:
+one block). Wheel: up and down, with Shift sideways, with Ctrl zoom. The buttons at the bottom grow, shrink, unite, cut
+out and mirror the selected areas. An area can be limited to one icon of a dual, and to a range of percentages, for levels that
+come back to the same place. Objects that move are drawn where the player meets them once the part has been scanned.
+
 ## How it works
 
 `src/core` has no game code and is tested on its own (`tests/`).
@@ -24,6 +45,8 @@ play through a part of a level, lets you watch each one, and rates how hard it i
   Plays that need more than 15 clicks per second (two presses less than 1/15 s apart) are left out;
   the limit is a setting. Every listed play is simulated again from start to end without merging.
 * **Difficulty**, **Gameplay** - see below.
+* **Zones**, **ZoneEdit** - no-go areas as polygons, and the tools that draw them. Polygons are joined and cut with
+  [Clipper2](https://github.com/AngusJohnson/Clipper2) (Boost licence, in `src/core/clipper2`).
 * **Song** - finds the notes in the level's song, for the sync mark.
 
 `src/mod` is the Geode side: scanning, replaying, the window.

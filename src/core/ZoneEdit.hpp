@@ -11,7 +11,9 @@ enum class Tool { Select, Direct, Pen, Box, Ellipse, Brush, Eraser, Gap, Hand, C
 class ZoneEdit {
 public:
     struct Keys { bool shift = false, alt = false, ctrl = false; };
-    struct Anchor { int zone, ring, point; bool operator==(Anchor const&) const = default; };
+    struct Anchor { int zone, ring, point;
+        // Written out: with a defaulted one, std::find in the Windows library does not compile for this size.
+        bool operator==(Anchor const& o) const { return zone == o.zone && ring == o.ring && point == o.point; } };
 
     std::vector<Zone> zones;            // later ones lie in front
     std::vector<int> selection;         // ascending

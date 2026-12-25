@@ -34,6 +34,11 @@ public:
     void togglePaths(PlayLayer* layer);
     void drawPaths(PlayLayer* layer);
 
+    // --- called by the area editor ---
+    bool searchAgain();                   // with the same scan, after the areas have changed; false if there is none
+    bool readObject(GameObject* obj, gdp::Object& out) const; // false: cannot affect the player
+    gdp::Pose whereMet(GameObject* obj, gdp::Pose const& now) const;
+
     // --- called by the hooks ---
     void levelOpened();
     void levelClosed();
@@ -90,6 +95,9 @@ private:
     std::vector<gdp::Player> m_flight;    // the player during the plain scan
     int m_tick = 0, m_extra = 0;
     bool m_waiting = false, m_ownInput = false, m_savedClickBetween = false;
+
+    int m_zones = 0;                      // no-go areas in use
+    bool m_startForbidden = false;
 
     void begin(PlayLayer* layer, Phase next);
     void nextCheck();                     // restart with the following play

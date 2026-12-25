@@ -1,0 +1,737 @@
+#include "ZoneEditor.hpp"
+#include "Panel.hpp"
+#include "Session.hpp"
+#include "ZoneStore.hpp"
+#include <algorithm>
+#include <cmath>
+
+using namespace geode::prelude;
+using gdp::Kind;
+using gdp::Point;
+using gdp::Tool;
+using gdp::Zone;
+
+namespace {
+constexpr float kTopBar = 28, kBottomBar = 58, kColumn = 300;
+constexpr float kTools = 54, kToolRow = 25, kList = 104, kListRow = 17;
+constexpr int kListRows = 9;
+constexpr float kSlideLeft = 110, kSlideRight = 80; // the slider's distance to the edges of the screen
+
+CCPoint cc(Point p) { return {p.x, p.y}; }
+
+// The colours the game uses to show hitboxes.
+ccColor4F boxColor(Kind kind) {
+    switch (kind) {
+        case Kind::Hazard: case Kind::AnimatedHazard: return {1, .2f, .2f, .9f};
+        case Kind::Solid: case Kind::Breakable: case Kind::Slope: return {.25f, .55f, 1, .9f};
+        default: return {.2f, 1, .35f, .9f};
+    }
+}
+} // namespace
+
+void ZoneEditor::open(std::function<void(bool)> closed) {
+    auto editor = new ZoneEditor();
+    if (!editor->init(std::move(closed))) { delete editor; return; }
+    editor->autorelease();
+    editor->setID("zone-editor"_spr);
+    editor->m_noElasticity = true;
+    editor->show();
+}
+
+bool ZoneEditor::init(std::function<void(bool)> closed) {
+    auto layer = PlayLayer::get();
+    const auto size = CCDirector::get()->getWinSize();
+    if (!layer || !Popup::init(size.width, size.height)) return false;
+    m_closed = std::move(closed);
+    m_bgSprite->setVisible(false);
+    m_closeBtn->setVisible(false);
+    m_closeBtn->setEnabled(false);
+
+    if (auto back = CCSprite::create("game_bg_01_001.png")) {
+        back->setPosition(size / 2);
+        back->setScale(std::max(size.width / back->getContentSize().width, size.height / back->getContentSize().height));
+        back->setColor({40, 90, 190});
+        m_mainLayer->addChild(back, 0);
+    }
+    m_grid = CCDrawNode::create(); m_grid->m_bUseArea = false;
+    m_mainLayer->addChild(m_grid, 1);
+    m_world = CCNode::create();
+    m_mainLayer->addChild(m_world, 2);
+    m_objects = CCNode::create();
+    m_world->addChild(m_objects, 0);
+    m_overlay = CCDrawNode::create(); m_overlay->m_bUseArea = false;
+    m_world->addChild(m_overlay, 10);
+
+    m_edit.zones = m_before = loadZones(layer->m_level);
+    m_edit.grid = s_grid; m_edit.snapToObjects = s_snapToObjects; m_edit.brush = s_brush;
+    m_edit.choose(s_tool);
+    collect(layer);
+    m_edit.bottom = m_bottom; m_edit.top = m_top;
+    drawPlays();
+    m_view = layer->m_player1->m_position;
+    setMouseEnabled(true);
+    setKeyboardEnabled(true);
+    refresh();
+    moveView(m_view);
+    schedule(schedule_selector(ZoneEditor::loadColumns));
+    return true;
+}
+
+void ZoneEditor::onClose(CCObject* sender) {
+    if (m_edit.busy()) m_edit.cancel();
+    m_edit.finishPen();
+    s_tool = m_edit.tool(); s_brush = m_edit.brush;
+    if (auto layer = PlayLayer::get()) saveZones(layer->m_level, m_edit.zones);
+    unschedule(schedule_selector(ZoneEditor::loadColumns));
+    setMouseEnabled(false);
+    setKeyboardEnabled(false);
+    queueInMainThread([closed = std::move(m_closed), changed = m_edit.zones != m_before] { if (closed) closed(changed); });
+    Popup::onClose(sender);
+}
+
+// ---- the level ----------------------------------------------------------------------------------
+
+void ZoneEditor::collect(PlayLayer* layer) {
+    auto& session = Session::get();
+    m_right = std::max(600.f, layer->m_levelLength); m_top = 600;
+    for (auto obj : CCArrayExt<GameObject*>(layer->m_objects)) {
+        if (!obj || obj == layer->m_anticheatSpike) continue;
+        Item item{};
+        item.matters = !obj->m_isNoTouch && session.readObject(obj, item.box);
+        item.frame = ObjectToolbox::sharedState()->intKeyToFrame(obj->m_objectID);
+        if (item.frame && !*item.frame) item.frame = nullptr;
+        if (!item.matters && !item.frame) continue;
+        item.x = (float)obj->m_positionX; item.y = (float)obj->m_positionY;
+        item.turnX = obj->getRotationX(); item.turnY = obj->getRotationY();
+        item.scaleX = obj->m_scaleX; item.scaleY = obj->m_scaleY;
+        item.flipX = obj->isFlipX(); item.flipY = obj->isFlipY();
+        item.order = (int)obj->m_zLayer * 1000 + obj->m_zOrder;
+        item.there = true;
+        if (item.matters && obj->m_groupCount > 0) {
+            // Things that move are shown where the player meets them, if the part has been scanned.
+            const gdp::Pose now{item.box.x, item.box.y, item.box.angle, 1}, met = session.whereMet(obj, now);
+            item.there = met.on != 0;
+            item.x += met.x - now.x; item.y += met.y - now.y;
+            const float turn = (met.angle - now.angle) * 57.29578f;
+            item.turnX -= turn; item.turnY -= turn;
+            item.box.x = met.x; item.box.y = met.y; item.box.angle = met.angle;
+        }
+        if (item.matters) {
+            m_left = std::min(m_left, item.x - 300); m_right = std::max(m_right, item.x + 300);
+            m_bottom = std::min(m_bottom, item.y - 300); m_top = std::max(m_top, item.y + 300);
+            if (item.there) m_edit.objects.push_back(item.box);
+        }
+        m_items[(int)std::floor(item.x / kColumn)].push_back(item);
+    }
+    for (auto& [_, items] : m_items)
+        std::stable_sort(items.begin(), items.end(), [](Item const& a, Item const& b) { return a.order < b.order; });
+}
+
+CCNode* ZoneEditor::buildColumn(std::vector<Item> const& items) {
+    auto column = CCNode::create();
+    // One batch per texture, so that crowded levels stay fluent.
+    std::map<std::pair<bool, CCTexture2D*>, CCSpriteBatchNode*> batches;
+    auto boxes = CCDrawNode::create();
+    boxes->m_bUseArea = false;
+    column->addChild(boxes, 5);
+    for (auto const& item : items) {
+        if (!item.matters && !s_decoration) continue;
+        if (auto frame = item.frame ? CCSpriteFrameCache::sharedSpriteFrameCache()->spriteFrameByName(item.frame) : nullptr) {
+            auto sprite = CCSprite::createWithSpriteFrame(frame);
+            sprite->setPosition({item.x, item.y});
+            sprite->setRotationX(item.turnX); sprite->setRotationY(item.turnY);
+            sprite->setScaleX(item.scaleX); sprite->setScaleY(item.scaleY);
+            sprite->setFlipX(item.flipX); sprite->setFlipY(item.flipY);
+            if (!item.matters) { sprite->setColor({150, 170, 210}); sprite->setOpacity(110); }
+            else if (!item.there) sprite->setOpacity(70);
+            auto& batch = batches[{item.matters, frame->getTexture()}];
+            if (!batch) {
+                batch = CCSpriteBatchNode::createWithTexture(frame->getTexture(), 64);
+                column->addChild(batch, item.matters ? 2 : 1);
+            }
+            batch->addChild(sprite);
+        }
+        if (!item.matters || !item.there) continue;
+        auto const& o = item.box;
+        if (o.h > 5000 || o.w > 5000) continue;
+        const ccColor4F line = boxColor(o.kind), none{0, 0, 0, 0};
+        if (o.radius > 0) { boxes->drawCircle({o.x, o.y}, o.radius, none, .6f, line, 24); continue; }
+        const float c = o.oriented ? std::cos(o.angle) : 1, s = o.oriented ? std::sin(o.angle) : 0;
+        auto corner = [&](float x, float y) { x *= o.w / 2; y *= o.h / 2; return CCPoint{o.x + x * c - y * s, o.y + x * s + y * c}; };
+        std::vector<CCPoint> p{corner(-1, -1), corner(1, -1), corner(1, 1), corner(-1, 1)};
+        // A slope is the half of its box on the solid side.
+        if (o.kind == Kind::Slope) p.erase(p.begin() + (o.slopeCeiling ? (o.slopeUp ? 1 : 0) : (o.slopeUp ? 3 : 2)));
+        for (size_t i = 0; i < p.size(); ++i) boxes->drawSegment(p[i], p[(i + 1) % p.size()], .4f, line);
+    }
+    return column;
+}
+
+void ZoneEditor::loadColumns(float) {
+    const float reach = getContentSize().width / 2 / m_zoom + kColumn / 2;
+    const int first = (int)std::floor((m_view.x - reach) / kColumn), last = (int)std::floor((m_view.x + reach) / kColumn);
+    for (auto it = m_columns.begin(); it != m_columns.end();) {
+        if (it->first >= first - 1 && it->first <= last + 1) { ++it; continue; }
+        it->second->removeFromParent();
+        it = m_columns.erase(it);
+    }
+    int built = 0; // a few per frame, so that moving through the level does not stutter
+    for (auto it = m_items.lower_bound(first); it != m_items.end() && it->first <= last && built < 3; ++it) {
+        if (m_columns.contains(it->first)) continue;
+        auto column = buildColumn(it->second);
+        m_objects->addChild(column);
+        m_columns[it->first] = column;
+        ++built;
+    }
+}
+
+// The plays that were found, to see which way has to be closed, and where the player is now.
+void ZoneEditor::drawPlays() {
+    auto& session = Session::get();
+    auto node = CCDrawNode::create();
+    node->m_bUseArea = false;
+    m_world->addChild(node, 5);
+    auto line = [&](int i, ccColor4F color, float width) {
+        auto const& p = session.groups[i].play.path;
+        for (int k = 4; k <= session.groups[i].play.steps && k < (int)p.size(); k += 4) {
+            if (std::hypot(p[k].x - p[k - 4].x, p[k].y - p[k - 4].y) > 60) continue; // teleported
+            node->drawSegment({p[k - 4].x, p[k - 4].y}, {p[k].x, p[k].y}, width, color);
+            if (p[k].dual && p[k - 4].dual) node->drawSegment({p[k - 4].x2, p[k - 4].y2}, {p[k].x2, p[k].y2}, width, color);
+        }
+    };
+    auto tint = [](int i, float a) { auto c = Panel::colorOf(i); return ccColor4F{c.r / 255.f, c.g / 255.f, c.b / 255.f, a}; };
+    for (int i = 0; i < (int)session.groups.size() && i < 12; ++i) if (i != session.selected) line(i, tint(i, .5f), .5f);
+    if (session.selected < (int)session.groups.size()) line(session.selected, tint(session.selected, 1), 1.2f);
+    if (auto layer = PlayLayer::get()) {
+        const CCPoint at = layer->m_player1->m_position;
+        node->drawRect({at.x - 15, at.y - 15}, {at.x + 15, at.y + 15}, {1, 1, 1, .15f}, .8f, {1, 1, 1, .9f});
+    }
+}
+
+// ---- the view -----------------------------------------------------------------------------------
+
+CCPoint ZoneEditor::middle() const {
+    const auto size = CCDirector::get()->getWinSize();
+    return {size.width / 2, (kBottomBar + size.height - kTopBar) / 2};
+}
+
+Point ZoneEditor::toLevel(CCPoint p) const {
+    const CCPoint c = middle();
+    return {(p.x - c.x) / m_zoom + m_view.x, (p.y - c.y) / m_zoom + m_view.y};
+}
+
+void ZoneEditor::moveView(CCPoint to) {
+    m_view = {std::clamp(to.x, m_left, m_right), std::clamp(to.y, m_bottom, m_top)};
+    applyView();
+}
+
+void ZoneEditor::zoomTo(float zoom, CCPoint around) {
+    const Point fixed = toLevel(around);
+    m_zoom = std::clamp(zoom, .15f, 6.f);
+    const CCPoint c = middle();
+    moveView({fixed.x - (around.x - c.x) / m_zoom, fixed.y - (around.y - c.y) / m_zoom});
+    drawZones(); // lines and handles keep their width on screen
+}
+
+void ZoneEditor::applyView() {
+    const CCPoint c = middle();
+    m_world->setScale(m_zoom);
+    m_world->setPosition({c.x - m_view.x * m_zoom, c.y - m_view.y * m_zoom});
+
+    const auto size = CCDirector::get()->getWinSize();
+    const Point low = toLevel({0, 0}), high = toLevel({size.width, size.height});
+    m_grid->clear();
+    float step = 30;
+    while (step * m_zoom < 7) step *= 5;
+    auto screenX = [&](float x) { return c.x + (x - m_view.x) * m_zoom; };
+    auto screenY = [&](float y) { return c.y + (y - m_view.y) * m_zoom; };
+    for (float x = std::floor(low.x / step) * step; x <= high.x; x += step) m_grid->drawSegment({screenX(x), 0}, {screenX(x), size.height}, .25f, {0, 0, 0, .35f});
+    for (float y = std::floor(low.y / step) * step; y <= high.y; y += step) m_grid->drawSegment({0, screenY(y)}, {size.width, screenY(y)}, .25f, {0, 0, 0, .35f});
+    m_grid->drawSegment({0, screenY(gdp::kGroundY)}, {size.width, screenY(gdp::kGroundY)}, .6f, {1, 1, 1, .8f});
+    if (m_thumb) m_thumb->setPositionX(kSlideLeft + (m_view.x - m_left) / (m_right - m_left) * (size.width - kSlideLeft - kSlideRight));
+}
+
+void ZoneEditor::slideTo(float x) {
+    const float width = CCDirector::get()->getWinSize().width - kSlideLeft - kSlideRight;
+    moveView({m_left + std::clamp((x - kSlideLeft) / width, 0.f, 1.f) * (m_right - m_left), m_view.y});
+}
+
+#if GEODE_COMP_GD_VERSION >= 22090
+bool ZoneEditor::scrollWheel(float y, float x) {
+#else
+void ZoneEditor::scrollWheel(float y, float x) {
+#endif
+    // As in the game's editor: up and down, sideways with Shift, zoom with Ctrl.
+    const auto held = keys();
+    if (held.ctrl) zoomTo(m_zoom * std::pow(1.1f, -std::clamp(y / 12, -3.f, 3.f)), getMousePos());
+    else if (held.shift) moveView({m_view.x + (y + x) * 2 / m_zoom, m_view.y});
+    else moveView({m_view.x + x * 2 / m_zoom, m_view.y - y * 2 / m_zoom});
+#if GEODE_COMP_GD_VERSION >= 22090
+    return true;
+#endif
+}
+
+// ---- input ------------------------------------------------------------------------------------------
+
+gdp::ZoneEdit::Keys ZoneEditor::keys() {
+    auto k = CCKeyboardDispatcher::get();
+    return {k->getShiftKeyPressed(), k->getAltKeyPressed(), k->getControlKeyPressed()};
+}
+
+bool ZoneEditor::overBars(CCPoint at) const {
+    const auto size = CCDirector::get()->getWinSize();
+    if (at.y > size.height - kTopBar || at.y < kBottomBar) return true;
+    if (at.x < kTools && at.y > size.height - kTopBar - 5 * kToolRow - 34) return true;
+    return at.x > size.width - kList && at.y > size.height - kTopBar - (s_list ? 20 + (kListRows + 1) * kListRow : 18);
+}
+
+bool ZoneEditor::ccTouchBegan(CCTouch* touch, CCEvent*) {
+    if (m_drag != Drag::None) return false; // another finger
+    const CCPoint at = touch->getLocation();
+    const auto size = CCDirector::get()->getWinSize();
+    m_pressed = m_last = at;
+    if (at.y > size.height - kTopBar && at.x >= kSlideLeft - 10 && at.x <= size.width - kSlideRight + 10) { m_drag = Drag::Slide; slideTo(at.x); return true; }
+    if (overBars(at)) return true;
+    if (m_space || m_edit.tool() == Tool::Hand) { m_drag = Drag::Pan; return true; }
+    m_drag = Drag::Tool;
+    m_edit.press(toLevel(at), 1 / m_zoom, keys());
+    drawZones();
+    return true;
+}
+
+void ZoneEditor::ccTouchMoved(CCTouch* touch, CCEvent*) {
+    const CCPoint at = touch->getLocation(), by = at - m_last;
+    m_last = at;
+    switch (m_drag) {
+        case Drag::None: break;
+        case Drag::Pan: moveView({m_view.x - by.x / m_zoom, m_view.y - by.y / m_zoom}); break;
+        case Drag::Slide: slideTo(at.x); break;
+        case Drag::Tool: m_edit.drag(toLevel(at), keys()); drawZones(); break;
+    }
+}
+
+void ZoneEditor::ccTouchEnded(CCTouch*, CCEvent*) {
+    const Drag drag = m_drag;
+    m_drag = Drag::None;
+    if (drag != Drag::Tool) return;
+    m_edit.release();
+    refresh();
+}
+
+void ZoneEditor::ccTouchCancelled(CCTouch*, CCEvent*) {
+    if (m_drag == Drag::Tool) m_edit.cancel();
+    m_drag = Drag::None;
+    drawZones();
+}
+
+void ZoneEditor::keyDown(enumKeyCodes key, double time) {
+    if (key == KEY_Escape) { // step by step: what is being drawn, the selection, the window
+        if (m_edit.busy() || !m_edit.pen().empty()) m_edit.cancel();
+        else if (!m_edit.selection.empty()) m_edit.deselect();
+        else { Popup::keyDown(key, time); return; }
+        refresh();
+        return;
+    }
+    if (key == KEY_Space) { m_space = true; return; }
+    if (typing() || m_edit.busy()) return;
+    const auto held = keys();
+    const float step = held.shift ? 30.f : 1.f;
+    if (held.ctrl) switch (key) {
+        case KEY_Z: held.shift ? m_edit.redo() : m_edit.undo(); break;
+        case KEY_Y: m_edit.redo(); break;
+        case KEY_A: held.shift ? m_edit.deselect() : m_edit.selectAll(); break;
+        case KEY_C: m_edit.copy(); break;
+        case KEY_X: m_edit.cut(); break;
+        case KEY_V: m_edit.paste({m_view.x, m_view.y}); break;
+        case KEY_F: m_edit.paste({}, true); break;
+        case KEY_D: m_edit.duplicate(); break;
+        case KEY_OEMEqual: case KEY_OEMPlus: case KEY_Add: zoomTo(m_zoom * 1.3f, middle()); break;
+        case KEY_OEMMinus: case KEY_Subtract: zoomTo(m_zoom / 1.3f, middle()); break;
+        case KEY_Zero: zoomTo(1, middle()); break;
+        default: return;
+    } else switch (key) {
+        case KEY_V: m_edit.choose(Tool::Select); break;
+        case KEY_A: m_edit.choose(Tool::Direct); break;
+        case KEY_P: m_edit.choose(Tool::Pen); break;
+        case KEY_M: m_edit.choose(Tool::Box); break;
+        case KEY_L: m_edit.choose(Tool::Ellipse); break;
+        case KEY_B: m_edit.choose(Tool::Brush); break;
+        case KEY_E: m_edit.choose(Tool::Eraser); break;
+        case KEY_G: m_edit.choose(Tool::Gap); break;
+        case KEY_H: m_edit.choose(Tool::Hand); break;
+        case KEY_Delete: case KEY_Backspace: m_edit.remove(); break;
+        case KEY_Enter: m_edit.finishPen(); break;
+        case KEY_LeftBracket: case KEY_OEM4: resizeBrush(1 / 1.2f); break;
+        case KEY_RightBracket: case KEY_OEM6: resizeBrush(1.2f); break;
+        case KEY_Left: case KEY_ArrowLeft: m_edit.nudge(-step, 0); break;
+        case KEY_Right: case KEY_ArrowRight: m_edit.nudge(step, 0); break;
+        case KEY_Up: case KEY_ArrowUp: m_edit.nudge(0, step); break;
+        case KEY_Down: case KEY_ArrowDown: m_edit.nudge(0, -step); break;
+        default: return;
+    }
+    refresh();
+}
+
+void ZoneEditor::keyUp(enumKeyCodes key, double) { if (key == KEY_Space) m_space = false; }
+
+void ZoneEditor::resizeBrush(float factor) { m_edit.brush = std::clamp(m_edit.brush * factor, 2.f, 150.f); }
+
+void ZoneEditor::show(int zone) {
+    const auto b = gdp::boundsOf(m_edit.zones[zone].shape);
+    const auto size = CCDirector::get()->getWinSize();
+    // Zooms out if the area would not fit.
+    const float fits = std::min((size.width - kTools - kList - 40) / std::max(1.f, b.width()), (size.height - kTopBar - kBottomBar - 40) / std::max(1.f, b.height()));
+    if (fits < m_zoom) zoomTo(fits, middle());
+    moveView({(b.left + b.right) / 2, (b.bottom + b.top) / 2});
+}
+
+// ---- drawing the areas --------------------------------------------------------------------------------
+
+void ZoneEditor::drawZones() {
+    m_overlay->clear();
+    const float pixel = 1 / m_zoom;
+    const Point low = toLevel({0, 0}), high = toLevel(CCPoint(CCDirector::get()->getWinSize()));
+    auto fill = [&](gdp::Rings const& shape, ccColor4F color) {
+        const auto b = gdp::boundsOf(shape);
+        if (gdp::isRectangle(shape)) { m_overlay->drawRect({b.left, b.bottom}, {b.right, b.top}, color, 0, color); return; }
+        // In thin strips: this way shapes of any form, also ones with holes, look as they count.
+        const float from = std::max(b.bottom, low.y), to = std::min(b.top, high.y), strip = std::max(pixel, (to - from) / 250);
+        for (float y = from; y < to; y += strip) {
+            const float up = std::min(y + strip, to);
+            const auto spans = gdp::spans(shape, (y + up) / 2);
+            for (size_t i = 0; i + 1 < spans.size(); i += 2) m_overlay->drawRect({spans[i], y}, {spans[i + 1], up}, color, 0, color);
+        }
+    };
+    auto edges = [&](gdp::Ring const& p, bool closed, ccColor4F color, float width) {
+        for (size_t i = closed ? 0 : 1; i < p.size(); ++i) m_overlay->drawSegment(cc(p[i ? i - 1 : p.size() - 1]), cc(p[i]), width * pixel, color);
+    };
+    auto square = [&](Point p, float half, ccColor4F color) { m_overlay->drawRect({p.x - half * pixel, p.y - half * pixel}, {p.x + half * pixel, p.y + half * pixel}, color, 0, color); };
+    const ccColor4F white{1, 1, 1, 1}, blue{.2f, .6f, 1, 1};
+
+    auto const& zones = m_edit.zones;
+    for (int i = 0; i < (int)zones.size(); ++i) {
+        auto const& zone = zones[i];
+        const auto b = gdp::boundsOf(zone.shape);
+        if (b.right < low.x || b.left > high.x || b.top < low.y || b.bottom > high.y) continue;
+        // Red; orange if it only counts for a while or for one icon; grey when switched off.
+        ccColor4F color = !zone.on ? ccColor4F{.7f, .7f, .7f, .22f} : zone.always() && zone.players == 3 ? ccColor4F{1, .1f, .1f, .38f} : ccColor4F{1, .55f, 0, .38f};
+        fill(zone.shape, color);
+        color.a = zone.locked ? .5f : 1;
+        const bool chosen = std::binary_search(m_edit.selection.begin(), m_edit.selection.end(), i);
+        for (auto const& ring : zone.shape) edges(ring, true, chosen ? white : color, chosen ? .9f : .6f);
+    }
+    // Points, or the frame with its handles.
+    if (m_edit.tool() == Tool::Direct || m_edit.tool() == Tool::Pen) {
+        for (int i : m_edit.selection) if (!zones[i].locked) for (auto const& ring : zones[i].shape) for (auto const& p : ring) { square(p, 2.6f, blue); square(p, 1.6f, white); }
+        for (auto const& a : m_edit.anchors) square(zones[a.zone].shape[a.ring][a.point], 2.6f, {1, .85f, 0, 1});
+    } else if (m_edit.tool() == Tool::Select && !m_edit.selection.empty()) {
+        const auto f = m_edit.frame();
+        if (f.width() >= 0) {
+            edges({{f.left, f.bottom}, {f.right, f.bottom}, {f.right, f.top}, {f.left, f.top}}, true, blue, .4f);
+            const Point turn = m_edit.handle(0, 0, pixel);
+            edges({{turn.x, f.top}, turn}, false, blue, .4f);
+            m_overlay->drawDot(cc(turn), 4 * pixel, blue);
+            m_overlay->drawDot(cc(turn), 2.8f * pixel, white);
+            for (int x = -1; x <= 1; ++x) for (int y = -1; y <= 1; ++y) if (x || y) { const Point h = m_edit.handle(x, y, pixel); square(h, 3.2f, blue); square(h, 2.2f, white); }
+        }
+    }
+    // What is being drawn right now.
+    const auto fresh = m_edit.preview();
+    if (!fresh.empty()) {
+        const bool erases = m_edit.tool() == Tool::Eraser;
+        fill(fresh, erases ? ccColor4F{1, 1, 1, .45f} : ccColor4F{1, .3f, .3f, .5f});
+        for (auto const& ring : fresh) edges(ring, true, white, .5f);
+    }
+    if (gdp::Bounds m; m_edit.marquee(m)) {
+        m_overlay->drawRect({m.left, m.bottom}, {m.right, m.top}, {.3f, .6f, 1, .15f}, 0, {0, 0, 0, 0});
+        edges({{m.left, m.bottom}, {m.right, m.bottom}, {m.right, m.top}, {m.left, m.top}}, true, white, .3f);
+    }
+    auto const& pen = m_edit.pen();
+    if (pen.size() >= 3) fill({pen}, {1, .3f, .3f, .25f});
+    edges(pen, false, white, .8f);
+    for (size_t i = 0; i < pen.size(); ++i) square(pen[i], i ? 2.4f : 4.f, i ? white : ccColor4F{0, 1, .3f, 1}); // the green one closes the shape
+}
+
+// ---- the bars -------------------------------------------------------------------------------------------
+
+CCLabelBMFont* ZoneEditor::text(std::string const& str, char const* font, float scale, CCPoint at, CCPoint anchor, float maxWidth) {
+    auto label = CCLabelBMFont::create(str.c_str(), font);
+    label->setAnchorPoint(anchor);
+    label->setPosition(at);
+    label->setScale(scale);
+    if (maxWidth > 0) label->limitLabelWidth(maxWidth, scale, .1f);
+    m_ui->addChild(label, 2);
+    return label;
+}
+
+// Actions rebuild the bars, so they run after the click has been handled.
+std::function<void(CCObject*)> ZoneEditor::afterClick(std::function<void()> action) {
+    return [this, action = std::move(action)](CCObject*) {
+        queueInMainThread([self = Ref(this), action] { if (self->getParent() && !self->m_edit.busy()) action(); });
+    };
+}
+
+CCMenuItemSpriteExtra* ZoneEditor::button(char const* caption, char const* bg, float scale, CCPoint at, std::function<void()> action) {
+    auto sprite = ButtonSprite::create(caption, "bigFont.fnt", bg, .8f);
+    sprite->setScale(scale);
+    auto item = CCMenuItemExt::createSpriteExtra(sprite, afterClick(std::move(action)));
+    item->setPosition(at);
+    m_menu->addChild(item);
+    return item;
+}
+
+void ZoneEditor::icon(char const* frame, float scale, CCPoint at, std::function<void()> action, bool enabled) {
+    auto sprite = CCSprite::createWithSpriteFrameName(frame);
+    if (!sprite) return;
+    sprite->setScale(scale);
+    if (!enabled) sprite->setOpacity(90);
+    auto item = CCMenuItemExt::createSpriteExtra(sprite, afterClick(std::move(action)));
+    item->setEnabled(enabled);
+    item->setPosition(at);
+    m_menu->addChild(item);
+}
+
+bool ZoneEditor::typing() const {
+    return std::any_of(m_inputs.begin(), m_inputs.end(), [](TextInput* input) {
+#if GEODE_COMP_GD_VERSION >= 22090
+        return input->isFocused();
+#else
+        return input->getInputNode()->m_selected;
+#endif
+    });
+}
+
+TextInput* ZoneEditor::percentInput(float value, CCPoint at, float Zone::* field) {
+    auto input = TextInput::create(58, "", "bigFont.fnt");
+    input->setCommonFilter(CommonFilter::Float);
+    input->setMaxCharCount(6);
+    input->setString(fmt::format("{:g}", value));
+    input->setScale(.6f);
+    input->setPosition(at);
+    input->setCallback([this, field](std::string const& typed) {
+        if (auto number = numFromString<float>(typed)) {
+            const float percent = std::clamp(number.unwrap(), 0.f, 100.f);
+            m_edit.edit([=](Zone& z) { z.*field = percent; }, false, true);
+            drawZones();
+        }
+    });
+    m_ui->addChild(input, 3);
+    m_inputs.push_back(input);
+    return input;
+}
+
+void ZoneEditor::refresh() {
+    if (m_ui) m_ui->removeFromParent();
+    m_inputs.clear();
+    const auto size = CCDirector::get()->getWinSize();
+    m_ui = CCNode::create();
+    m_ui->setContentSize(size);
+    m_mainLayer->addChild(m_ui, 20);
+    m_menu = CCMenu::create();
+    m_menu->setPosition({0, 0});
+    m_ui->addChild(m_menu, 3);
+
+    auto bar = [&](float x, float y, float width, float height) {
+        auto back = CCLayerColor::create({0, 0, 0, 170}, width, height);
+        back->setPosition({x, y});
+        m_ui->addChild(back, 0);
+    };
+    bar(0, size.height - kTopBar, size.width, kTopBar);
+    bar(0, 0, size.width, kBottomBar);
+
+    // Top: undo, redo, delete, where in the level, back
+    const float top = size.height - kTopBar / 2;
+    icon("GJ_undoBtn_001.png", .5f, {18, top}, [this] { m_edit.undo(); refresh(); }, m_edit.canUndo() || !m_edit.pen().empty());
+    icon("GJ_redoBtn_001.png", .5f, {46, top}, [this] { m_edit.redo(); refresh(); }, m_edit.canRedo());
+    icon("GJ_trashBtn_001.png", .5f, {74, top}, [this] { m_edit.remove(); refresh(); }, !m_edit.selection.empty() || !m_edit.pen().empty());
+    auto rail = CCLayerColor::create({255, 255, 255, 70}, size.width - kSlideLeft - kSlideRight, 4);
+    rail->setPosition({kSlideLeft, top - 2});
+    m_ui->addChild(rail, 1);
+    auto thumb = CCLayerColor::create({255, 200, 0, 255}, 8, 16);
+    thumb->ignoreAnchorPointForPosition(false);
+    thumb->setAnchorPoint({.5f, .5f});
+    thumb->setPosition({kSlideLeft, top});
+    m_ui->addChild(thumb, 2);
+    m_thumb = thumb;
+    button("Done", "GJ_button_01.png", .5f, {size.width - 32, top}, [this] { onClose(nullptr); });
+
+    bar(0, size.height - kTopBar - 5 * kToolRow - 34, kTools, 5 * kToolRow + 34);
+    buildTools();
+    bar(size.width - kList, size.height - kTopBar - (s_list ? 20 + (kListRows + 1) * kListRow : 18), kList, s_list ? 20 + (kListRows + 1) * kListRow : 18);
+    buildList();
+    buildProperties();
+    applyView();
+    drawZones();
+}
+
+CCNode* ZoneEditor::toolPicture(Tool tool) {
+    auto node = CCNode::create();
+    node->setContentSize({22, 22});
+    auto back = NineSlice::create(tool == m_edit.tool() ? "GJ_button_02.png" : "GJ_button_04.png");
+    back->setScaleMultiplier(.4f);
+    back->setContentSize({22, 22});
+    back->setPosition({11, 11});
+    node->addChild(back);
+    auto d = CCDrawNode::create();
+    d->m_bUseArea = false;
+    node->addChild(d, 1);
+    const ccColor4F ink{0, 0, 0, 1}, paper{1, 1, 1, 1}, red{1, .25f, .25f, 1}, none{0, 0, 0, 0};
+    auto polygon = [&](std::vector<CCPoint> p, ccColor4F color) { d->drawPolygon(p.data(), (unsigned)p.size(), color, .5f, ink); };
+    auto pointer = [&](ccColor4F color) { polygon({{7, 5}, {15, 10}, {7, 17}}, color); d->drawSegment({11, 9}, {14, 5}, 1, ink); };
+    char const* key = "";
+    switch (tool) {
+        case Tool::Select: pointer(ink); key = "V"; break;
+        case Tool::Direct: pointer(paper); key = "A"; break;
+        case Tool::Pen: polygon({{6, 5}, {13, 8}, {16, 14}, {12, 17}, {7, 12}}, paper); d->drawSegment({6, 5}, {11, 12}, .4f, ink); key = "P"; break;
+        case Tool::Box: polygon({{5, 6}, {17, 6}, {17, 16}, {5, 16}}, red); key = "M"; break;
+        case Tool::Ellipse: d->drawCircle({11, 11}, 5.5f, red, .5f, ink, 24); key = "L"; break;
+        case Tool::Brush: d->drawSegment({10, 10}, {16, 17}, 1.2f, paper); d->drawSegment({6, 6}, {9, 9}, 2.2f, red); key = "B"; break;
+        case Tool::Eraser: polygon({{5, 8}, {10, 5}, {17, 13}, {12, 16}}, {1, .7f, .8f, 1}); d->drawSegment({8.5f, 12}, {13.5f, 9}, .4f, ink); key = "E"; break;
+        case Tool::Gap: polygon({{5, 15}, {17, 15}, {17, 18}, {5, 18}}, paper); polygon({{5, 4}, {17, 4}, {17, 7}, {5, 7}}, paper); d->drawRect({8, 7.5f}, {14, 14.5f}, red, 0, none); key = "G"; break;
+        case Tool::Hand: polygon({{7, 5}, {15, 5}, {16, 12}, {6, 12}}, paper); for (int i = 0; i < 4; ++i) d->drawSegment({7.5f + 2.4f * i, 11}, {7.5f + 2.4f * i, i == 0 || i == 3 ? 15.f : 16.5f}, .9f, paper); key = "H"; break;
+        default: break;
+    }
+    auto letter = CCLabelBMFont::create(key, "chatFont.fnt");
+    letter->setScale(.35f);
+    letter->setPosition({19, 4});
+    node->addChild(letter, 2);
+    return node;
+}
+
+void ZoneEditor::buildTools() {
+    const auto size = CCDirector::get()->getWinSize();
+    for (int i = 0; i < (int)Tool::Count; ++i) {
+        auto item = CCMenuItemExt::createSpriteExtra(toolPicture((Tool)i), afterClick([this, i] { m_edit.choose((Tool)i); refresh(); }));
+        item->setPosition({14.5f + 25 * (i % 2), size.height - kTopBar - kToolRow * (i / 2 + .5f)});
+        m_menu->addChild(item);
+    }
+    const float y = size.height - kTopBar - 5 * kToolRow - 17;
+    icon("GJ_zoomInBtn_001.png", .45f, {14.5f, y}, [this] { zoomTo(m_zoom * 1.3f, middle()); });
+    icon("GJ_zoomOutBtn_001.png", .45f, {39.5f, y}, [this] { zoomTo(m_zoom / 1.3f, middle()); });
+}
+
+// All areas of the level. A click selects one and goes there.
+void ZoneEditor::buildList() {
+    const auto size = CCDirector::get()->getWinSize();
+    const float left = size.width - kList, top = size.height - kTopBar;
+    auto const& zones = m_edit.zones;
+    button(fmt::format("Areas: {}", zones.size()).c_str(), s_list ? "GJ_button_02.png" : "GJ_button_04.png", .32f, {left + kList / 2, top - 9}, [this] { s_list = !s_list; refresh(); });
+    if (!s_list) return;
+    const int pages = std::max(1, ((int)zones.size() + kListRows - 1) / kListRows);
+    m_page = std::clamp(m_page, 0, pages - 1);
+    std::vector<int> order; // along the level
+    for (int i = 0; i < (int)zones.size(); ++i) order.push_back(i);
+    std::stable_sort(order.begin(), order.end(), [&](int a, int b) { return gdp::boundsOf(zones[a].shape).left < gdp::boundsOf(zones[b].shape).left; });
+    for (int r = 0; r < kListRows; ++r) {
+        const int at = m_page * kListRows + r;
+        if (at >= (int)order.size()) break;
+        const int i = order[at];
+        const float y = top - 20 - kListRow * (r + .5f);
+        const bool chosen = std::binary_search(m_edit.selection.begin(), m_edit.selection.end(), i);
+        auto row = CCLayerColor::create(chosen ? ccColor4B{190, 110, 50, 255} : ccColor4B{255, 255, 255, 30}, 60, kListRow - 2);
+        auto name = CCLabelBMFont::create(fmt::format("{}  x {:.0f}", at + 1, gdp::boundsOf(zones[i].shape).left / 30).c_str(), "chatFont.fnt");
+        name->setAnchorPoint({0, .5f});
+        name->setPosition({4, (kListRow - 2) / 2});
+        name->limitLabelWidth(53, .5f, .1f);
+        row->addChild(name);
+        auto item = CCMenuItemExt::createSpriteExtra(row, afterClick([this, i] {
+            const auto held = keys();
+            m_edit.toggle(i, held.shift || held.ctrl);
+            show(i);
+            refresh();
+        }));
+        item->m_scaleMultiplier = 1.03f;
+        item->setPosition({left + 33, y});
+        m_menu->addChild(item);
+        auto change = [this, i](auto what) { return [this, i, what] {
+            const auto chosen = m_edit.selection;
+            m_edit.selection = {i};
+            m_edit.anchors.clear();
+            m_edit.edit(what, true);
+            m_edit.selection = chosen;
+            refresh();
+        }; };
+        icon(zones[i].on ? "GJ_checkOn_001.png" : "GJ_checkOff_001.png", .4f, {left + 73, y}, change([](Zone& z) { z.on = !z.on; }));
+        icon(zones[i].locked ? "GJ_lock_001.png" : "GJ_lock_open_001.png", .35f, {left + 92, y}, change([](Zone& z) { z.locked = !z.locked; }));
+    }
+    if (pages > 1) for (int dir : {-1, 1})
+        button(dir < 0 ? "<" : ">", "GJ_button_04.png", .3f, {left + kList / 2 + dir * 30, top - 20 - kListRow * (kListRows + .5f)}, [this, dir, pages] { m_page = (m_page + dir + pages) % pages; refresh(); });
+    if (pages > 1) text(fmt::format("{}/{}", m_page + 1, pages), "chatFont.fnt", .5f, {left + kList / 2, top - 20 - kListRow * (kListRows + .5f)}, {.5f, .5f});
+}
+
+void ZoneEditor::buildProperties() {
+    const auto size = CCDirector::get()->getWinSize();
+    const float high = 43, low = 16, right = size.width - 150;
+    char const *on = "GJ_button_02.png", *off = "GJ_button_04.png";
+
+    // Right: what new points stick to, and what is shown.
+    button(s_grid == 30 ? "Grid 1" : s_grid > 0 ? "Grid 1/2" : "Grid off", s_grid > 0 ? on : off, .4f, {size.width - 104, high}, [this] {
+        m_edit.grid = s_grid = s_grid == 30 ? 15 : s_grid == 15 ? 0 : 30;
+        refresh();
+    });
+    button("Snap to blocks", s_snapToObjects ? on : off, .32f, {size.width - 38, high}, [this] { m_edit.snapToObjects = s_snapToObjects = !s_snapToObjects; refresh(); });
+    button("Decoration", s_decoration ? on : off, .36f, {size.width - 38, low}, [this] {
+        s_decoration = !s_decoration;
+        for (auto& [_, column] : m_columns) column->removeFromParent();
+        m_columns.clear();
+        refresh();
+    });
+
+    if (m_edit.tool() == Tool::Brush || m_edit.tool() == Tool::Eraser) {
+        text(fmt::format("Size {:.1f}", m_edit.brush / 15), "bigFont.fnt", .3f, {size.width - 146, low}, {0, .5f}, 40);
+        button("-", off, .4f, {size.width - 98, low}, [this] { resizeBrush(1 / 1.2f); refresh(); });
+        button("+", off, .4f, {size.width - 80, low}, [this] { resizeBrush(1.2f); refresh(); });
+    }
+
+    if (m_edit.selection.empty()) {
+        static constexpr char const* hints[] = {
+            "Click an area, or drag a frame around several. Shift adds, Ctrl reaches the one behind.",
+            "Drag points or sides. Drag a frame around several points. Delete removes them.",
+            "Click corner after corner, then the green one. On a selected area: click a side to add a point, a point to remove it.",
+            "Drag a box over the way that must not be taken. A click fills one cell. Shift: square, Alt: from the centre.",
+            "Drag an ellipse over the way that must not be taken. Shift: circle, Alt: from the centre.",
+            "Paint over the way that must not be taken. Painting on from a selected area makes it larger. Shift: straight.",
+            "Rub parts of areas away. Only the selected ones, if there are any.",
+            "Click between floor and ceiling to close the way there, or drag along it.",
+            "Drag to look around. Holding Space does the same with every tool."};
+        text(gdp::toolName(m_edit.tool()), "goldFont.fnt", .45f, {10, high + 3}, {0, .5f});
+        if (m_edit.pen().size() >= 3) button("Close shape", "GJ_button_01.png", .4f, {130, high + 2}, [this] { m_edit.finishPen(); refresh(); });
+        text(hints[(int)m_edit.tool()], "chatFont.fnt", .55f, {10, low + 9}, {0, .5f}, right - 14);
+        text("Wheel: up and down, with Shift sideways, with Ctrl zoom.  Ctrl+Z undo, Ctrl+C / V copy and paste, [ ] brush size, arrow keys move", "chatFont.fnt", .5f, {10, low - 5}, {0, .5f}, right - 14)->setOpacity(150);
+        return;
+    }
+
+    auto const& zone = m_edit.zones[m_edit.selection.back()];
+    const int count = (int)m_edit.selection.size();
+    auto act = [this](auto command) { return [this, command] { command(m_edit); refresh(); }; };
+    using Edit = gdp::ZoneEdit;
+    // First row: when the area counts.
+    button(zone.on ? "On" : "Off", zone.on ? "GJ_button_01.png" : "GJ_button_06.png", .4f, {22, high}, act([value = !zone.on](Edit& e) { e.edit([=](Zone& z) { z.on = value; }); }));
+    button(zone.locked ? "Locked" : "Lock", zone.locked ? on : off, .4f, {64, high}, act([value = !zone.locked](Edit& e) { e.edit([=](Zone& z) { z.locked = value; }, true); }));
+    button(zone.players == 3 ? "Both icons" : zone.players == 1 ? "Icon 1" : "Icon 2", off, .4f, {124, high}, // for dual parts
+        act([value = (uint8_t)(zone.players == 3 ? 1 : zone.players == 1 ? 2 : 3)](Edit& e) { e.edit([=](Zone& z) { z.players = value; }); }));
+    // For levels that come back to the same place.
+    text("From", "bigFont.fnt", .3f, {166, high}, {0, .5f});
+    percentInput(zone.from, {208, high}, &Zone::from);
+    text("% to", "bigFont.fnt", .3f, {229, high}, {0, .5f});
+    percentInput(zone.to, {276, high}, &Zone::to);
+    text("%", "bigFont.fnt", .3f, {297, high}, {0, .5f});
+    text(count == 1 ? "1 area" : fmt::format("{} areas", count), "chatFont.fnt", .5f, {312, high}, {0, .5f}, right - 314);
+    // Second row: what can be done with it. With Shift in small steps.
+    float x = 8;
+    auto place = [&](char const* caption, char const* bg, std::function<void()> action) {
+        auto item = button(caption, bg, .38f, {0, low}, std::move(action));
+        const float width = item->getScaledContentSize().width;
+        item->setPositionX(x + width / 2);
+        x += width + 4;
+    };
+    place("Grow", off, [this] { m_edit.grow(keys().shift ? 1.f : 7.5f); refresh(); });
+    place("Shrink", off, [this] { m_edit.grow(keys().shift ? -1.f : -7.5f); refresh(); });
+    if (count > 1) {
+        place("Unite", off, act([](Edit& e) { e.unite(); }));
+        place("Cut out", off, act([](Edit& e) { e.cutOut(); }));
+    }
+    place("Flip X", off, act([](Edit& e) { e.mirror(true); }));
+    place("Flip Y", off, act([](Edit& e) { e.mirror(false); }));
+    place("Copy", off, act([](Edit& e) { e.duplicate(); }));
+    place("Delete", "GJ_button_06.png", act([](Edit& e) { e.remove(); }));
+}

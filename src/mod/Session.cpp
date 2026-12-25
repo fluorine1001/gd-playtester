@@ -1,5 +1,6 @@
 #include "Session.hpp"
 #include "Panel.hpp"
+#include "ZoneStore.hpp"
 #include "../core/Song.hpp"
 #include <algorithm>
 #include <cmath>
@@ -581,6 +582,13 @@ bool Session::playerDied(PlayLayer* layer) {
 void Session::startSearch() {
     auto layer = PlayLayer::get();
     auto job = m_job;
+    const auto zones = loadZones(layer->m_level);
+    gdp::place(zones, job->world, m_percent, job->section.startTick);
+    auto const& p1 = job->section.start.p1;
+    m_zones = (int)std::count_if(zones.begin(), zones.end(), [](gdp::Zone const& z) { return z.on; });
+    m_startForbidden = std::any_of(zones.begin(), zones.end(), [&](gdp::Zone const& z) {
+        return z.on && (z.players & 1) && z.from <= m_startPercent && z.to >= m_startPercent && gdp::touches(z.shape, p1.worldX(), p1.worldY(), p1.half());
+    });
     job->world.build();
     job->options.maxGroups = (int)Mod::get()->getSettingValue<int64_t>("max-types");
     job->rating.passRate = Mod::get()->getSettingValue<int64_t>("pass-rate") / 100.0;
@@ -616,7 +624,7 @@ bool Session::update() {
         groups.push_back({std::move(r.groups[i]), std::move(m_job->difficulties[i]), std::move(m_job->gameplay[i])});
     std::stable_sort(groups.begin(), groups.end(), [](RatedGroup const& a, RatedGroup const& b) { return a.difficulty.rating < b.difficulty.rating; });
     if (groups.empty()) {
-        message = fmt::format("No way through. Furthest point: {:.1f}%", percentAt(r.furthestTick));
+        message = m_startForbidden ? "The start touches a no-go area." : fmt::format("No way through{}. Furthest point: {:.1f}%", m_zones ? " outside the no-go areas" : "", percentAt(r.furthestTick));
     } else {
         message = fmt::format("{}{} types in {:.1f} s", groups.size(), complete ? "" : "+", seconds);
     }
@@ -670,4 +678,42 @@ void Session::drawPaths(PlayLayer* layer) {
         if (i != selected) line(groups[i], {1, 1, 1, .25f}, 0.5f, false);
     auto c = Panel::colorOf(selected);
     line(groups[selected], {c.r / 255.f, c.g / 255.f, c.b / 255.f, 1}, 1.2f, true);
+}
+
+// ---- for the area editor ----------------------------------------------------------------------------
+
+bool Session::readObject(GameObject* obj, gdp::Object& o) const {
+    if (!readKind(obj, o.kind, o.speed)) return false;
+    o.uid = obj->m_uniqueID;
+    o.radius = o.kind == Kind::Hazard || o.kind == Kind::AnimatedHazard ? obj->m_objectRadius * std::fabs(obj->getScale()) : 0;
+    o.oriented = o.radius <= 0 && std::fabs(std::remainder(obj->getObjectRotation(), 90.f)) > .5f && o.kind != Kind::Slope;
+    readPlace(obj, o.x, o.y, o.w, o.h, o.angle, o.oriented);
+    if (o.kind == Kind::Slope) {
+        o.slopeUp = obj->slopeYPos(o.x + o.w * .1f) > obj->slopeYPos(o.x - o.w * .1f);
+        const int d = obj->m_slopeDirection;
+        o.slopeCeiling = d == 1 || d == 3 || d == 5 || d == 6;
+    }
+    return true;
+}
+
+gdp::Pose Session::whereMet(GameObject* obj, gdp::Pose const& now) const {
+    if (!m_job || m_flight.empty()) return now;
+    for (auto const& m : m_moving) {
+        if (m.object != obj || m.index >= (int)m_job->world.tracks.size()) continue;
+        auto const& track = m_job->world.tracks[m.index];
+        return track.keys.size() > 1 ? gdp::poseWhenMet(track, m_flight) : now;
+    }
+    return now;
+}
+
+// The areas are the only thing that has changed, so the level does not have to be scanned again.
+bool Session::searchAgain() {
+    if (phase != Phase::Idle || !m_job || !m_job->done || m_percent.empty()) return false;
+    auto old = m_job;
+    m_job = std::make_shared<Job>();
+    m_job->world = old->world; m_job->physics = old->physics; m_job->section = old->section;
+    m_job->rating = old->rating; m_job->song = old->song; m_job->songStart = old->songStart;
+    groups.clear(); message.clear(); selected = 0;
+    startSearch();
+    return true;
 }

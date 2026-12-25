@@ -1,5 +1,6 @@
 #include "Panel.hpp"
 #include "Session.hpp"
+#include "ZoneEditor.hpp"
 #include <algorithm>
 #include <cmath>
 #include <map>
@@ -123,6 +124,11 @@ void Panel::refresh() {
     m_status = nullptr; m_end = nullptr;
 
     buildSetup();
+    // The editor takes the whole screen; afterwards this window opens again.
+    button("No-go areas", "GJ_button_05.png", .42f, {kWidth - 52, 266}, [this] {
+        onClose(nullptr);
+        ZoneEditor::open([](bool changed) { if (!changed || !Session::get().searchAgain()) Panel::open(); });
+    }, Session::get().phase == Session::Phase::Idle);
     box(kList); box(kGraph); box(kDetails);
     auto& s = Session::get();
     if (s.groups.empty()) {

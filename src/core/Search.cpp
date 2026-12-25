@@ -777,7 +777,7 @@ private:
 
     // Counts the types without listing them: every set is worked out once, however many plays pass through it.
     void countTypes() {
-        constexpr size_t kMostSets = 60'000, kMostStates = 600'000'000;
+        constexpr size_t kMostSets = 60'000, kMostStates = 60'000'000;
         m_result.counted = true;
         std::vector<std::pair<int, size_t>> stack{{setOf({0}), 0}};
         std::vector<char> done;

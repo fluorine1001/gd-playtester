@@ -1,4 +1,6 @@
 #include "Zones.hpp"
+#include "clipper2/clipper.engine.h"
+#include "clipper2/clipper.offset.h"
 #include <algorithm>
 #include <cmath>
 #include <sstream>
@@ -15,110 +17,7 @@ float pointToSegment(Point p, Point a, Point b) {
     return std::hypot(p.x - a.x - t * dx, p.y - a.y - t * dy);
 }
 
-bool segmentMeetsBox(Point a, Point b, float x, float y, float half) {
-    float lo = 0, hi = 1; // the part of the segment inside the box
-    auto clip = [&](float from, float step, float centre) {
-        if (std::fabs(step) < 1e-9f) return std::fabs(from - centre) <= half;
-        float t0 = (centre - half - from) / step, t1 = (centre + half - from) / step;
-        if (t0 > t1) std::swap(t0, t1);
-        lo = std::max(lo, t0); hi = std::min(hi, t1);
-        return lo <= hi;
-    };
-    return clip(a.x, b.x - a.x, x) && clip(a.y, b.y - a.y, y);
-}
-
-// Where a horizontal line enters and leaves the shape.
-std::vector<float> crossings(std::vector<Point> const& points, float y) {
-    std::vector<float> out;
-    for (size_t i = 0, j = points.size() - 1; i < points.size(); j = i++) {
-        Point const& a = points[j]; Point const& b = points[i];
-        if ((a.y > y) != (b.y > y)) out.push_back(a.x + (y - a.y) / (b.y - a.y) * (b.x - a.x));
-    }
-    std::sort(out.begin(), out.end());
-    return out;
-}
-
-} // namespace
-
-Zone::Bounds Zone::bounds() const {
-    Bounds b{1e9f, 1e9f, -1e9f, -1e9f};
-    for (auto const& p : points) {
-        b.left = std::min(b.left, p.x - radius); b.right = std::max(b.right, p.x + radius);
-        b.bottom = std::min(b.bottom, p.y - radius); b.top = std::max(b.top, p.y + radius);
-    }
-    return b;
-}
-
-bool Zone::touches(float x, float y, float half) const {
-    if (!valid()) return false;
-    const auto b = bounds();
-    if (x + half < b.left || x - half > b.right || y + half < b.bottom || y - half > b.top) return false;
-    if (radius > 0) {
-        for (size_t i = 0; i < points.size(); ++i) {
-            const Point p = points[i], q = points[i + 1 < points.size() ? i + 1 : i];
-            if (segmentMeetsBox(p, q, x, y, half)) return true;
-            for (float cx : {x - half, x + half}) for (float cy : {y - half, y + half})
-                if (pointToSegment({cx, cy}, p, q) < radius) return true;
-            const float dx = std::max(std::fabs(p.x - x) - half, 0.f), dy = std::max(std::fabs(p.y - y) - half, 0.f);
-            if (dx * dx + dy * dy < radius * radius) return true;
-        }
-        return false;
-    }
-    for (size_t i = 0, j = points.size() - 1; i < points.size(); j = i++)
-        if (segmentMeetsBox(points[j], points[i], x, y, half)) return true;
-    int left = 0;
-    for (float at : crossings(points, y)) left += at < x;
-    return left % 2 == 1;
-}
-
-std::vector<float> Zone::spans(float y) const {
-    if (!valid()) return {};
-    if (radius <= 0) return crossings(points, y);
-    std::vector<std::pair<float, float>> parts; // one for every straight piece of the stroke
-    for (size_t i = points.size() > 1; i < points.size(); ++i) {
-        const Point a = points[i ? i - 1 : 0], b = points[i];
-        float lo = 1e9f, hi = -1e9f;
-        for (Point c : {a, b}) if (const float d = radius * radius - (y - c.y) * (y - c.y); d > 0) {
-            lo = std::min(lo, c.x - std::sqrt(d)); hi = std::max(hi, c.x + std::sqrt(d));
-        }
-        if (const float l = std::hypot(b.x - a.x, b.y - a.y); l > 0) {
-            const float nx = -(b.y - a.y) / l * radius, ny = (b.x - a.x) / l * radius;
-            for (float x : crossings({{a.x + nx, a.y + ny}, {b.x + nx, b.y + ny}, {b.x - nx, b.y - ny}, {a.x - nx, a.y - ny}}, y)) { lo = std::min(lo, x); hi = std::max(hi, x); }
-        }
-        if (lo < hi) parts.push_back({lo, hi});
-    }
-    std::sort(parts.begin(), parts.end());
-    std::vector<float> out;
-    for (auto [lo, hi] : parts) {
-        if (!out.empty() && lo <= out.back()) out.back() = std::max(out.back(), hi);
-        else { out.push_back(lo); out.push_back(hi); }
-    }
-    return out;
-}
-
-bool Zone::upright() const {
-    auto const& p = points;
-    return radius <= 0 && p.size() == 4 && ((p[0].y == p[1].y && p[1].x == p[2].x && p[2].y == p[3].y && p[3].x == p[0].x)
-        || (p[0].x == p[1].x && p[1].y == p[2].y && p[2].x == p[3].x && p[3].y == p[0].y));
-}
-
-void Zone::movePoint(size_t i, Point to) {
-    if (upright()) {
-        // The two neighbours follow along one axis each; the opposite corner stays.
-        const bool level = points[0].y == points[1].y && points[2].y == points[3].y; // the first side is horizontal
-        Point& next = points[(i + 1) % 4]; Point& before = points[(i + 3) % 4];
-        if ((i % 2 == 0) == level) { next.y = to.y; before.x = to.x; } else { next.x = to.x; before.y = to.y; }
-    }
-    points[i] = to;
-}
-
-Zone rectangle(Point a, Point b) {
-    Zone z;
-    z.points = {{std::min(a.x, b.x), std::min(a.y, b.y)}, {std::max(a.x, b.x), std::min(a.y, b.y)},
-                {std::max(a.x, b.x), std::max(a.y, b.y)}, {std::min(a.x, b.x), std::max(a.y, b.y)}};
-    return z;
-}
-
+// Leaves out points that change the line by less than `tolerance`.
 std::vector<Point> simplified(std::vector<Point> const& line, float tolerance) {
     if (line.size() < 3) return line;
     std::vector<char> keep(line.size(), 0);
@@ -138,6 +37,231 @@ std::vector<Point> simplified(std::vector<Point> const& line, float tolerance) {
     return out;
 }
 
+constexpr double kScale = 1000; // the polygon library counts in whole numbers
+
+Clipper2Lib::Paths64 toPaths(Rings const& shape) {
+    Clipper2Lib::Paths64 out;
+    for (auto const& ring : shape) {
+        Clipper2Lib::Path64 path;
+        for (auto const& p : ring) path.emplace_back((int64_t)std::llround(p.x * kScale), (int64_t)std::llround(p.y * kScale));
+        out.push_back(std::move(path));
+    }
+    return out;
+}
+Ring toRing(Clipper2Lib::Path64 const& path) {
+    Ring ring;
+    for (auto const& p : path) ring.push_back({(float)(p.x / kScale), (float)(p.y / kScale)});
+    return ring;
+}
+Rings toRings(Clipper2Lib::Paths64 const& paths) {
+    Rings out;
+    for (auto const& path : paths) if (path.size() >= 3) out.push_back(toRing(path));
+    return out;
+}
+Clipper2Lib::Paths64 combine(Clipper2Lib::ClipType type, Clipper2Lib::FillRule rule, Clipper2Lib::Paths64 const& a, Clipper2Lib::Paths64 const& b = {}) {
+    Clipper2Lib::Clipper64 clipper;
+    clipper.PreserveCollinear(false);
+    clipper.AddSubject(a); clipper.AddClip(b);
+    Clipper2Lib::Paths64 out;
+    clipper.Execute(type, rule, out);
+    return out;
+}
+// Outlines one way round and holes the other, without crossings.
+Clipper2Lib::Paths64 tidy(Rings const& shape) { return combine(Clipper2Lib::ClipType::Union, Clipper2Lib::FillRule::EvenOdd, toPaths(shape)); }
+
+bool segmentMeetsBox(Point a, Point b, float x, float y, float half) {
+    float lo = 0, hi = 1; // the part of the segment inside the box
+    auto clip = [&](float from, float step, float centre) {
+        if (std::fabs(step) < 1e-9f) return std::fabs(from - centre) <= half;
+        float t0 = (centre - half - from) / step, t1 = (centre + half - from) / step;
+        if (t0 > t1) std::swap(t0, t1);
+        lo = std::max(lo, t0); hi = std::min(hi, t1);
+        return lo <= hi;
+    };
+    return clip(a.x, b.x - a.x, x) && clip(a.y, b.y - a.y, y);
+}
+
+// The part of a vertical line at x that an object takes up.
+bool heightAt(Object const& o, float x, float& lo, float& hi) {
+    if (o.radius > 0) {
+        const float d = o.radius * o.radius - (x - o.x) * (x - o.x);
+        if (d <= 0) return false;
+        lo = o.y - std::sqrt(d); hi = o.y + std::sqrt(d);
+        return true;
+    }
+    if (o.kind == Kind::Slope) {
+        if (std::fabs(x - o.x) >= o.w / 2) return false;
+        const float line = o.y + (o.slopeUp ? 1 : -1) * o.h / o.w * (x - o.x);
+        lo = o.slopeCeiling ? line : o.y - o.h / 2; hi = o.slopeCeiling ? o.y + o.h / 2 : line;
+        return true;
+    }
+    if (!o.oriented) { lo = o.y - o.h / 2; hi = o.y + o.h / 2; return std::fabs(x - o.x) < o.w / 2; }
+    const float c = std::cos(o.angle), s = std::sin(o.angle);
+    lo = 1e9f; hi = -1e9f;
+    Point p[4]; int i = 0;
+    for (auto [u, v] : {std::pair{-1, -1}, {1, -1}, {1, 1}, {-1, 1}}) { const float a = u * o.w / 2, b = v * o.h / 2; p[i++] = {o.x + a * c - b * s, o.y + a * s + b * c}; }
+    for (int k = 0; k < 4; ++k) {
+        Point const& a = p[k]; Point const& b = p[(k + 1) % 4];
+        if ((a.x > x) == (b.x > x)) continue;
+        const float y = a.y + (x - a.x) / (b.x - a.x) * (b.y - a.y);
+        lo = std::min(lo, y); hi = std::max(hi, y);
+    }
+    return lo < hi;
+}
+
+} // namespace
+
+Bounds boundsOf(Rings const& shape) {
+    Bounds b;
+    for (auto const& ring : shape) for (auto const& p : ring) {
+        b.left = std::min(b.left, p.x); b.right = std::max(b.right, p.x);
+        b.bottom = std::min(b.bottom, p.y); b.top = std::max(b.top, p.y);
+    }
+    return b;
+}
+
+std::vector<float> spans(Rings const& shape, float y) {
+    std::vector<float> out;
+    for (auto const& ring : shape) for (size_t i = 0, j = ring.size() - 1; i < ring.size(); j = i++) {
+        Point const& a = ring[j]; Point const& b = ring[i];
+        if ((a.y > y) != (b.y > y)) out.push_back(a.x + (y - a.y) / (b.y - a.y) * (b.x - a.x));
+    }
+    std::sort(out.begin(), out.end());
+    return out;
+}
+
+bool touches(Rings const& shape, float x, float y, float half) {
+    const auto b = boundsOf(shape);
+    if (x + half < b.left || x - half > b.right || y + half < b.bottom || y - half > b.top) return false;
+    for (auto const& ring : shape) for (size_t i = 0, j = ring.size() - 1; i < ring.size(); j = i++)
+        if (segmentMeetsBox(ring[j], ring[i], x, y, half)) return true;
+    int left = 0;
+    for (float at : spans(shape, y)) left += at < x;
+    return left % 2 == 1;
+}
+
+bool isRectangle(Rings const& shape) {
+    if (shape.size() != 1 || shape[0].size() != 4) return false;
+    auto const& p = shape[0];
+    return (p[0].y == p[1].y && p[1].x == p[2].x && p[2].y == p[3].y && p[3].x == p[0].x)
+        || (p[0].x == p[1].x && p[1].y == p[2].y && p[2].x == p[3].x && p[3].y == p[0].y);
+}
+
+bool Zone::valid() const {
+    if (shape.empty()) return false;
+    for (auto const& ring : shape) if (ring.size() < 3) return false;
+    return true;
+}
+
+Rings rectangle(Point a, Point b) {
+    const float l = std::min(a.x, b.x), r = std::max(a.x, b.x), d = std::min(a.y, b.y), u = std::max(a.y, b.y);
+    return {{{l, d}, {r, d}, {r, u}, {l, u}}};
+}
+
+Rings ellipse(Point a, Point b) {
+    const float x = (a.x + b.x) / 2, y = (a.y + b.y) / 2, w = std::fabs(b.x - a.x) / 2, h = std::fabs(b.y - a.y) / 2;
+    const int count = std::clamp((int)(4 * std::sqrt(std::max(w, h))) / 4 * 4, 16, 64);
+    Ring ring;
+    for (int i = 0; i < count; ++i) { const float t = 6.2831853f * i / count; ring.push_back({x + w * std::cos(t), y + h * std::sin(t)}); }
+    return {ring};
+}
+
+Rings stroke(std::vector<Point> const& line, float radius) {
+    if (line.empty() || radius <= 0) return {};
+    Clipper2Lib::ClipperOffset offset(2, 0.2 * kScale);
+    offset.AddPaths(toPaths({simplified(line, std::max(.5f, radius * .08f))}), Clipper2Lib::JoinType::Round, Clipper2Lib::EndType::Round);
+    Clipper2Lib::Paths64 out;
+    offset.Execute(radius * kScale, out);
+    return toRings(out);
+}
+
+Rings unite(std::vector<Rings> const& shapes) {
+    Clipper2Lib::Paths64 all;
+    for (auto const& s : shapes) for (auto& path : tidy(s)) all.push_back(std::move(path));
+    return toRings(combine(Clipper2Lib::ClipType::Union, Clipper2Lib::FillRule::NonZero, all));
+}
+
+Rings subtract(Rings const& shape, Rings const& what) {
+    return toRings(combine(Clipper2Lib::ClipType::Difference, Clipper2Lib::FillRule::NonZero, tidy(shape), tidy(what)));
+}
+
+Rings grown(Rings const& shape, float by) {
+    Clipper2Lib::ClipperOffset offset(2, 0.2 * kScale);
+    offset.AddPaths(tidy(shape), Clipper2Lib::JoinType::Miter, Clipper2Lib::EndType::Polygon);
+    Clipper2Lib::Paths64 out;
+    offset.Execute(by * kScale, out);
+    return toRings(out);
+}
+
+std::vector<Rings> separate(Rings const& shape) {
+    Clipper2Lib::Clipper64 clipper;
+    clipper.PreserveCollinear(false);
+    clipper.AddSubject(toPaths(shape));
+    Clipper2Lib::PolyTree64 tree;
+    clipper.Execute(Clipper2Lib::ClipType::Union, Clipper2Lib::FillRule::EvenOdd, tree);
+    std::vector<Rings> out;
+    auto visit = [&](auto& self, Clipper2Lib::PolyPath64 const& parent) -> void {
+        for (auto const& outline : parent) {
+            Rings part{toRing(outline->Polygon())};
+            for (auto const& hole : *outline) { part.push_back(toRing(hole->Polygon())); self(self, *hole); }
+            out.push_back(std::move(part));
+        }
+    };
+    visit(visit, tree);
+    return out;
+}
+
+Rings gap(std::vector<Object> const& objects, Point from, float toX, float bottom, float top) {
+    const bool back = toX < from.x;
+    const float left = std::min(from.x, toX), right = std::max(from.x, toX);
+    std::vector<Object const*> walls;
+    std::vector<float> cuts{left, right};
+    for (auto const& o : objects) {
+        if (!(o.kind == Kind::Solid || o.kind == Kind::Breakable || o.kind == Kind::Slope || o.kind == Kind::Hazard || o.kind == Kind::AnimatedHazard)) continue;
+        const float reach = o.radius > 0 ? o.radius : o.oriented ? (o.w + o.h) / 2 : o.w / 2;
+        if (o.x + reach <= left || o.x - reach >= right) continue;
+        walls.push_back(&o);
+        for (float x : {o.x - reach, o.x + reach}) if (x > left && x < right) cuts.push_back(x);
+    }
+    for (float x = left + 5; x < right; x += 5) cuts.push_back(x); // round and turned objects
+    std::sort(cuts.begin(), cuts.end());
+    cuts.erase(std::unique(cuts.begin(), cuts.end(), [](float a, float b) { return b - a < .02f; }), cuts.end());
+    if (cuts.size() < 2) return {};
+    if (back) std::reverse(cuts.begin(), cuts.end());
+
+    // The free stretch at x that shares the most height with [lo, hi]; false if there is none.
+    std::vector<std::pair<float, float>> taken;
+    auto freeAt = [&](float x, float& lo, float& hi) {
+        taken.clear();
+        for (auto o : walls) if (float a, b; heightAt(*o, x, a, b)) taken.push_back({a, b});
+        taken.push_back({top, 1e9f});
+        std::sort(taken.begin(), taken.end());
+        float most = -1, newLo = 0, newHi = 0, floor = bottom;
+        for (auto [a, b] : taken) {
+            const float shared = std::min(a, hi) - std::max(floor, lo);
+            if (a - floor > .5f && shared >= 0 && shared > most) { most = shared; newLo = floor; newHi = a; }
+            floor = std::max(floor, b);
+        }
+        if (most < 0) return false;
+        lo = newLo; hi = newHi;
+        return true;
+    };
+    float lo = from.y, hi = from.y;
+    std::vector<Point> under, over;
+    for (size_t i = 0; i + 1 < cuts.size(); ++i) {
+        const float a = cuts[i], b = cuts[i + 1], in = (b - a) * .01f;
+        if (!freeAt(a + in, lo, hi)) break;
+        const float low = lo, high = hi;
+        if (!freeAt(b - in, lo, hi)) break;
+        under.push_back({a, low}); under.push_back({b, lo});
+        over.push_back({a, high}); over.push_back({b, hi});
+    }
+    if (under.empty()) return {};
+    under = simplified(under, .3f); over = simplified(over, .3f);
+    under.insert(under.end(), over.rbegin(), over.rend());
+    return toRings(tidy({under}));
+}
+
 std::vector<Object> pieces(Zone const& zone) {
     std::vector<Object> out;
     if (!zone.valid()) return out;
@@ -146,32 +270,24 @@ std::vector<Object> pieces(Zone const& zone) {
         out.push_back(o);
         return out.back();
     };
-    auto line = [&](Point a, Point b, float thick) {
-        const float dx = b.x - a.x, dy = b.y - a.y;
-        const float x = (a.x + b.x) / 2, y = (a.y + b.y) / 2;
-        if (dy == 0) { if (dx != 0) add(x, y, std::fabs(dx), thick); return; }
-        if (dx == 0) { add(x, y, thick, std::fabs(dy)); return; }
-        Object& o = add(x, y, std::hypot(dx, dy), thick);
-        o.oriented = true; o.angle = std::atan2(dy, dx);
-    };
-    auto const& p = zone.points;
-    if (zone.radius > 0) {
-        for (size_t i = 0; i < p.size(); ++i) {
-            add(p[i].x, p[i].y, 2 * zone.radius, 2 * zone.radius).radius = zone.radius;
-            if (i) line(p[i - 1], p[i], 2 * zone.radius);
-        }
-        return out;
-    }
-    const auto b = zone.bounds();
-    if (zone.upright()) { add((b.left + b.right) / 2, (b.bottom + b.top) / 2, b.right - b.left, b.top - b.bottom); return out; }
+    const auto b = boundsOf(zone.shape);
+    if (isRectangle(zone.shape)) { add((b.left + b.right) / 2, (b.bottom + b.top) / 2, b.width(), b.height()); return out; }
     // The outline, and lines through the inside for players who get there without crossing it.
-    for (size_t i = 0, j = p.size() - 1; i < p.size(); j = i++) line(p[j], p[i], 0);
+    std::vector<float> corners;
+    for (auto const& ring : zone.shape) for (size_t i = 0, j = ring.size() - 1; i < ring.size(); j = i++) {
+        const Point p = ring[j], q = ring[i];
+        corners.push_back(q.y);
+        const float dx = q.x - p.x, dy = q.y - p.y, x = (p.x + q.x) / 2, y = (p.y + q.y) / 2;
+        if (dy == 0) add(x, y, std::fabs(dx), 0);
+        else if (dx == 0) add(x, y, 0, std::fabs(dy));
+        else { Object& o = add(x, y, std::hypot(dx, dy), 0); o.oriented = true; o.angle = std::atan2(dy, dx); }
+    }
     std::vector<float> below; float since = 0, last = 0;
     auto close = [&] { for (size_t i = 0; i + 1 < below.size(); i += 2) add((below[i] + below[i + 1]) / 2, (since + last) / 2, below[i + 1] - below[i], last - since); };
     for (float y = b.bottom + kLineGap / 2; y < b.top; y += kLineGap) {
-        auto now = crossings(p, y);
+        auto now = spans(zone.shape, y);
         // Lines of the same width join into one box, unless a corner lies between them.
-        const bool same = now == below && std::none_of(p.begin(), p.end(), [&](Point const& q) { return q.y >= last && q.y <= y; });
+        const bool same = now == below && std::none_of(corners.begin(), corners.end(), [&](float c) { return c >= last && c <= y; });
         if (!same) { close(); below = std::move(now); since = y; }
         last = y;
     }
@@ -222,14 +338,17 @@ Pose poseWhenMet(Track const& track, std::vector<Player> const& flight) {
     return best;
 }
 
-// One zone per line: on players from to radius x y x y ...
+// One zone per line: on locked players from to, then for every ring its size and points.
 std::string writeZones(std::vector<Zone> const& zones) {
     std::ostringstream out;
     out.imbue(std::locale::classic());
     out.precision(9);
     for (auto const& z : zones) {
-        out << z.on << ' ' << (int)z.players << ' ' << z.from << ' ' << z.to << ' ' << z.radius;
-        for (auto const& p : z.points) out << ' ' << p.x << ' ' << p.y;
+        out << z.on << ' ' << z.locked << ' ' << (int)z.players << ' ' << z.from << ' ' << z.to;
+        for (auto const& ring : z.shape) {
+            out << ' ' << ring.size();
+            for (auto const& p : ring) out << ' ' << p.x << ' ' << p.y;
+        }
         out << '\n';
     }
     return out.str();
@@ -241,10 +360,15 @@ std::vector<Zone> readZones(std::string const& text) {
     for (std::string line; std::getline(lines, line);) {
         std::istringstream in(line);
         in.imbue(std::locale::classic());
-        Zone z; int players = 3; Point p;
-        if (!(in >> z.on >> players >> z.from >> z.to >> z.radius) || players < 1 || players > 3 || z.radius < 0) continue;
+        Zone z; int players = 0; size_t count = 0;
+        if (!(in >> z.on >> z.locked >> players >> z.from >> z.to) || players < 1 || players > 3) continue;
         z.players = (uint8_t)players;
-        while (in >> p.x >> p.y) z.points.push_back(p);
+        while (in >> count) {
+            Ring ring; Point p;
+            while (ring.size() < count && in >> p.x >> p.y) ring.push_back(p);
+            z.shape.push_back(std::move(ring)); // a cut off ring makes the zone invalid below
+            if (z.shape.back().size() < count) { z.shape.clear(); break; }
+        }
         if (z.valid()) zones.push_back(std::move(z));
     }
     return zones;

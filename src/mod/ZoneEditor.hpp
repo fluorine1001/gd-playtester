@@ -32,9 +32,9 @@ protected:
     // --- the level ---
     struct Item { GameObject* object; char const* frame; float x, y, turnX, turnY, scaleX, scaleY; bool flipX, flipY, matters, there; int layer, order; gdp::Object box; };
     std::map<int, std::vector<Item>> m_items;           // by column of the level
-    std::map<int, cocos2d::CCNode*> m_columns;          // the ones on screen
+    std::map<int, std::vector<cocos2d::CCNode*>> m_columns; // the ones on screen
     void collect(PlayLayer* layer);
-    cocos2d::CCNode* buildColumn(std::vector<Item> const& items);
+    std::vector<cocos2d::CCNode*> buildColumn(std::vector<Item> const& items);
     void loadColumns(float);
     void drawPlays();                                   // the ones that no area closes
     cocos2d::CCDrawNode* m_plays = nullptr;
@@ -89,6 +89,7 @@ protected:
     bool overBars(cocos2d::CCPoint at) const;
     float listHeight() const;
     CCMenuItemSpriteExtra* button(char const* caption, char const* bg, float scale, cocos2d::CCPoint at, std::function<void()> action);
+    std::vector<cocos2d::CCLabelBMFont*> note(std::string const& words, float y, int opacity = 255);
     void icon(char const* frame, float scale, cocos2d::CCPoint at, std::function<void()> action, bool enabled = true);
     cocos2d::CCNode* toolPicture(gdp::Tool tool);
     std::function<void(cocos2d::CCObject*)> afterClick(std::function<void()> action);

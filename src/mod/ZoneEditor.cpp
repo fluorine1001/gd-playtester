@@ -14,10 +14,12 @@ using gdp::Tool;
 using gdp::Zone;
 
 namespace {
-constexpr float kTopBar = 28, kBottomBar = 58, kColumn = 300;
-constexpr float kTools = 54, kToolRow = 25, kList = 104, kListRow = 17;
+constexpr float kTopBar = 28, kBottomBar = 74, kColumn = 300;
+constexpr float kTools = 142, kToolRow = 31, kSwitches = 84, kList = 104, kListRow = 17;
 constexpr int kListRows = 9;
-constexpr float kSlideLeft = 110, kSlideRight = 80; // the slider's distance to the edges of the screen
+constexpr float kSlide = 210; // the length of the slider, in the middle above as in the game's editor
+
+float slideLeft() { return (CCDirector::get()->getWinSize().width - kSlide) / 2; }
 
 CCPoint cc(Point p) { return {p.x, p.y}; }
 
@@ -185,7 +187,10 @@ CCSprite* copyOf(CCSprite* from, Paint const& paint, Paint const& detail, CCSpri
     for (auto child : CCArrayExt<CCNode*>(from->getChildren())) {
         auto part = typeinfo_cast<CCSprite*>(child);
         if (!part || part->getTexture() != from->getTexture()) continue; // a batch has one texture
-        auto copy = copyOf(part, part == second ? detail : paint, detail, second, fade);
+        Paint own = part == second ? detail : paint;
+        // Shadows inside blocks stay black and as faint as they are, whatever the colour of the block.
+        if (auto c = part->getColor(); !(c.r | c.g | c.b) && (from->getColor().r | from->getColor().g | from->getColor().b)) own = {{0, 0, 0}, paint.opacity * part->getOpacity() / 255.f, false};
+        auto copy = copyOf(part, own, detail, second, fade);
         if (!copy) continue;
         copy->setPosition(part->getPosition());
         copy->setRotationX(part->getRotationX()); copy->setRotationY(part->getRotationY());
@@ -197,22 +202,26 @@ CCSprite* copyOf(CCSprite* from, Paint const& paint, Paint const& detail, CCSpri
 }
 } // namespace
 
-CCNode* ZoneEditor::buildColumn(std::vector<Item> const& items) {
-    auto column = CCNode::create();
-    // One batch per layer, texture and way of blending, so that crowded levels stay fluent.
+std::vector<CCNode*> ZoneEditor::buildColumn(std::vector<Item> const& items) {
+    std::vector<CCNode*> column;
+    // One batch for things of the same depth, texture and way of blending. The batches of all columns lie
+    // side by side in one node, so that wide things keep their depth where they reach into the next column.
     std::map<std::tuple<int, bool, CCTexture2D*>, CCSpriteBatchNode*> batches;
-    auto put = [&](CCSprite* sprite, int layer, bool blend) {
-        auto& batch = batches[{layer, blend, sprite->getTexture()}];
+    auto put = [&](CCSprite* sprite, Item const& item, bool blend) {
+        const int depth = item.layer * 100000 + std::clamp(item.order, -49999, 49999);
+        auto& batch = batches[{depth, blend, sprite->getTexture()}];
         if (!batch) {
             batch = CCSpriteBatchNode::createWithTexture(sprite->getTexture(), 64);
             if (blend) batch->setBlendFunc({GL_SRC_ALPHA, GL_ONE});
-            column->addChild(batch, layer);
+            m_objects->addChild(batch, depth);
+            column.push_back(batch);
         }
         batch->addChild(sprite);
     };
     auto boxes = CCDrawNode::create();
     boxes->m_bUseArea = false;
-    column->addChild(boxes, 100);
+    m_objects->addChild(boxes, 10000000);
+    column.push_back(boxes);
     for (auto const& item : items) {
         if (!item.matters && !s_decoration) continue;
         auto pose = [&](CCSprite* sprite) {
@@ -223,14 +232,21 @@ CCNode* ZoneEditor::buildColumn(std::vector<Item> const& items) {
         };
         auto obj = item.object;
         if (item.frame) {
-            if (auto sprite = CCSprite::createWithSpriteFrameName(item.frame)) { pose(sprite); put(sprite, item.layer, false); }
+            if (auto sprite = CCSprite::createWithSpriteFrameName(item.frame)) { pose(sprite); put(sprite, item, false); }
         } else if (obj->getTexture()) {
+            // What has been faded or switched off is not drawn, or a curtain could cover the level; what the player can
+            // touch stays faintly visible.
+            float fade = obj->getGroupDisabled() ? 0 : obj->groupOpacityMod();
+            if (item.matters) fade = item.there ? std::max(fade, .35f) : .3f;
+            else if (fade < .01f) continue;
             // A copy of the object with the colours its channels have right now, whether or not it is on screen in the game.
             const Paint base = paintOf(obj, obj->m_baseColor), detail = paintOf(obj, obj->m_detailColor);
-            const float fade = item.there ? 1.f : .3f;
             auto second = obj->m_colorSprite;
-            if (second && second->getParent() != obj && second->getTexture()) if (auto sprite = copyOf(second, detail, detail, nullptr, fade)) { pose(sprite); put(sprite, item.layer, detail.blend); }
-            if (auto sprite = copyOf(obj, base, detail, second, fade)) { pose(sprite); put(sprite, item.layer, base.blend); }
+            const bool apart = second && second->getParent() != obj && second->getTexture(), below = apart && second->getZOrder() < obj->getZOrder();
+            auto drawSecond = [&] { if (auto sprite = copyOf(second, detail, detail, nullptr, fade)) { pose(sprite); put(sprite, item, detail.blend); } };
+            if (below) drawSecond();
+            if (auto sprite = copyOf(obj, base, detail, second, fade)) { pose(sprite); put(sprite, item, base.blend); }
+            if (apart && !below) drawSecond();
         }
         if (!item.matters || !item.there) continue;
         auto const& o = item.box;
@@ -252,15 +268,13 @@ void ZoneEditor::loadColumns(float) {
     const int first = (int)std::floor((m_view.x - reach) / kColumn), last = (int)std::floor((m_view.x + reach) / kColumn);
     for (auto it = m_columns.begin(); it != m_columns.end();) {
         if (it->first >= first - 1 && it->first <= last + 1) { ++it; continue; }
-        it->second->removeFromParent();
+        for (auto node : it->second) node->removeFromParent();
         it = m_columns.erase(it);
     }
     int built = 0; // a few per frame, so that moving through the level does not stutter
     for (auto it = m_items.lower_bound(first); it != m_items.end() && it->first <= last && built < 3; ++it) {
         if (m_columns.contains(it->first)) continue;
-        auto column = buildColumn(it->second);
-        m_objects->addChild(column);
-        m_columns[it->first] = column;
+        m_columns[it->first] = buildColumn(it->second);
         ++built;
     }
 }
@@ -353,12 +367,11 @@ void ZoneEditor::applyView() {
     for (float x = std::floor(low.x / step) * step; x <= high.x; x += step) m_grid->drawSegment({screenX(x), 0}, {screenX(x), size.height}, .25f, {0, 0, 0, .35f});
     for (float y = std::floor(low.y / step) * step; y <= high.y; y += step) m_grid->drawSegment({0, screenY(y)}, {size.width, screenY(y)}, .25f, {0, 0, 0, .35f});
     m_grid->drawSegment({0, screenY(gdp::kGroundY)}, {size.width, screenY(gdp::kGroundY)}, .6f, {1, 1, 1, .8f});
-    if (m_thumb) m_thumb->setPositionX(kSlideLeft + (m_view.x - m_left) / (m_right - m_left) * (size.width - kSlideLeft - kSlideRight));
+    if (m_thumb) m_thumb->setPositionX(slideLeft() + (m_view.x - m_left) / (m_right - m_left) * kSlide);
 }
 
 void ZoneEditor::slideTo(float x) {
-    const float width = CCDirector::get()->getWinSize().width - kSlideLeft - kSlideRight;
-    moveView({m_left + std::clamp((x - kSlideLeft) / width, 0.f, 1.f) * (m_right - m_left), m_view.y});
+    moveView({m_left + std::clamp((x - slideLeft()) / kSlide, 0.f, 1.f) * (m_right - m_left), m_view.y});
 }
 
 #if GEODE_COMP_GD_VERSION >= 22090
@@ -385,8 +398,8 @@ gdp::ZoneEdit::Keys ZoneEditor::keys() {
 
 bool ZoneEditor::overBars(CCPoint at) const {
     const auto size = CCDirector::get()->getWinSize();
-    if (at.y > size.height - kTopBar || at.y < kBottomBar) return true;
-    if (at.x < kTools && at.y > size.height - kTopBar - 5 * kToolRow - 34) return true;
+    if (at.y < kBottomBar) return true;
+    if (at.y > size.height - kTopBar) return at.x < 90 || at.x > size.width - 62 || std::abs(at.x - size.width / 2) < kSlide / 2 + 14;
     return at.x > size.width - kList && at.y > size.height - kTopBar - listHeight();
 }
 
@@ -402,7 +415,7 @@ bool ZoneEditor::ccTouchBegan(CCTouch* touch, CCEvent*) {
     const CCPoint at = touch->getLocation();
     const auto size = CCDirector::get()->getWinSize();
     m_pressed = m_last = at;
-    if (at.y > size.height - kTopBar && at.x >= kSlideLeft - 10 && at.x <= size.width - kSlideRight + 10) { m_drag = Drag::Slide; slideTo(at.x); return true; }
+    if (at.y > size.height - kTopBar && std::abs(at.x - size.width / 2) < kSlide / 2 + 14) { m_drag = Drag::Slide; slideTo(at.x); return true; }
     if (overBars(at)) return true;
     if (m_space || m_edit.tool() == Tool::Hand) { m_drag = Drag::Pan; return true; }
     m_drag = Drag::Tool;
@@ -499,7 +512,7 @@ void ZoneEditor::goTo(int zone) {
     const auto b = gdp::boundsOf(m_edit.zones[zone].shape);
     const auto size = CCDirector::get()->getWinSize();
     // Zooms out if the area would not fit.
-    const float fits = std::min((size.width - kTools - kList - 40) / std::max(1.f, b.width()), (size.height - kTopBar - kBottomBar - 40) / std::max(1.f, b.height()));
+    const float fits = std::min((size.width - kList - 80) / std::max(1.f, b.width()), (size.height - kTopBar - kBottomBar - 40) / std::max(1.f, b.height()));
     if (fits < m_zoom) zoomTo(fits, middle());
     moveView(CCPoint{(b.left + b.right) / 2, (b.bottom + b.top) / 2});
 }
@@ -684,6 +697,20 @@ CCMenuItemSpriteExtra* ZoneEditor::button(char const* caption, char const* bg, f
     return item;
 }
 
+// A sentence between the tools and the switches, on two lines if it is long.
+std::vector<CCLabelBMFont*> ZoneEditor::note(std::string const& words, float y, int opacity) {
+    const float left = kTools + 8, width = CCDirector::get()->getWinSize().width - kSwitches - 6 - left;
+    std::vector<std::string> lines{words};
+    if (words.size() > 58) if (const auto cut = words.find(' ', words.size() / 2); cut != words.npos) lines = {words.substr(0, cut), words.substr(cut + 1)};
+    std::vector<CCLabelBMFont*> labels;
+    for (auto const& line : lines) {
+        labels.push_back(text(line, "chatFont.fnt", .55f, {left, y}, {0, .5f}, width));
+        labels.back()->setOpacity(opacity);
+        y -= 10;
+    }
+    return labels;
+}
+
 void ZoneEditor::icon(char const* frame, float scale, CCPoint at, std::function<void()> action, bool enabled) {
     auto sprite = CCSprite::createWithSpriteFrameName(frame);
     if (!sprite) return;
@@ -740,8 +767,13 @@ void ZoneEditor::refresh() {
         back->setPosition({x, y});
         m_ui->addChild(back, 0);
     };
-    bar(0, size.height - kTopBar, size.width, kTopBar);
     bar(0, 0, size.width, kBottomBar);
+    auto lines = CCDrawNode::create();
+    lines->m_bUseArea = false;
+    const ccColor4F faint{1, 1, 1, .35f};
+    lines->drawSegment({0, kBottomBar}, {size.width, kBottomBar}, .4f, {1, 1, 1, .8f});
+    for (float x : {kTools, size.width - kSwitches}) lines->drawSegment({x, 6}, {x, kBottomBar - 6}, .3f, faint);
+    m_ui->addChild(lines, 1);
 
     // Top: undo, redo, delete, where in the level, back
     const float top = size.height - kTopBar / 2;
@@ -749,21 +781,20 @@ void ZoneEditor::refresh() {
     icon("GJ_redoBtn_001.png", .5f, {46, top}, [this] { m_edit.redo(); refresh(); }, m_edit.canRedo());
     icon("GJ_trashBtn_001.png", .5f, {74, top}, [this] { m_edit.remove(); refresh(); }, !m_edit.selection.empty() || !m_edit.pen().empty());
     if (auto groove = CCSprite::create("slidergroove.png")) {
-        groove->setScaleX((size.width - kSlideLeft - kSlideRight + 12) / groove->getContentSize().width);
+        groove->setScaleX((kSlide + 12) / groove->getContentSize().width);
         groove->setScaleY(.7f);
-        groove->setPosition({(kSlideLeft + size.width - kSlideRight) / 2, top});
+        groove->setPosition({size.width / 2, top});
         m_ui->addChild(groove, 1);
     }
     auto thumb = CCSprite::create("sliderthumb.png");
     thumb->setScale(.7f);
-    thumb->setPosition({kSlideLeft, top});
+    thumb->setPosition({slideLeft(), top});
     m_ui->addChild(thumb, 2);
     m_thumb = thumb;
     button("Done", "GJ_button_01.png", .5f, {size.width - 32, top}, [this] { onClose(nullptr); });
 
-    bar(0, size.height - kTopBar - 5 * kToolRow - 34, kTools, 5 * kToolRow + 34);
     buildTools();
-    bar(size.width - kList, size.height - kTopBar - listHeight(), kList, listHeight());
+    if (s_list && !m_edit.zones.empty()) bar(size.width - kList, size.height - kTopBar - listHeight(), kList, listHeight());
     buildList();
     buildProperties();
     applyView();
@@ -811,13 +842,15 @@ CCNode* ZoneEditor::toolPicture(Tool tool) {
 void ZoneEditor::buildTools() {
     const auto size = CCDirector::get()->getWinSize();
     for (int i = 0; i < (int)Tool::Count; ++i) {
-        auto item = CCMenuItemExt::createSpriteExtra(toolPicture((Tool)i), afterClick([this, i] { m_edit.choose((Tool)i); refresh(); }));
-        item->setPosition({14.5f + 25 * (i % 2), size.height - kTopBar - kToolRow * (i / 2 + .5f)});
+        auto picture = toolPicture((Tool)i);
+        picture->setScale(1.15f);
+        auto item = CCMenuItemExt::createSpriteExtra(picture, afterClick([this, i] { m_edit.choose((Tool)i); refresh(); }));
+        item->setPosition({17 + 27.f * (i % 5), kBottomBar - 6 - kToolRow * (i / 5 + .5f)});
         m_menu->addChild(item);
     }
-    const float y = size.height - kTopBar - 5 * kToolRow - 17;
-    icon("GJ_zoomInBtn_001.png", .45f, {14.5f, y}, [this] { zoomTo(m_zoom * 1.3f, middle()); });
-    icon("GJ_zoomOutBtn_001.png", .45f, {39.5f, y}, [this] { zoomTo(m_zoom / 1.3f, middle()); });
+    const float y = (size.height + kBottomBar) / 2; // at the left edge, where the game's editor has them
+    icon("GJ_zoomInBtn_001.png", .6f, {18, y + 14}, [this] { zoomTo(m_zoom * 1.3f, middle()); });
+    icon("GJ_zoomOutBtn_001.png", .6f, {18, y - 14}, [this] { zoomTo(m_zoom / 1.3f, middle()); });
 }
 
 // All areas of the level. A click selects one and goes there.
@@ -871,26 +904,26 @@ void ZoneEditor::buildList() {
 
 void ZoneEditor::buildProperties() {
     const auto size = CCDirector::get()->getWinSize();
-    const float high = 43, low = 16, right = size.width - 150;
+    const float left = kTools + 8, high = 60, low = 37, last = 14, right = size.width - kSwitches - 6;
     char const *on = "GJ_button_02.png", *off = "GJ_button_01.png";
 
     // Right: what new points stick to, and what is shown.
-    button(s_grid == 30 ? "Grid 1" : s_grid > 0 ? "Grid 1/2" : "Grid off", s_grid > 0 ? on : off, .4f, {size.width - 104, high}, [this] {
+    button(s_grid == 30 ? "Grid 1" : s_grid > 0 ? "Grid 1/2" : "Grid off", s_grid > 0 ? on : off, .4f, {size.width - kSwitches / 2, high}, [this] {
         m_edit.grid = s_grid = s_grid == 30 ? 15 : s_grid == 15 ? 0 : 30;
         refresh();
     });
-    button("Snap to blocks", s_snapToObjects ? on : off, .32f, {size.width - 38, high}, [this] { m_edit.snapToObjects = s_snapToObjects = !s_snapToObjects; refresh(); });
-    button("Decoration", s_decoration ? on : off, .36f, {size.width - 38, low}, [this] {
+    button("Snap to blocks", s_snapToObjects ? on : off, .34f, {size.width - kSwitches / 2, low}, [this] { m_edit.snapToObjects = s_snapToObjects = !s_snapToObjects; refresh(); });
+    button("Decoration", s_decoration ? on : off, .38f, {size.width - kSwitches / 2, last}, [this] {
         s_decoration = !s_decoration;
-        for (auto& [_, column] : m_columns) column->removeFromParent();
+        for (auto& [_, column] : m_columns) for (auto node : column) node->removeFromParent();
         m_columns.clear();
         refresh();
     });
 
     if (m_edit.tool() == Tool::Brush || m_edit.tool() == Tool::Eraser) {
-        text(fmt::format("Size {:.1f}", m_edit.brush / 15), "bigFont.fnt", .3f, {size.width - 146, low}, {0, .5f}, 40);
-        button("-", off, .4f, {size.width - 98, low}, [this] { resizeBrush(1 / 1.2f); refresh(); });
-        button("+", off, .4f, {size.width - 80, low}, [this] { resizeBrush(1.2f); refresh(); });
+        text(fmt::format("Size {:.1f}", m_edit.brush / 15), "bigFont.fnt", .3f, {left + 160, high}, {0, .5f}, 50);
+        button("-", off, .4f, {left + 222, high}, [this] { resizeBrush(1 / 1.2f); refresh(); });
+        button("+", off, .4f, {left + 242, high}, [this] { resizeBrush(1.2f); refresh(); });
     }
 
     if (m_edit.tool() == Tool::Section) { buildPart(); return; }
@@ -905,10 +938,10 @@ void ZoneEditor::buildProperties() {
             "Rub parts of areas away. Only the selected ones, if there are any.",
             "Click between floor and ceiling to close the way there, or drag along it.",
             "Drag to look around. Holding Space does the same with every tool.", ""};
-        text(gdp::toolName(m_edit.tool()), "goldFont.fnt", .45f, {10, high + 3}, {0, .5f});
-        if (m_edit.pen().size() >= 3) button("Close shape", "GJ_button_01.png", .4f, {130, high + 2}, [this] { m_edit.finishPen(); refresh(); });
-        text(hints[(int)m_edit.tool()], "chatFont.fnt", .55f, {10, low + 9}, {0, .5f}, right - 14);
-        text("Wheel: up and down, with Shift sideways, with Ctrl zoom.  Ctrl+Z undo, Ctrl+C / V copy and paste, [ ] brush size, arrow keys move", "chatFont.fnt", .5f, {10, low - 5}, {0, .5f}, right - 14)->setOpacity(150);
+        text(gdp::toolName(m_edit.tool()), "goldFont.fnt", .45f, {left, high}, {0, .5f});
+        if (m_edit.pen().size() >= 3) button("Close shape", "GJ_button_01.png", .4f, {left + 190, high}, [this] { m_edit.finishPen(); refresh(); });
+        note(hints[(int)m_edit.tool()], low + 5);
+        note("Wheel: up and down, with Shift sideways, with Ctrl zoom. Ctrl+Z undo, Ctrl+C / V copy and paste, [ ] brush size, arrow keys move.", low - 18, 150);
         return;
     }
 
@@ -917,23 +950,24 @@ void ZoneEditor::buildProperties() {
     auto act = [this](auto command) { return [this, command] { command(m_edit); refresh(); }; };
     using Edit = gdp::ZoneEdit;
     // First row: when the area counts.
-    button(zone.on ? "On" : "Off", zone.on ? "GJ_button_01.png" : "GJ_button_06.png", .4f, {22, high}, act([value = !zone.on](Edit& e) { e.edit([=](Zone& z) { z.on = value; }); }));
-    button(zone.locked ? "Locked" : "Lock", zone.locked ? on : off, .4f, {64, high}, act([value = !zone.locked](Edit& e) { e.edit([=](Zone& z) { z.locked = value; }, true); }));
-    button(zone.players == 3 ? "Both icons" : zone.players == 1 ? "Icon 1" : "Icon 2", off, .4f, {124, high}, // for dual parts
+    button(zone.on ? "On" : "Off", zone.on ? "GJ_button_01.png" : "GJ_button_06.png", .4f, {left + 14, high}, act([value = !zone.on](Edit& e) { e.edit([=](Zone& z) { z.on = value; }); }));
+    button(zone.locked ? "Locked" : "Lock", zone.locked ? on : off, .4f, {left + 54, high}, act([value = !zone.locked](Edit& e) { e.edit([=](Zone& z) { z.locked = value; }, true); }));
+    button(zone.players == 3 ? "Both icons" : zone.players == 1 ? "Icon 1" : "Icon 2", off, .4f, {left + 112, high}, // for dual parts
         act([value = (uint8_t)(zone.players == 3 ? 1 : zone.players == 1 ? 2 : 3)](Edit& e) { e.edit([=](Zone& z) { z.players = value; }); }));
     // For levels that come back to the same place.
-    text("From", "bigFont.fnt", .3f, {166, high}, {0, .5f});
-    percentInput(zone.from, {208, high}, &Zone::from);
-    text("% to", "bigFont.fnt", .3f, {229, high}, {0, .5f});
-    percentInput(zone.to, {276, high}, &Zone::to);
-    text("%", "bigFont.fnt", .3f, {297, high}, {0, .5f});
-    text(count == 1 ? "1 area" : fmt::format("{} areas", count), "chatFont.fnt", .5f, {312, high}, {0, .5f}, right - 314);
+    text("From", "bigFont.fnt", .3f, {left + 154, high}, {0, .5f});
+    percentInput(zone.from, {left + 196, high}, &Zone::from);
+    text("% to", "bigFont.fnt", .3f, {left + 217, high}, {0, .5f});
+    percentInput(zone.to, {left + 264, high}, &Zone::to);
+    text("%", "bigFont.fnt", .3f, {left + 285, high}, {0, .5f});
+    text(count == 1 ? "1 area" : fmt::format("{} areas", count), "chatFont.fnt", .5f, {right, last}, {1, .5f});
     // Second row: what can be done with it. With Shift in small steps.
-    float x = 8;
+    float x = left, y = low;
     auto place = [&](char const* caption, char const* bg, std::function<void()> action) {
         auto item = button(caption, bg, .38f, {0, low}, std::move(action));
         const float width = item->getScaledContentSize().width;
-        item->setPositionX(x + width / 2);
+        if (x + width > right) { x = left; y = last; }
+        item->setPosition({x + width / 2, y});
         x += width + 4;
     };
     place("Grow", off, [this] { m_edit.grow(keys().shift ? 1.f : 7.5f); refresh(); });
@@ -951,22 +985,22 @@ void ZoneEditor::buildProperties() {
 // Where the part that is analysed starts and ends.
 void ZoneEditor::buildPart() {
     const auto size = CCDirector::get()->getWinSize();
-    const float high = 43, low = 16, right = size.width - 150;
+    const float left = kTools + 8, high = 60, low = 37, last = 14, right = size.width - kSwitches - 6;
     char const *on = "GJ_button_02.png", *off = "GJ_button_01.png";
     const bool end = m_edit.placingEnd;
     auto const& part = m_edit.part;
     auto const& route = m_edit.route;
     const int index = m_edit.markIndex(end);
     auto choose = [this](bool which) { return [this, which] { m_edit.placingEnd = which; goToMark(); refresh(); }; };
-    button("Start", end ? off : on, .42f, {26, high}, choose(false));
-    button("End", end ? on : off, .42f, {66, high}, choose(true));
+    button("Start", end ? off : on, .42f, {left + 18, high}, choose(false));
+    button("End", end ? on : off, .42f, {left + 58, high}, choose(true));
 
     auto input = TextInput::create(62, "", "bigFont.fnt");
     input->setCommonFilter(CommonFilter::Float);
     input->setMaxCharCount(6);
     input->setString(fmt::format("{:.1f}", end ? part.to : part.from));
     input->setScale(.6f);
-    input->setPosition({108, high});
+    input->setPosition({left + 100, high});
     input->setCallback([this](std::string const& typed) {
         if (auto number = numFromString<float>(typed)) {
             m_edit.placeAt(std::clamp(number.unwrap(), 0.f, 100.f));
@@ -976,10 +1010,10 @@ void ZoneEditor::buildPart() {
     });
     m_ui->addChild(input, 3);
     m_inputs.push_back(input);
-    text("%", "bigFont.fnt", .3f, {129, high}, {0, .5f});
+    text("%", "bigFont.fnt", .3f, {left + 121, high}, {0, .5f});
 
     // The same place several times: which one is meant.
-    float x = 146;
+    float x = left + 136;
     const auto all = gdp::passes(route, m_edit.mark(end));
     if (all.size() > 1 && (end ? part.end.has_value() : part.start.has_value())) {
         const int at = (int)(std::find(all.begin(), all.end(), index) - all.begin());
@@ -1022,8 +1056,7 @@ void ZoneEditor::buildPart() {
     const bool wrong = part.end ? gdp::passesUntil(route, part) < 1 : part.to <= part.from;
     if (wrong) line = "The end lies before the start.";
     if (!line.empty()) {
-        auto label = text(line, "chatFont.fnt", .55f, {10, low + 9}, {0, .5f}, right - 14);
-        if (wrong) label->setColor({255, 120, 120});
-    } else text("Click or drag to set the end. The arrow shows which way the player comes past.", "chatFont.fnt", .55f, {10, low + 9}, {0, .5f}, right - 14);
-    text("Drag the green box or the yellow line, or click a free place. White: how you have played it, as far as you survived.", "chatFont.fnt", .5f, {10, low - 5}, {0, .5f}, right - 14)->setOpacity(150);
+        for (auto label : note(line, low + 5)) if (wrong) label->setColor({255, 120, 120});
+    } else note("Click or drag to set the end. The arrow shows which way the player comes past.", low + 5);
+    note("Drag the green box or the yellow line, or click a free place. White: how you have played it, as far as you survived.", low - 18, 150);
 }

@@ -79,7 +79,7 @@ void walk(Route& route, std::vector<Sign> const& signs, Journey const& journey) 
             const bool line = o.h > 5000; // goes off by itself as the player passes
             const float edge = (p.sideways ? o.y : o.x) - ahead * (line ? 30 : p.sideways ? o.h : o.w) / 2;
             if ((edge - from) * ahead < 0 || (edge - to) * ahead >= 0) continue;
-            const float across = p.sideways ? o.x : o.y, reach = (p.sideways ? o.w : o.h) / 2 + 150; // half the height of a flying part
+            const float across = p.sideways ? o.x : o.y, reach = (p.sideways ? o.w : o.h) / 2 + 120; // most of the height of a flying part
             if (std::fabs(across - p.across()) <= reach) hit.push_back(it->sign);
         }
         auto gap = [&](int i) { return std::fabs((p.sideways ? signs[i].what.x : signs[i].what.y) - p.across()); };

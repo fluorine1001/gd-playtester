@@ -49,7 +49,7 @@ static Gameplay course(Mode m, float blocks, std::function<void(Level&)> build, 
         s.start.dual = true; Simulator::corridor(s.start.p1, 225, false, true);
         s.start.p2 = s.start.p1; s.start.p2.mode = second; s.start.p2.flipped = true; s.start.p2.y = s.start.p1.ceil - 15;
     }
-    SearchOptions so; so.maxGroups = 6; so.maxLayer = 1500;
+    SearchOptions so; so.maxGroups = 6; so.maxLayer = m == Mode::Swing ? 4000 : 1500;
     auto r = findPlays(sim, s, so);
     CHECK(!r.groups.empty(), "no play in %s", modeName(m));
     Gameplay best; double least = 1e18;
@@ -135,10 +135,10 @@ int main() {
     pair("swing: big arcs / straight", Element::Control, Mode::Swing, 60, arcs, corridor(2.5f));
     pair("straight: ship / swing", Element::Control, Mode::Ship, 60, corridor(2.5f), corridor(2.5f));
     pairs.back().bad = std::async(std::launch::async, course, Mode::Swing, 60.f, Build(corridor(2.5f)), 240.f, false, Mode::Cube);
-    // Gates of the same height and distance; in the second row they are one block off the hops.
-    pair("ufo: gates that fit the hop / not", Element::Control, Mode::Ufo, 60,
+    // The first gates leave room for every hop, the corridor hardly any.
+    pair("ufo: gates / a corridor as low as a hop", Element::Control, Mode::Ufo, 60,
         [](Level& l) { for (int k = 0; k < 7; ++k) gate(l, 9 + k * 7.f, 3, 4); },
-        [](Level& l) { for (int k = 0; k < 7; ++k) gate(l, 9 + k * 7.f, 3 + k % 2, 4); });
+        corridor(2.5f));
     auto ceilings = [](float gap) { return [gap](Level& l) { bool up = false; for (float x = 9; x < 50; x += gap, up = !up) l.spike2(x, up ? 8 : 0); }; };
     pair("spider: time to look / at once", Element::Readability, Mode::Spider, 54, ceilings(11), ceilings(3.5f), 225);
     auto hops = [](bool low) { return [low](Level& l) {

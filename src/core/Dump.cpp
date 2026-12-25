@@ -20,7 +20,7 @@ struct Reader {
 template <class F> void each(F& f, auto& o) requires requires { o.slopeUp; } {
     f(o.uid); f(o.kind); f(o.x); f(o.y); f(o.w); f(o.h); f(o.angle); f(o.radius); f(o.oriented); f(o.oneWay); f(o.noBounds); f(o.flipped);
     f(o.slopeUp); f(o.slopeCeiling); f(o.slopeHazard); f(o.speed); f(o.dashAngle); f(o.exitX); f(o.exitY); f(o.hasExit); f(o.change);
-    f(o.reverse); f(o.flippedSide); f(o.forceX); f(o.forceY); f(o.toSideways); f(o.toLeft); f(o.toFlipped); f(o.keepVy); f(o.addVy); f(o.players); f(o.held); f(o.heldFrom); f(o.keepX); f(o.keepY);
+    f(o.reverse); f(o.flippedSide); f(o.forceX); f(o.forceY); f(o.toSideways); f(o.toLeft); f(o.toFlipped); f(o.keepVy); f(o.addVy); f(o.players); f(o.held); f(o.heldFrom); f(o.keepX); f(o.keepY); f(o.multi);
 }
 template <class F> void each(F& f, auto& p) requires requires { p.robotTime; } {
     f(p.x); f(p.y); f(p.vy); f(p.floor); f(p.ceil); f(p.mode); f(p.speed); f(p.mini); f(p.flipped); f(p.grounded); f(p.rising); f(p.button);

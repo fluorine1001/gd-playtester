@@ -48,6 +48,7 @@ struct Object {
     int speed = 1;                      // 0..4 for speed portals
     float dashAngle = 0;                // radians, dash orbs
     float exitX = 0, exitY = 0;         // teleport portals
+    bool multi = false;                 // orbs that every new click uses again
     bool keepX = false, keepY = false;  // teleports that leave the player's own x or y alone
     bool hasExit = false;
     int change = -1;                    // trigger orbs and touch triggers: index into World::changes

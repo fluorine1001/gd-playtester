@@ -264,4 +264,6 @@ Copy it to `Geometry Dash/geode/mods`.
 ## Credits
 
 24 h precision: NaN GD (https://nandl.pages.dev). Physics values and rules were learned from
-camila314/gd-sim and eoq2/pathfinder (written anew here, not copied). They are not yet verified in the game.
+camila314/gd-sim and eoq2/pathfinder, and the rules for slopes, turned boxes, dual, portals, teleports, saws
+and click timing from b1nt1n/PathWeaver (MIT License, Copyright (c) 2026 The gdsolver Authors); all written
+anew here. They are not yet verified in the game.

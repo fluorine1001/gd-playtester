@@ -515,7 +515,9 @@ void ZoneEditor::drawPart() {
         label->setString(fmt::format("{} {:.1f}%", which ? "End" : "Start", percent).c_str());
         label->setColor({(GLubyte)(color.r * 255), (GLubyte)(color.g * 255), (GLubyte)(color.b * 255)});
         label->setScale(.35f * pixel);
-        label->setPosition(cc(at));
+        // Never under the bars.
+        const float ceiling = toLevel({0, CCDirector::get()->getWinSize().height - kTopBar - 14}).y;
+        label->setPosition({at.x, std::min(at.y, ceiling)});
     };
     const bool showStart = starts || active, showEnd = ends || active;
     const auto way = [&](int i) { return i >= 0 ? route[i] : gdp::Place{}; };
@@ -626,7 +628,7 @@ void ZoneEditor::refresh() {
     m_ui->addChild(m_menu, 3);
 
     auto bar = [&](float x, float y, float width, float height) {
-        auto back = CCLayerColor::create({0, 0, 0, 170}, width, height);
+        auto back = CCLayerColor::create({0, 0, 0, 215}, width, height);
         back->setPosition({x, y});
         m_ui->addChild(back, 0);
     };

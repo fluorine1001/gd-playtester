@@ -499,6 +499,10 @@ void Simulator::collide(State& s, Player& p, int tick, StepInfo& info) const {
     Object threats[16]; int threatCount = 0;
     world->nearby(p.x, half + 2, tick, s.acts, p.sideways, [&](Object const& o) {
         if (p.dead) return;
+        if (o.kind == Kind::Forbidden) {
+            if ((o.players & (&p == &s.p1 ? 1 : 2)) && boxHit(p.x, p.y, half, o)) p.dead = true;
+            return;
+        }
         if (o.kind >= Kind::Force) {
             if (!boxHit(p.x, p.y, half, o)) return;
             switch (o.kind) {

@@ -24,6 +24,7 @@ enum class Kind : int {
     // Special blocks: waves slide on solids, no repeated jumps while holding, end of a dash,
     // the head may touch blocks, the head turns gravity.
     SlideBlock = 1005, NoHoldBlock = 1006, StopDashBlock = 1007, HeadBlock = 1008, FlipBlock = 1009,
+    Forbidden = 1010,    // drawn by the user: a play that touches it does not count
 };
 
 enum class Mode : uint8_t { Cube, Ship, Ball, Ufo, Wave, Robot, Spider, Swing };
@@ -51,6 +52,7 @@ struct Object {
     float forceX = 0, forceY = 0;       // force blocks
     bool toSideways = false, toLeft = false, toFlipped = false; // Rotate: how the player moves afterwards
     float keepVy = 1, addVy = 0;        // Rotate: new vy = keepVy * vy + addVy
+    uint8_t players = 3;                // Forbidden: 1 = the first player, 2 = the second, 3 = both
     int surface = 0, surfaceSide = 0;   // filled in by World::build; the second for vertical movement
 };
 

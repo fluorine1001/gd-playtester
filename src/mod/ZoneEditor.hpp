@@ -30,17 +30,19 @@ protected:
 #endif
 
     // --- the level ---
-    struct Item { char const* frame; float x, y, turnX, turnY, scaleX, scaleY; bool flipX, flipY, matters, there; int order; gdp::Object box; };
+    struct Item { GameObject* object; char const* frame; float x, y, turnX, turnY, scaleX, scaleY; bool flipX, flipY, matters, there; int layer, order; gdp::Object box; };
     std::map<int, std::vector<Item>> m_items;           // by column of the level
     std::map<int, cocos2d::CCNode*> m_columns;          // the ones on screen
     void collect(PlayLayer* layer);
     cocos2d::CCNode* buildColumn(std::vector<Item> const& items);
     void loadColumns(float);
-    void drawPlays();
+    void drawPlays();                                   // the ones that no area closes
+    cocos2d::CCDrawNode* m_plays = nullptr;
 
     // --- the view ---
     cocos2d::CCNode* m_world = nullptr;
     cocos2d::CCNode* m_objects = nullptr;
+    cocos2d::CCNode* m_ground = nullptr;
     cocos2d::CCDrawNode* m_grid = nullptr;
     cocos2d::CCDrawNode* m_overlay = nullptr;
     cocos2d::CCDrawNode* m_marks = nullptr;             // start, end and the way between them
@@ -67,7 +69,7 @@ protected:
     cocos2d::CCPoint m_pressed, m_last;                 // on screen
     bool m_space = false;
     int m_page = 0;                                     // of the list
-    static inline bool s_decoration = false, s_list = true, s_snapToObjects = true;
+    static inline bool s_decoration = true, s_list = true, s_snapToObjects = true;
     static inline float s_grid = 30, s_brush = 10;
     static inline gdp::Tool s_tool = gdp::Tool::Box;
 

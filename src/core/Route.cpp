@@ -1,6 +1,7 @@
 #include "Route.hpp"
 #include <algorithm>
 #include <cmath>
+#include <tuple>
 
 namespace gdp {
 namespace {
@@ -62,7 +63,7 @@ void walk(Route& route, std::vector<Sign> const& signs, Journey const& journey) 
     for (auto const& s : signs) { low = std::min(low, s.what.y - 600); high = std::max(high, s.what.y + 600); left = std::min(left, s.what.x - 600); }
 
     Place p = route.back();
-    p.flown = false;
+    p.flown = p.lost = false;
     std::vector<int> hit;
     for (int step = 0; step < 60 * 900; ++step) {
         Place next = p;
@@ -88,7 +89,12 @@ void walk(Route& route, std::vector<Sign> const& signs, Journey const& journey) 
         for (int i : hit) {
             Object const& o = signs[i].what;
             const uint32_t family = 1u << familyOf(o.kind);
-            if (done & family) continue;
+            if (done & family) { // another way leads through this one: does it change something else?
+                Place other = next;
+                next.unsure |= follow(other, o) && (o.kind == Kind::Teleport || std::tie(other.mode, other.speed, other.mini, other.dual, other.flipped, other.left, other.sideways)
+                    != std::tie(next.mode, next.speed, next.mini, next.dual, next.flipped, next.left, next.sideways));
+                continue;
+            }
             if (!follow(next, o)) continue;
             done |= family;
             if (signs[i].channel >= 0) next.channel = signs[i].channel;
@@ -163,6 +169,24 @@ int passesUntil(Route const& route, Part const& part) {
     int count = 0;
     for (int i : passes(route, {part.end->x, part.end->y})) count += i > from && i <= to;
     return count;
+}
+
+bool closed(std::vector<Zone> const& zones, Point at, float half, int icon, float percent) {
+    return std::any_of(zones.begin(), zones.end(), [&](Zone const& z) {
+        return z.on && (z.players & icon) && percent >= z.from && percent <= z.to && touches(z.shape, at.x, at.y, half);
+    });
+}
+
+int playableUntil(Route const& route, std::vector<Zone> const& zones, int from) {
+    int i = std::max(from, 0);
+    while (i < (int)route.size() && route[i].flown && !route[i].lost && !closed(zones, {route[i].x, route[i].y}, route[i].half(), 1, route[i].percent)) ++i;
+    return i;
+}
+
+void lose(Route& route, double seconds) {
+    if (route.empty()) return;
+    const double end = route.back().time;
+    for (size_t i = route.size(); i-- > 0 && end - route[i].time <= seconds;) route[i].lost = true;
 }
 
 Point settle(std::vector<Object> const& objects, Point at, float half, float reach) {

@@ -5,6 +5,7 @@
 #include "ZoneStore.hpp"
 #include <algorithm>
 #include <cmath>
+#include <tuple>
 
 using namespace geode::prelude;
 using gdp::Kind;
@@ -48,11 +49,22 @@ bool ZoneEditor::init(Closed closed) {
     m_closeBtn->setVisible(false);
     m_closeBtn->setEnabled(false);
 
-    if (auto back = CCSprite::create("game_bg_01_001.png")) {
+    // The background and the ground of the level itself, in their colours at this moment.
+    auto channel = [&](int id) { return layer->m_effectManager->getColorAction(id)->m_color; };
+    auto back = layer->m_background && layer->m_background->getTexture() ? CCSprite::createWithTexture(layer->m_background->getTexture()) : CCSprite::create("game_bg_01_001.png");
+    if (back) {
         back->setPosition(size / 2);
         back->setScale(std::max(size.width / back->getContentSize().width, size.height / back->getContentSize().height));
-        back->setColor({40, 90, 190});
+        back->setColor(channel(1000));
         m_mainLayer->addChild(back, 0);
+    }
+    m_ground = CCNode::create();
+    m_mainLayer->addChild(m_ground, 1);
+    const auto tile = fmt::format("groundSquare_{:02}_001.png", std::max(1, layer->m_levelSettings->m_groundIndex));
+    for (int i = 0; i < 16; ++i) if (auto square = CCSprite::create(tile.c_str())) {
+        square->setAnchorPoint({0, 1});
+        square->setColor(channel(1001));
+        m_ground->addChild(square);
     }
     m_grid = CCDrawNode::create(); m_grid->m_bUseArea = false;
     m_mainLayer->addChild(m_grid, 1);
@@ -81,7 +93,6 @@ bool ZoneEditor::init(Closed closed) {
     }
     collect(layer);
     m_edit.bottom = m_bottom; m_edit.top = m_top;
-    drawPlays();
     m_view = layer->m_player1->m_position;
     setMouseEnabled(true);
     setKeyboardEnabled(true);
@@ -116,14 +127,17 @@ void ZoneEditor::collect(PlayLayer* layer) {
         if (!obj || obj == layer->m_anticheatSpike) continue;
         Item item{};
         item.matters = !obj->m_isNoTouch && session.readObject(obj, item.box);
-        item.frame = ObjectToolbox::sharedState()->intKeyToFrame(obj->m_objectID);
+        item.object = obj;
+        // Triggers are invisible while playing; here they get the picture they have in the game's editor.
+        if (typeinfo_cast<EffectGameObject*>(obj) && !item.matters) item.frame = ObjectToolbox::sharedState()->intKeyToFrame(obj->m_objectID);
         if (item.frame && !*item.frame) item.frame = nullptr;
-        if (!item.matters && !item.frame) continue;
+        if (!item.matters && !item.frame && (!obj->getTexture() || obj->m_isInvisible)) continue;
         item.x = (float)obj->m_positionX; item.y = (float)obj->m_positionY;
         item.turnX = obj->getRotationX(); item.turnY = obj->getRotationY();
         item.scaleX = obj->m_scaleX; item.scaleY = obj->m_scaleY;
         item.flipX = obj->isFlipX(); item.flipY = obj->isFlipY();
-        item.order = (int)obj->m_zLayer * 1000 + obj->m_zOrder;
+        item.layer = (int)obj->m_zLayer ? (int)obj->m_zLayer : (int)obj->m_defaultZLayer;
+        item.order = obj->m_zOrder ? obj->m_zOrder : obj->m_defaultZOrder;
         item.there = true;
         if (item.matters && obj->m_groupCount > 0) {
             // Things that move are shown where the player meets them, if the part has been scanned.
@@ -142,32 +156,81 @@ void ZoneEditor::collect(PlayLayer* layer) {
         m_items[(int)std::floor(item.x / kColumn)].push_back(item);
     }
     for (auto& [_, items] : m_items)
-        std::stable_sort(items.begin(), items.end(), [](Item const& a, Item const& b) { return a.order < b.order; });
+        std::stable_sort(items.begin(), items.end(), [](Item const& a, Item const& b) { return std::tie(a.layer, a.order) < std::tie(b.layer, b.order); });
 }
+
+namespace {
+struct Paint { ccColor3B color; float opacity; bool blend; };
+
+Paint paintOf(GameObject* obj, GJSpriteColor* color) {
+    Paint paint{{255, 255, 255}, 1, false};
+    if (!color) return paint;
+    const int channel = color->m_colorID ? color->m_colorID : color->m_defaultColorID;
+    if (channel == 1010) paint.color = {0, 0, 0}; // always black
+    else if (channel > 0 && channel != 1011) {
+        auto action = PlayLayer::get()->m_effectManager->getColorAction(channel);
+        paint = {action->m_color, action->m_currentOpacity, action->m_blending};
+    }
+    if (color->m_usesHSV) paint.color = GameToolbox::transformColor(paint.color, color->m_hsv);
+    return paint;
+}
+
+// A sprite with the parts it consists of.
+CCSprite* copyOf(CCSprite* from, Paint const& paint, Paint const& detail, CCSprite* second, float fade) {
+    auto sprite = CCSprite::createWithSpriteFrame(from->displayFrame());
+    if (!sprite) return nullptr;
+    sprite->setAnchorPoint(from->getAnchorPoint());
+    sprite->setColor(paint.color);
+    sprite->setOpacity((GLubyte)(std::clamp(paint.opacity * fade, 0.f, 1.f) * 255));
+    for (auto child : CCArrayExt<CCNode*>(from->getChildren())) {
+        auto part = typeinfo_cast<CCSprite*>(child);
+        if (!part || part->getTexture() != from->getTexture()) continue; // a batch has one texture
+        auto copy = copyOf(part, part == second ? detail : paint, detail, second, fade);
+        if (!copy) continue;
+        copy->setPosition(part->getPosition());
+        copy->setRotationX(part->getRotationX()); copy->setRotationY(part->getRotationY());
+        copy->setScaleX(part->getScaleX()); copy->setScaleY(part->getScaleY());
+        copy->setFlipX(part->isFlipX()); copy->setFlipY(part->isFlipY());
+        sprite->addChild(copy, part->getZOrder());
+    }
+    return sprite;
+}
+} // namespace
 
 CCNode* ZoneEditor::buildColumn(std::vector<Item> const& items) {
     auto column = CCNode::create();
-    // One batch per texture, so that crowded levels stay fluent.
-    std::map<std::pair<bool, CCTexture2D*>, CCSpriteBatchNode*> batches;
+    // One batch per layer, texture and way of blending, so that crowded levels stay fluent.
+    std::map<std::tuple<int, bool, CCTexture2D*>, CCSpriteBatchNode*> batches;
+    auto put = [&](CCSprite* sprite, int layer, bool blend) {
+        auto& batch = batches[{layer, blend, sprite->getTexture()}];
+        if (!batch) {
+            batch = CCSpriteBatchNode::createWithTexture(sprite->getTexture(), 64);
+            if (blend) batch->setBlendFunc({GL_SRC_ALPHA, GL_ONE});
+            column->addChild(batch, layer);
+        }
+        batch->addChild(sprite);
+    };
     auto boxes = CCDrawNode::create();
     boxes->m_bUseArea = false;
-    column->addChild(boxes, 5);
+    column->addChild(boxes, 100);
     for (auto const& item : items) {
         if (!item.matters && !s_decoration) continue;
-        if (auto frame = item.frame ? CCSpriteFrameCache::sharedSpriteFrameCache()->spriteFrameByName(item.frame) : nullptr) {
-            auto sprite = CCSprite::createWithSpriteFrame(frame);
+        auto pose = [&](CCSprite* sprite) {
             sprite->setPosition({item.x, item.y});
             sprite->setRotationX(item.turnX); sprite->setRotationY(item.turnY);
             sprite->setScaleX(item.scaleX); sprite->setScaleY(item.scaleY);
             sprite->setFlipX(item.flipX); sprite->setFlipY(item.flipY);
-            if (!item.matters) { sprite->setColor({150, 170, 210}); sprite->setOpacity(110); }
-            else if (!item.there) sprite->setOpacity(70);
-            auto& batch = batches[{item.matters, frame->getTexture()}];
-            if (!batch) {
-                batch = CCSpriteBatchNode::createWithTexture(frame->getTexture(), 64);
-                column->addChild(batch, item.matters ? 2 : 1);
-            }
-            batch->addChild(sprite);
+        };
+        auto obj = item.object;
+        if (item.frame) {
+            if (auto sprite = CCSprite::createWithSpriteFrameName(item.frame)) { pose(sprite); put(sprite, item.layer, false); }
+        } else if (obj->getTexture()) {
+            // A copy of the object with the colours its channels have right now, whether or not it is on screen in the game.
+            const Paint base = paintOf(obj, obj->m_baseColor), detail = paintOf(obj, obj->m_detailColor);
+            const float fade = item.there ? 1.f : .3f;
+            auto second = obj->m_colorSprite;
+            if (second && second->getParent() != obj && second->getTexture()) if (auto sprite = copyOf(second, detail, detail, nullptr, fade)) { pose(sprite); put(sprite, item.layer, detail.blend); }
+            if (auto sprite = copyOf(obj, base, detail, second, fade)) { pose(sprite); put(sprite, item.layer, base.blend); }
         }
         if (!item.matters || !item.there) continue;
         auto const& o = item.box;
@@ -202,12 +265,26 @@ void ZoneEditor::loadColumns(float) {
     }
 }
 
-// The plays that were found, to see which way has to be closed, and where the player is now.
+// The plays that were found and are still possible, to see which way is left to close, and where the player is now.
 void ZoneEditor::drawPlays() {
     auto& session = Session::get();
-    auto node = CCDrawNode::create();
-    node->m_bUseArea = false;
-    m_world->addChild(node, 5);
+    if (!m_plays) {
+        m_plays = CCDrawNode::create();
+        m_plays->m_bUseArea = false;
+        m_world->addChild(m_plays, 5);
+    }
+    auto node = m_plays;
+    node->clear();
+    auto open = [&](int i) {
+        auto const& p = session.groups[i].play.path;
+        for (int k = 0; k <= session.groups[i].play.steps && k < (int)p.size(); k += 4) {
+            gdp::Place place;
+            place.mode = p[k].mode; place.mini = p[k].mini;
+            const float percent = session.percentAt(k);
+            if (gdp::closed(m_edit.zones, {p[k].x, p[k].y}, place.half(), 1, percent) || (p[k].dual && gdp::closed(m_edit.zones, {p[k].x2, p[k].y2}, place.half(), 2, percent))) return false;
+        }
+        return true;
+    };
     auto line = [&](int i, ccColor4F color, float width) {
         auto const& p = session.groups[i].play.path;
         for (int k = 4; k <= session.groups[i].play.steps && k < (int)p.size(); k += 4) {
@@ -217,8 +294,8 @@ void ZoneEditor::drawPlays() {
         }
     };
     auto tint = [](int i, float a) { auto c = Panel::colorOf(i); return ccColor4F{c.r / 255.f, c.g / 255.f, c.b / 255.f, a}; };
-    for (int i = 0; i < (int)session.groups.size() && i < 12; ++i) if (i != session.selected) line(i, tint(i, .5f), .5f);
-    if (session.selected < (int)session.groups.size()) line(session.selected, tint(session.selected, 1), 1.2f);
+    for (int i = 0; i < (int)session.groups.size() && i < 12; ++i) if (i != session.selected && open(i)) line(i, tint(i, .5f), .5f);
+    if (session.selected < (int)session.groups.size() && open(session.selected)) line(session.selected, tint(session.selected, 1), 1.2f);
     if (auto layer = PlayLayer::get()) {
         const CCPoint at = layer->m_player1->m_position;
         node->drawRect({at.x - 15, at.y - 15}, {at.x + 15, at.y + 15}, {1, 1, 1, .15f}, .8f, {1, 1, 1, .9f});
@@ -257,6 +334,17 @@ void ZoneEditor::applyView() {
 
     const auto size = CCDirector::get()->getWinSize();
     const Point low = toLevel({0, 0}), high = toLevel({size.width, size.height});
+    if (auto squares = m_ground->getChildren(); squares && squares->count()) {
+        const float width = static_cast<CCNode*>(squares->objectAtIndex(0))->getContentSize().width;
+        // Zoomed out, the squares get wider than they are, or there would not be enough of them.
+        const float wide = std::max(1.f, std::ceil((high.x - low.x) / width / (squares->count() - 1)));
+        float x = std::floor(low.x / (width * wide)) * width * wide;
+        for (auto square : CCArrayExt<CCNode*>(squares)) {
+            square->setScaleX(m_zoom * wide); square->setScaleY(m_zoom);
+            square->setPosition({c.x + (x - m_view.x) * m_zoom, c.y + (gdp::kGroundY - m_view.y) * m_zoom});
+            x += width * wide;
+        }
+    }
     m_grid->clear();
     float step = 30;
     while (step * m_zoom < 7) step *= 5;
@@ -501,19 +589,27 @@ void ZoneEditor::drawPart() {
         if (starts && start.x > low.x) m_marks->drawRect({low.x, low.y}, {std::min(start.x, high.x), high.y}, dark, 0, dark);
         if (ends && end.x < high.x) m_marks->drawRect({std::max(end.x, low.x), low.y}, {high.x, high.y}, dark, 0, dark);
     }
-    if (active) { // the way; dashed where it is only worked out from the portals
-        size_t last = 0;
-        int dash = 0;
-        for (size_t i = 1; i < route.size(); ++i) {
-            auto const &a = route[last], &b = route[i];
-            const float step = std::hypot(b.x - a.x, b.y - a.y);
-            if (step < 5 * pixel && i + 1 < route.size()) continue;
-            last = i; ++dash;
-            if (step > 100 + 5 * pixel || std::max(a.x, b.x) < low.x || std::min(a.x, b.x) > high.x || std::max(a.y, b.y) < low.y || std::min(a.y, b.y) > high.y) continue;
-            if (!b.flown && dash % 2) continue;
-            const bool within = (int)i > from && (int)i <= to;
-            m_marks->drawSegment({a.x, a.y}, {b.x, b.y}, (within ? 1.1f : .7f) * pixel, within ? ccColor4F{1, 1, 1, .9f} : ccColor4F{1, 1, 1, .35f});
-        }
+    if (active) {
+        // The user's own play, as far as it did not lead to a death or into an area. What is only worked out from the
+        // portals knows nothing about obstacles and is not drawn. Pale where it is not a play of this part.
+        const int first = std::max(from, 0), end = gdp::playableUntil(route, m_edit.zones, first);
+        const bool same = from >= 0 && from < (int)route.size() && std::hypot(route[from].x - start.x, route[from].y - start.y) < 15;
+        auto line = [&](int i, int until, float width, float alpha) {
+            int last = i;
+            for (++i; i < until; ++i) {
+                auto const &a = route[last], &b = route[i];
+                const float step = std::hypot(b.x - a.x, b.y - a.y);
+                if (step < 4 * pixel && i + 1 < until) continue;
+                last = i;
+                if (step > 100 + 4 * pixel || std::max(a.x, b.x) < low.x || std::min(a.x, b.x) > high.x || std::max(a.y, b.y) < low.y || std::min(a.y, b.y) > high.y) continue;
+                m_marks->drawSegment({a.x, a.y}, {b.x, b.y}, width * pixel, {1, 1, 1, alpha});
+            }
+        };
+        const int before = gdp::playableUntil(route, m_edit.zones, 0);
+        if (before >= first) line(0, first + 1, .7f, .35f);
+        const int inside = std::max(first, std::min(end, to + 1));
+        line(first, inside, same ? 1.1f : .7f, same ? .9f : .35f);
+        if (end > inside) line(std::max(first, inside - 1), end, .7f, .35f);
     }
     auto name = [&](int which, bool shown, float percent, Point at, ccColor4F color) {
         auto label = m_names[which];
@@ -545,7 +641,12 @@ void ZoneEditor::drawPart() {
         const bool lying = way(to).sideways;
         const float reach = gdp::kMarkReach, bold = active && m_edit.placingEnd ? 1.8f : 1.1f;
         m_marks->drawSegment(lying ? CCPoint{end.x - reach, end.y} : CCPoint{end.x, end.y - reach}, lying ? CCPoint{end.x + reach, end.y} : CCPoint{end.x, end.y + reach}, bold * pixel, gold);
-        m_marks->drawDot(cc(end), 3.5f * pixel, gold);
+        // Which way the player goes past it.
+        const float s = (way(to).left ? -7 : 7) * pixel;
+        CCPoint arrow[] = {lying ? CCPoint{end.x, end.y + 2 * s} : CCPoint{end.x + 2 * s, end.y},
+                           lying ? CCPoint{end.x - s, end.y} : CCPoint{end.x, end.y + s},
+                           lying ? CCPoint{end.x + s, end.y} : CCPoint{end.x, end.y - s}};
+        m_marks->drawPolygon(arrow, 3, gold, 0, gold);
         name(1, true, part.to, lying ? Point{end.x + reach + 30 * pixel, end.y} : Point{end.x, end.y + reach + 2 * pixel}, gold);
     } else name(1, false, 0, {}, gold);
 }
@@ -647,12 +748,14 @@ void ZoneEditor::refresh() {
     icon("GJ_undoBtn_001.png", .5f, {18, top}, [this] { m_edit.undo(); refresh(); }, m_edit.canUndo() || !m_edit.pen().empty());
     icon("GJ_redoBtn_001.png", .5f, {46, top}, [this] { m_edit.redo(); refresh(); }, m_edit.canRedo());
     icon("GJ_trashBtn_001.png", .5f, {74, top}, [this] { m_edit.remove(); refresh(); }, !m_edit.selection.empty() || !m_edit.pen().empty());
-    auto rail = CCLayerColor::create({255, 255, 255, 70}, size.width - kSlideLeft - kSlideRight, 4);
-    rail->setPosition({kSlideLeft, top - 2});
-    m_ui->addChild(rail, 1);
-    auto thumb = CCLayerColor::create({255, 200, 0, 255}, 8, 16);
-    thumb->ignoreAnchorPointForPosition(false);
-    thumb->setAnchorPoint({.5f, .5f});
+    if (auto groove = CCSprite::create("slidergroove.png")) {
+        groove->setScaleX((size.width - kSlideLeft - kSlideRight + 12) / groove->getContentSize().width);
+        groove->setScaleY(.7f);
+        groove->setPosition({(kSlideLeft + size.width - kSlideRight) / 2, top});
+        m_ui->addChild(groove, 1);
+    }
+    auto thumb = CCSprite::create("sliderthumb.png");
+    thumb->setScale(.7f);
     thumb->setPosition({kSlideLeft, top});
     m_ui->addChild(thumb, 2);
     m_thumb = thumb;
@@ -664,6 +767,7 @@ void ZoneEditor::refresh() {
     buildList();
     buildProperties();
     applyView();
+    drawPlays();
     drawZones();
 }
 
@@ -768,7 +872,7 @@ void ZoneEditor::buildList() {
 void ZoneEditor::buildProperties() {
     const auto size = CCDirector::get()->getWinSize();
     const float high = 43, low = 16, right = size.width - 150;
-    char const *on = "GJ_button_02.png", *off = "GJ_button_04.png";
+    char const *on = "GJ_button_02.png", *off = "GJ_button_01.png";
 
     // Right: what new points stick to, and what is shown.
     button(s_grid == 30 ? "Grid 1" : s_grid > 0 ? "Grid 1/2" : "Grid off", s_grid > 0 ? on : off, .4f, {size.width - 104, high}, [this] {
@@ -848,7 +952,7 @@ void ZoneEditor::buildProperties() {
 void ZoneEditor::buildPart() {
     const auto size = CCDirector::get()->getWinSize();
     const float high = 43, low = 16, right = size.width - 150;
-    char const *on = "GJ_button_02.png", *off = "GJ_button_04.png";
+    char const *on = "GJ_button_02.png", *off = "GJ_button_01.png";
     const bool end = m_edit.placingEnd;
     auto const& part = m_edit.part;
     auto const& route = m_edit.route;
@@ -913,13 +1017,13 @@ void ZoneEditor::buildPart() {
         const auto s = part.start ? *part.start : index >= 0 ? gdp::startFrom(route, index) : StartAt{};
         static constexpr char const* speeds[] = {"0.5x", "1x", "2x", "3x", "4x"};
         line = fmt::format("{}, {}{}{}{}{}{}", gdp::modeName(s.mode), speeds[std::clamp(s.speed, 0, 4)], s.mini ? ", mini" : "", s.dual ? ", dual" : "", s.flipped ? ", upside down" : "", s.reverse ? ", reverse" : "", s.sideways ? ", rotated" : "");
-        line += s.own ? "  (set by hand)" : p.flown ? "  (as you played it)" : "  (from the portals before it)";
+        line += s.own ? "  (set by hand)" : p.flown ? "  (as you played it)" : p.unsure ? "  (a guess: there were several portals to choose from. Check it with State.)" : "  (from the portals before it)";
     }
     const bool wrong = part.end ? gdp::passesUntil(route, part) < 1 : part.to <= part.from;
     if (wrong) line = "The end lies before the start.";
     if (!line.empty()) {
         auto label = text(line, "chatFont.fnt", .55f, {10, low + 9}, {0, .5f}, right - 14);
         if (wrong) label->setColor({255, 120, 120});
-    } else text("Click or drag to set the end. The line is where the player has to come past.", "chatFont.fnt", .55f, {10, low + 9}, {0, .5f}, right - 14);
-    text("Drag the green box or the yellow line, or click a free place. Dashed: the way worked out from the portals; it gets exact by playing.", "chatFont.fnt", .5f, {10, low - 5}, {0, .5f}, right - 14)->setOpacity(150);
+    } else text("Click or drag to set the end. The arrow shows which way the player comes past.", "chatFont.fnt", .55f, {10, low + 9}, {0, .5f}, right - 14);
+    text("Drag the green box or the yellow line, or click a free place. White: how you have played it, as far as you survived.", "chatFont.fnt", .5f, {10, low - 5}, {0, .5f}, right - 14)->setOpacity(150);
 }

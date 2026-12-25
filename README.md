@@ -45,8 +45,9 @@ come back to the same place. Objects that move are drawn where the player meets 
 With the tool **Start and end** (S), drag the green box to where the part starts and the yellow line to where it ends, or
 click a free place. The start snaps to surfaces and takes its mode, speed and size from the way the player has come so far;
 **State** changes them by hand. If the level passes the same place several times, the pass nearest to the click is taken and
-**<** and **>** pick another one. The way through the level is drawn as you have played it, and from there on dashed, as the
-portals suggest. Percentages can still be typed, here and in the window.
+**<** and **>** pick another one. Your own play is
+drawn as far as you survived and no area closes it. Where you have not been yet, the portals tell the state; if there were
+several to choose from, the editor says so. Plays found by the search disappear as soon as an area closes them. Percentages can still be typed, here and in the window.
 
 ## How it works
 

@@ -268,7 +268,7 @@ void Session::levelOpened() {
     phase = Phase::Idle; m_waiting = false; selected = 0; m_startPercent = 0; m_endPercent = 100; m_tick = 0; complete = coarse = false;
 }
 void Session::levelClosed() { levelOpened(); }
-void Session::levelReset() { m_tick = 0; m_extra = 0; m_waiting = false; }
+void Session::levelReset() { m_lost = false; m_tick = 0; m_extra = 0; m_waiting = false; }
 
 bool Session::setStart(PlayLayer* layer, std::string& error) {
     if (layer->m_player1->m_isDead) { error = "The player is dead. Resume and try again."; return false; }
@@ -723,7 +723,7 @@ void Session::afterCommands(PlayLayer* layer) {
 
 bool Session::playerDied(PlayLayer* layer) {
     if (m_waiting) return true;
-    if (!controlsGame()) return false;
+    if (!controlsGame()) { if (!m_lost) gdp::lose(m_trip); m_lost = true; return false; }
     if (phase == Phase::Scanning) return true; // the scan flies through everything
     if (!current()) { finish(layer); return true; }
     auto& g = *current();
@@ -928,7 +928,7 @@ void Session::record(PlayLayer* layer) {
     if (now - (m_trip.empty() ? 0 : m_trip.back().time) > .25) return; // started somewhere else: something would be missing
     auto place = placeOf(readPlayer(layer, layer->m_player1, false));
     place.time = now; place.percent = layer->getCurrentPercent();
-    place.dual = layer->m_gameState.m_isDualMode; place.flown = true;
+    place.dual = layer->m_gameState.m_isDualMode; place.flown = true; place.lost = m_lost;
     m_trip.push_back(place);
 }
 

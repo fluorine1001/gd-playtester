@@ -16,9 +16,12 @@ struct Place {
     bool mini = false, dual = false, flipped = false, left = false, sideways = false;
     int order = 0, channel = 0; // of the gameplay, see StartAt
     bool flown = false;         // seen in the game, not worked out from the portals
+    bool lost = false;          // flown, but it led to a death soon after
+    bool unsure = false;        // there was a choice of portals before
 
     float along() const { return sideways ? y : x; }
     float across() const { return sideways ? x : y; }
+    float half() const { Player p; p.mode = mode; p.mini = mini; return p.half(); }
 };
 using Route = std::vector<Place>;
 
@@ -71,6 +74,14 @@ int startOf(Route const& route, Part const& part);
 int endOf(Route const& route, Part const& part);
 // How many times the end is passed after the start until it counts; 0: never.
 int passesUntil(Route const& route, Part const& part);
+
+// Whether an icon (1 the first, 2 the second) is in an area that counts at this moment.
+bool closed(std::vector<Zone> const& zones, Point at, float half, int icon, float percent);
+// The flown way from place `from` on that can really be played: ends (exclusive) where it was not flown, led to
+// a death or meets an area.
+int playableUntil(Route const& route, std::vector<Zone> const& zones, int from);
+// The user died in the last place: the way there from `seconds` before leads nowhere.
+void lose(Route& route, double seconds = 1);
 
 // Puts an icon of this size on the nearest surface within `reach`.
 Point settle(std::vector<Object> const& objects, Point at, float half, float reach);

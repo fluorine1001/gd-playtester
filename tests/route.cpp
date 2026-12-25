@@ -63,6 +63,16 @@ int main() {
         Journey j; j.length = 1000; walk(r, {}, j);
         CHECK(r[20].flown && !r.back().flown && r.back().mode == Mode::Ufo && r.back().y == 200 && r.back().x >= 1000, "continued");
     }
+    { // only what can really be played is shown
+        Route r; for (int i = 0; i < 300; ++i) { Place p; p.x = i * 5.f; p.y = 105; p.time = i / 60.; p.percent = i / 10.f; p.flown = true; r.push_back(p); }
+        CHECK(playableUntil(r, {}, 0) == 300, "all of it");
+        Zone z; z.shape = rectangle({600, 90}, {630, 120}); CHECK(playableUntil(r, {z}, 0) == 117 && playableUntil(r, {z}, 150) == 300, "until the area: %d", playableUntil(r, {z}, 0));
+        z.from = 50; CHECK(playableUntil(r, {z}, 0) == 300, "an area for later"); z.from = 0; z.players = 2; CHECK(playableUntil(r, {z}, 0) == 300, "for the other icon"); z.players = 3; z.on = false; CHECK(playableUntil(r, {z}, 0) == 300, "off");
+        lose(r); const int end = playableUntil(r, {}, 0); CHECK(end >= 238 && end <= 240, "without the way to the death: %d", end);
+        Journey j; j.length = 3000; walk(r, {}, j); CHECK(playableUntil(r, {}, 0) == end && !r.back().lost && playableUntil(r, {}, 400) == 400, "a guess is no play");
+        auto two = walked({sign(Kind::Ship, 600, 105), sign(Kind::Wave, 600, 225)}, 2000), one = walked({sign(Kind::Ship, 600, 105), sign(Kind::Ship, 600, 225)}, 2000);
+        CHECK(two.back().unsure && !two[10].unsure && !one.back().unsure, "a choice of portals");
+    }
     { // on surfaces
         Object o; o.x = 300; o.y = 135; o.w = o.h = 30;
         CHECK(settle({o}, {310, 170}, 15, 20).y == 165, "on the block"); CHECK(settle({o}, {400, 112}, 15, 20).y == 105, "on the ground");

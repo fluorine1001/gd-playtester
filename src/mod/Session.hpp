@@ -108,6 +108,7 @@ private:
     gdp::Route m_trip, m_farthest;        // the user's own attempt and the one that got farthest
     int m_steps = 0;
     void record(PlayLayer* layer);
+    bool m_lost = false;                  // the user has died in this attempt; with a noclip it goes on
     geode::Ref<StartPosObject> m_startObject, m_ownStart; // the one in use, the level's own
     bool m_ownTest = false;
     std::vector<gdp::Flown> m_flown;      // the last play as the game ran it

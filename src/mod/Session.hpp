@@ -1,10 +1,13 @@
 // One playtest of the open level: scan the part, search on a worker thread, replay the plays.
 #pragma once
+#include "../core/Dump.hpp"
 #include "../core/Gameplay.hpp"
 #include <Geode/Geode.hpp>
 #include <atomic>
+#include <filesystem>
 #include <map>
 #include <memory>
+#include <optional>
 #include <string>
 #include <thread>
 #include <vector>
@@ -18,6 +21,14 @@ struct RatedGroup {
     float drift = 0;            // largest height difference between simulation and game
 };
 
+// A start position like the one of the level editor. Coordinates are the editor's: the ground is at 0.
+struct StartAt {
+    float x = 0, y = 15;
+    gdp::Mode mode = gdp::Mode::Cube;
+    int speed = 1;              // 0 half, 1 normal, 2 double, 3 triple, 4 quadruple
+    bool mini = false, dual = false, flipped = false, reverse = false;
+};
+
 class Session {
 public:
     enum class Phase { Idle, Scanning, Searching, Playing, Checking };
@@ -27,6 +38,11 @@ public:
     // --- called by the panel ---
     bool setStart(PlayLayer* layer, std::string& error);
     void setEnd(float percent) { m_endPercent = percent; }
+    void setStartAt(PlayLayer* layer, std::optional<StartAt> const& at); // nothing: back to checkpoints
+    std::optional<StartAt> const& startAt() const { return m_startAt; }
+    static StartAt whereNow(PlayLayer* layer);
+    std::string saveReport();             // writes the last analysis to a file and returns its name
+    static std::filesystem::path reports();
     bool analyze(PlayLayer* layer, std::string& error);
     void play(PlayLayer* layer, int group);
     void checkAll(PlayLayer* layer);
@@ -49,11 +65,13 @@ public:
     bool waiting() const { return m_waiting; }
     bool ownInput() const { return m_ownInput; }
     int stepsPerFrame() const;
-    float progress() const;
+    float progress() const;               // of the whole analysis, never goes back
+    void showProgress(PlayLayer* layer);  // on the screen while the level is scanned
     float percentAt(int tick) const;
 
     Phase phase = Phase::Idle;
     std::vector<RatedGroup> groups;       // easiest first
+    std::optional<RatedGroup> attempt;    // how far one gets if there is no way through
     int selected = 0;
     bool showPaths = true;
     bool complete = false, coarse = false;
@@ -65,12 +83,19 @@ public:
 
 private:
     struct Job {
-        gdp::World world; gdp::Physics physics; gdp::Section section; int minPressGap = 16; gdp::SearchOptions options; gdp::DifficultyOptions rating;
+        gdp::World world; gdp::Physics physics; gdp::Section section; int clickCost = 16; gdp::SearchOptions options; gdp::DifficultyOptions rating;
         gdp::SearchResult result; std::vector<gdp::Difficulty> difficulties; std::vector<gdp::Gameplay> gameplay;
         std::string song; double songStart = 0; // file and second at which the part starts
         std::atomic<float> progress{0}; std::atomic<bool> cancel{false}, done{false};
     };
     std::shared_ptr<Job> m_job;
+    std::optional<StartAt> m_startAt;
+    geode::Ref<StartPosObject> m_startObject, m_ownStart; // the one in use, the level's own
+    bool m_ownTest = false;
+    std::vector<gdp::Flown> m_flown;      // the last play as the game ran it
+    mutable float m_shown = 0;            // progress so far
+    RatedGroup* current() { return selected < (int)groups.size() ? &groups[selected] : attempt ? &*attempt : nullptr; }
+    void clearStart();                    // ignores objects that would end every play in its first step
     std::thread m_thread;
     // Objects in groups, which may move or be switched.
     struct Moving { GameObject* object; int index; double x = 0, y = 0; float turn = 0; bool on = false, seen = false; gdp::Track track; };

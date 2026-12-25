@@ -1,6 +1,7 @@
 // Fast, game-independent simulation of a Geometry Dash player (240 steps per second).
 // Coordinates are the game's own: the ground is at y = 90.
 #pragma once
+#include <algorithm>
 #include <array>
 #include <cstdint>
 #include <vector>
@@ -24,6 +25,7 @@ enum class Kind : int {
     // Special blocks: waves slide on solids, no repeated jumps while holding, end of a dash,
     // the head may touch blocks, the head turns gravity.
     SlideBlock = 1005, NoHoldBlock = 1006, StopDashBlock = 1007, HeadBlock = 1008, FlipBlock = 1009,
+    Forbidden = 1010,    // an area the user does not want plays to go through
 };
 
 enum class Mode : uint8_t { Cube, Ship, Ball, Ufo, Wave, Robot, Spider, Swing };
@@ -36,6 +38,8 @@ struct Object {
     float angle = 0;                    // radians, only used when `oriented`
     float radius = 0;                   // > 0: circular hazard
     bool oriented = false;
+    bool oneWay = false;                // solid only from the player's own side: can be stood on, never kills
+    bool moved = false;                 // set while simulating: its place comes from a recording
     bool noBounds = false;              // portal without floor/ceiling limits
     bool flipped = false;               // faces down: gravity pads, spider orbs and pads
     bool slopeUp = false;               // slope rises to the right
@@ -51,6 +55,7 @@ struct Object {
     float forceX = 0, forceY = 0;       // force blocks
     bool toSideways = false, toLeft = false, toFlipped = false; // Rotate: how the player moves afterwards
     float keepVy = 1, addVy = 0;        // Rotate: new vy = keepVy * vy + addVy
+    uint8_t players = 3;                // Forbidden: whom it concerns, 1 the first player, 2 the second, 3 both
     int surface = 0, surfaceSide = 0;   // filled in by World::build; the second for vertical movement
 };
 
@@ -91,6 +96,12 @@ public:
     std::vector<std::vector<Effect>> effects;
     struct Change { int settled = 0; };  // steps after which nothing moves any more
     std::vector<Change> changes;
+    bool revisits = false;               // filled in by build: the player may come back to an object already used
+    std::vector<Object> headBlocks;      // filled in by build, by x: they matter before any solid is looked at
+    template <class F> void headsNear(float x, float half, F&& f) const {
+        auto it = std::lower_bound(headBlocks.begin(), headBlocks.end(), x - half - widestHead, [](Object const& o, float v) { return o.x < v; });
+        for (; it != headBlocks.end() && it->x < x + half + widestHead; ++it) f(*it);
+    }
     bool vertical = false;               // the player may move vertically: also sort objects by y
 
     void build();
@@ -121,6 +132,7 @@ public:
     static Object turned(Object o);
 
 private:
+    float widestHead = 0;
     static constexpr float kCell = 60.f;
     struct Grid {
         std::vector<std::vector<std::pair<int, int>>> cells; // object, its first cell
@@ -148,7 +160,9 @@ struct Player {
     int surface = 0;               // surface stood on (0 = ground)
     Mode mode = Mode::Cube;
     uint8_t speed = 1, usedPos = 0;
-    uint8_t cooldown = 0;          // steps until the next click is allowed (first player only)
+    // Click limit (first player only). Every click adds Simulator::clickCost, every step takes one off.
+    uint8_t strain = 0;
+    uint8_t wait = 0;              // steps until the finger can click again at all
     bool mini = false, flipped = false, grounded = false, rising = false, boosted = false;
     bool button = false;           // physical button
     bool buffered = false;         // button counts as held for the physics
@@ -157,13 +171,15 @@ struct Player {
     bool left = false;             // moves towards smaller x
     bool sideways = false;
     bool noHold = false;           // inside a block that stops repeated jumps
+    int slope = 0; int8_t slopeSide = 0; // the slope ridden last and whether it was a floor (1) or a ceiling (-1)
+    uint8_t settling = 0;          // steps in which a change of mode or gravity is still forgiven under slopes
     float anchor = 0;              // y at which the gameplay was rotated
 
     float worldX() const { return sideways ? y : x; }
     float worldY() const { return sideways ? x : y; }
     float ahead() const { return left ? -1.f : 1.f; }
 
-    float half() const { return mode == Mode::Wave ? (mini ? 3.f : 5.f) : (mini ? 9.f : 15.f); }
+    float half() const { return mode == Mode::Wave ? (mini ? 3.f : 5.f) : mode == Mode::Spider ? (mini ? 8.1f : 13.5f) : (mini ? 9.f : 15.f); }
     float dir() const { return flipped ? -1.f : 1.f; }
 };
 
@@ -182,6 +198,7 @@ struct Event { EventKind kind = EventKind::None; int id = 0;
 
 struct StepInfo {
     std::array<Event, 4> events; int count = 0;
+    int killer = 0;                // uid of the object that ended the play, 0 for the limits of the play area
     int transitions = 0;           // mode, gravity, speed, size changes from portals
     void add(EventKind k, int id) { if (count < 4) events[count++] = {k, id}; }
 };
@@ -196,8 +213,10 @@ class Simulator {
 public:
     World const* world;
     Physics physics;
-    // Fastest clicking a player can do. A click that comes too soon counts as a failed play.
-    int minPressGap = kTps / 15;
+    // Fastest clicking a player can keep up, as steps per click; 0 = no limit. Two or three clicks may
+    // come faster than that, as in a double click. A click that comes too soon counts as a failed play.
+    int clickCost = kTps / 15;
+    bool rested(Player const& p) const { return p.wait == 0 && p.strain <= 2 * clickCost; }
     explicit Simulator(World const& w) : world(&w) {}
     // Advances one step with the button up or down during it. `tick` is the absolute step index.
     void step(State& s, bool button, int tick, StepInfo* info = nullptr) const;

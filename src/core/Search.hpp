@@ -3,8 +3,9 @@
 // 1. Every reachable state is explored step by step; states that are practically equal are merged,
 //    so the cost grows with the number of distinct positions and not with the number of inputs.
 // 2. States that cannot reach the end are removed. What is left contains all solutions.
-// 3. Solutions are split into types: the same clicks on the same platforms/orbs, or the same route
-//    for flying modes. Timings of one type always form one unbroken range.
+// 3. Solutions are split into types. Two plays are of the same type if one can be turned into the other bit
+//    by bit: no obstacle lies between them, they are in the same mode, size, speed and gravity all along, and
+//    use the same orbs, pads, portals and triggers. The number of clicks does not matter.
 // 4. For each type a comfortable play is chosen and the timing window of every input is measured.
 #pragma once
 #include "Sim.hpp"
@@ -34,12 +35,13 @@ struct Section {
 struct SearchOptions {
     int maxGroups = 60;
     int maxLayer = 4000;        // states kept per step before merging gets coarser
-    int maxNodes = 6'000'000;
+    int minLayer = 250;         // the same for long sections, which share `maxNodes`
+    int maxNodes = 8'000'000;
+    long long maxWork = 40'000'000; // states tried in total, including the second looks at tight spots
+    double maxSeconds = 0;      // time for the search; 0 = 30 seconds and as long as the section takes to play
     int flyingStep = 4;         // steps an input is held at least while searching ship/swing parts
     float beyondEnd = 60;       // a play must also survive this distance after the end
     float quietDistance = 25;   // clicks this close to the end do not create new types
-    int maxTicks = kTps * 60;
-    int maxExpansions = 6000;
     int stallTicks = kTps * 4;  // give up when the end keeps moving away
 };
 
@@ -55,7 +57,8 @@ struct PathPoint { float x, y, x2, y2;  // in level coordinates
     Mode mode; bool dual, button, mini, flipped; uint8_t speed; int transitions; };
 
 struct Group {
-    std::vector<Event> events;       // what defines the type
+    std::vector<Event> type;         // what sets it apart: orbs, pads, portals and triggers used, places changed to
+    std::vector<Event> events;       // everything that happens in the play, with the step at which it does
     std::vector<int> eventTicks;
     std::vector<InputTiming> inputs;
     std::vector<PathPoint> path;     // one entry per step, path[0] is the start
@@ -69,11 +72,18 @@ struct SearchResult {
     std::vector<float> trap;         // per step: share of still-living states that are already lost
     int nodes = 0, ticks = 0;
     int unconfirmed = 0;             // types whose play failed the exact re-simulation
+    double types = 0;                // how many types there are
+    bool counted = false;            // false: there are more than `types`
+    int listed = 0;                  // types worked out so far, including unconfirmed ones
     bool complete = false;           // every type was listed
     bool reachable = false;          // the end can be reached
     bool coarse = false;             // merging had to get coarser: tiny gaps may be missed
     bool cancelled = false;
     int furthestTick = 0;            // when the furthest point was reached
+    float furthestX = 0;             // where that was
+    int blocker = 0;                 // uid of the object that stops most tries there
+    Group attempt;                   // if there is no way: a play up to the furthest point
+    bool tooFast = false;            // there is no way because of the click limit only
     double seconds = 0;
 };
 

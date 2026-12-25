@@ -10,6 +10,7 @@ namespace {
 constexpr float kDt = 60.f / kTps;       // step length in 1/60 s
 constexpr float kDtY = kDt * 0.9f;       // vertical motion runs at 0.9 time
 constexpr float kFlyGravity = 0.958199f;
+constexpr float kCore = 4.5f, kWaveCore = 1.5f; // half of the box that dies inside a block, whatever the size
 
 bool isFlying(Mode m) { return m == Mode::Ship || m == Mode::Ufo || m == Mode::Wave || m == Mode::Swing; }
 bool isOrb(Kind k) {
@@ -34,11 +35,14 @@ void markUsed(Player& p, int uid) {
 }
 
 bool boxHit(float px, float py, float half, Object const& o) {
-    if (o.radius > 0) {
-        float dx = std::max(std::fabs(px - o.x) - half, 0.f), dy = std::max(std::fabs(py - o.y) - half, 0.f);
-        return dx * dx + dy * dy < o.radius * o.radius;
-    }
     float dx = px - o.x, dy = py - o.y;
+    if (o.radius > 0) {
+        if (o.moved) return dx * dx + dy * dy <= (o.radius + half) * (o.radius + half);
+        // The game tests the corners of the player's box and whether the middle of the saw is inside it.
+        dx = std::fabs(dx); dy = std::fabs(dy);
+        if (dx <= half && dy <= half) return true;
+        return (dx - half) * (dx - half) + (dy - half) * (dy - half) <= o.radius * o.radius;
+    }
     if (!o.oriented) return std::fabs(dx) <= half + o.w * .5f && std::fabs(dy) <= half + o.h * .5f;
     // Separating axes: ours, then the object's.
     float c = std::cos(o.angle), s = std::sin(o.angle), ac = std::fabs(c), as = std::fabs(s);
@@ -48,9 +52,11 @@ bool boxHit(float px, float py, float half, Object const& o) {
     return std::fabs(dx * c + dy * s) <= reach + o.w * .5f && std::fabs(-dx * s + dy * c) <= reach + o.h * .5f;
 }
 
+constexpr uint8_t kSettle = kTps / 10;
+
 void flipGravity(Player& p, bool flipped) {
     if (p.flipped == flipped) return;
-    p.flipped = flipped;
+    p.flipped = flipped; p.settling = kSettle;
     p.vy *= 0.5;
     p.grounded = false;
     p.onSlope = false;
@@ -98,11 +104,14 @@ bool World::place(int i, int tick, Activations const& acts, Object& o) const {
                 if (d.on) p.on = d.on > 0;
             }
     o.x = p.x; o.y = p.y; o.angle = p.angle;
+    o.moved = true;
     return p.on != 0;
 }
 
 void World::build() {
     tracks.resize(objects.size()); effects.resize(objects.size());
+    revisits = vertical || std::any_of(objects.begin(), objects.end(), [](Object const& o) {
+        return o.reverse || o.kind == Kind::Reverse || o.kind == Kind::Teleport || o.kind == Kind::TeleportOrb; });
     // Recorded objects that never change are ordinary ones.
     std::vector<char> moves(objects.size(), 0), gone(objects.size(), 0);
     for (size_t i = 0; i < objects.size(); ++i) gone[i] = objects[i].kind == Kind::Decoration;
@@ -114,6 +123,11 @@ void World::build() {
         gone[i] |= !keys[0].second.on;
         keys.clear();
     }
+    headBlocks.clear();
+    for (size_t i = 0; i < objects.size(); ++i) if (!gone[i] && !moves[i] && (objects[i].kind == Kind::HeadBlock || objects[i].kind == Kind::FlipBlock)) headBlocks.push_back(objects[i]);
+    std::sort(headBlocks.begin(), headBlocks.end(), [](Object const& a, Object const& b) { return a.x < b.x; });
+    widestHead = 0;
+    for (auto const& o : headBlocks) widestHead = std::max(widestHead, extent(o));
     // Special blocks come first, since they change how solids act. Solids are tested before hazards
     // so that landing can lift the player off a spike.
     auto rank = [&](int i) {
@@ -177,7 +191,7 @@ void World::build() {
 }
 
 void Simulator::corridor(Player& p, float portalY, bool noBounds, bool dual) {
-    float height = p.mode == Mode::Ball ? 240.f : p.mode == Mode::Spider ? 270.f : 300.f;
+    float height = dual && !isFlying(p.mode) ? 270.f : p.mode == Mode::Ball ? 240.f : p.mode == Mode::Spider ? 270.f : 300.f;
     bool bounded = (dual || isFlying(p.mode) || p.mode == Mode::Ball || p.mode == Mode::Spider) && !noBounds;
     const float ground = p.sideways ? -1e9f : kGroundY;
     if (!bounded) { p.floor = ground; p.ceil = 1e9f; return; }
@@ -190,10 +204,12 @@ void Simulator::step(State& s, bool button, int tick, StepInfo* out) const {
     info = {};
     if (s.dead()) return;
     if (button && !s.p1.button) {
-        if (s.p1.cooldown > 0) { s.p1.dead = true; return; }
-        s.p1.cooldown = (uint8_t)minPressGap;
+        if (!rested(s.p1)) { s.p1.dead = true; return; }
+        s.p1.strain = (uint8_t)(s.p1.strain + clickCost);
+        s.p1.wait = (uint8_t)(clickCost / 3);
     }
-    if (s.p1.cooldown > 0) --s.p1.cooldown;
+    if (s.p1.strain > 0) --s.p1.strain;
+    if (s.p1.wait > 0) --s.p1.wait;
     bool two = s.dual;
     advance(s, s.p1, button, tick, info);
     collide(s, s.p1, tick, info);
@@ -203,6 +219,7 @@ void Simulator::step(State& s, bool button, int tick, StepInfo* out) const {
         collide(s, s.p2, tick, second);
         for (int i = 0; i < second.count; ++i) info.add(second.events[i].kind, -second.events[i].id - 1);
         info.transitions += second.transitions;
+        if (s.p2.dead) info.killer = second.killer;
     }
 }
 
@@ -227,6 +244,7 @@ void Simulator::rotate(State& s, Player& p, Object const& o) const {
 }
 
 void Simulator::advance(State& s, Player& p, bool button, int tick, StepInfo& info) const {
+    if (p.settling > 0) --p.settling;
     if (button != p.button) {
         p.button = p.buffered = p.fresh = button;
         if (!button) {
@@ -326,8 +344,9 @@ void Simulator::spider(State& s, Player& p, int tick) const {
     float up = p.dir(), half = p.half();
     float target = p.flipped ? p.floor : p.ceil;
     int surface = 0;
-    world->nearby(p.x, half, tick, s.acts, p.sideways, [&](Object const& o) {
-        if (!isSolid(o.kind) || std::fabs(o.x - p.x) >= half + o.w * .5f) return;
+    const float reach = half + (p.mode == Mode::Spider ? 1.f : 0.f); // the game looks a little wider than the player
+    world->nearby(p.x, reach, tick, s.acts, p.sideways, [&](Object const& o) {
+        if (!isSolid(o.kind) || std::fabs(o.x - p.x) >= reach + o.w * .5f) return;
         float face = o.y - up * o.h * .5f;
         if ((face - p.y) * up < half * .5f) return;
         if ((face - target) * up < 0) { target = face; surface = o.surface; }
@@ -410,7 +429,7 @@ void Simulator::portal(State& s, Player& p, Object const& o, StepInfo& info) con
         if (p.mode != m) {
             bool gentle = p.mode == Mode::Wave || (isFlying(p.mode) && m == Mode::Ship);
             p.vy *= gentle ? 0.25 : 0.5;
-            p.mode = m;
+            p.mode = m; p.settling = kSettle;
             p.boosted = p.rising = p.dashing = p.grounded = p.onSlope = false;
             p.robotReleased = true;
             p.fresh = p.button;
@@ -462,7 +481,7 @@ void Simulator::portal(State& s, Player& p, Object const& o, StepInfo& info) con
             if (s.dual) {
                 s.dual = false; info.transitions++;
                 Player keep = p;
-                keep.cooldown = s.p1.cooldown;
+                keep.strain = s.p1.strain; keep.wait = s.p1.wait;
                 s.p1 = keep;
                 corridor(s.p1, o.y, o.noBounds, false);
             }
@@ -472,16 +491,20 @@ void Simulator::portal(State& s, Player& p, Object const& o, StepInfo& info) con
 }
 
 void Simulator::collide(State& s, Player& p, int tick, StepInfo& info) const {
+    unsigned close = 0;                                  // used objects that are still around
     const bool wasGrounded = p.grounded, wasOnSlope = p.onSlope;
     const float half = p.half();
+    const int ridden = p.slope; const float riddenSide = p.slopeSide;
     p.onSlope = p.noHold = false;
     bool slides = false, headSafe = false, headFlips = false;
 
+    auto kill = [&](Object const& o) { p.dead = true; info.killer = o.uid; };
     auto land = [&](float y, int surface) {
         p.y = y; p.vy = 0; p.grounded = true; p.rising = false; p.boosted = false; p.surface = surface;
     };
     // Limits of the play area.
     auto limits = [&] {
+        const float half = p.mode == Mode::Wave ? (p.mini ? 6.f : 10.f) : p.half();
         if (p.y - half <= p.floor) {
             if (!p.flipped) { if (p.vy <= 0 || p.mode == Mode::Wave) land(p.floor + half, 0); else p.y = p.floor + half; }
             else if (p.ceil < 1e8f) { p.y = p.floor + half; if (p.vy < 0) p.vy = 0; if (!isFlying(p.mode)) land(p.y, 0); }
@@ -495,6 +518,24 @@ void Simulator::collide(State& s, Player& p, int tick, StepInfo& info) const {
     };
     limits();
 
+    auto solid = [&](Object const& o) {
+        if (!boxHit(p.x, p.y, half, o)) return;
+        if (p.mode == Mode::Wave && !slides) { if (!o.oneWay && boxHit(p.x, p.y, kWaveCore, o)) kill(o); return; }
+        const float d = p.dir(), snap = isFlying(p.mode) ? 6.f : 10.f;
+        const float top = o.y * d + o.h * .5f, bottom = o.y * d - o.h * .5f, y = p.y * d;
+        if (y - half >= top - snap && p.vy * d <= 0.01) { land((top + half) * d, o.surface); return; }
+        if (o.oneWay) return;
+        if ((isFlying(p.mode) || p.mode == Mode::Ball || headSafe) && y + half <= bottom + snap && p.vy * d >= 0) {
+            p.y = (bottom - half) * d; p.vy = 0;
+            if (headFlips) { flipGravity(p, !p.flipped); land(p.y, o.surface); info.transitions++; }
+            return;
+        }
+        if (boxHit(p.x, p.y, p.mode == Mode::Spider ? 4.05f : kCore, o)) kill(o);
+    };
+
+    if (!world->headBlocks.empty()) world->headsNear(p.x, half, [&](Object const& o) {
+        if (!p.sideways && boxHit(p.x, p.y, half, o)) { headSafe = true; headFlips |= o.kind == Kind::FlipBlock; }
+    });
     Object touched[8]; int touchedCount = 0;
     Object threats[16]; int threatCount = 0;
     world->nearby(p.x, half + 2, tick, s.acts, p.sideways, [&](Object const& o) {
@@ -502,6 +543,7 @@ void Simulator::collide(State& s, Player& p, int tick, StepInfo& info) const {
         if (o.kind >= Kind::Force) {
             if (!boxHit(p.x, p.y, half, o)) return;
             switch (o.kind) {
+                case Kind::Forbidden: if (o.players & (&p == &s.p1 ? 1 : 2)) kill(o); break;
                 case Kind::SlideBlock: slides = true; break;
                 case Kind::NoHoldBlock: p.noHold = true; break;
                 case Kind::StopDashBlock: if (p.dashing) { p.dashing = false; p.vy = 0; p.buffered = false; } break;
@@ -522,37 +564,47 @@ void Simulator::collide(State& s, Player& p, int tick, StepInfo& info) const {
         if (o.kind == Kind::Slope) {
             if (std::fabs(o.x - p.x) > o.w * .5f + half || std::fabs(o.y - p.y) > o.h * .5f + half) return;
             const float grade = (o.slopeUp ? 1.f : -1.f) * o.h / o.w, uphill = grade * p.ahead(), inv = std::sqrt(1 + grade * grade);
-            const float line = o.y + grade * (std::clamp(p.x, o.x - o.w * .5f, o.x + o.w * .5f) - o.x);
             const float side = o.slopeCeiling ? -1.f : 1.f;       // which way is out of the slope
-            const float gap = (p.y - line) * side - half * inv;   // < 0: inside
-            if (gap > 1.f) return;
-            if (o.slopeHazard || p.mode == Mode::Wave) { if (gap < 0) p.dead = true; return; }
-            if (gap < -14.f - half) { p.dead = true; return; }
-            const double along = uphill * physics.xSpeed[p.speed] / 0.9; // vy that follows the surface
-            if ((p.vy - along) * side > 0.01 && !wasOnSlope) return;    // moving away
-            p.y = line + side * half * inv;
-            const bool floorSide = side == p.dir();
-            if (floorSide) {
-                p.vy = along; p.grounded = true; p.rising = false; p.surface = o.uid; p.onSlope = true;
-                p.slopeVy = (float)(along * p.dir());
-            } else if (!isFlying(p.mode) && p.mode != Mode::Ball) p.dead = true;
-            else p.vy = along;
-            return;
-        }
-        if (isSolid(o.kind)) {
-            if (!boxHit(p.x, p.y, half, o)) return;
-            if (p.mode == Mode::Wave && !slides) { p.dead = true; return; }
-            const float d = p.dir(), snap = isFlying(p.mode) ? 6.f : 10.f;
-            const float top = o.y * d + o.h * .5f, bottom = o.y * d - o.h * .5f, y = p.y * d;
-            if (y - half >= top - snap && p.vy * d <= 0.01) { land((top + half) * d, o.surface); return; }
-            if ((isFlying(p.mode) || p.mode == Mode::Ball || headSafe) && y + half <= bottom + snap && p.vy * d >= 0) {
-                p.y = (bottom - half) * d; p.vy = 0;
-                if (headFlips) { flipGravity(p, !p.flipped); land(p.y, o.surface); info.transitions++; }
+            const float low = o.y - o.h * .5f, high = o.y + o.h * .5f, line = o.y + grade * (p.x - o.x);
+            if (o.slopeHazard || p.mode == Mode::Wave) {
+                if ((p.y - (o.y + grade * (std::clamp(p.x, o.x - o.w * .5f, o.x + o.w * .5f) - o.x))) * side > half * inv + 1.f && !o.slopeHazard) return;
+                // Deadly up to a line parallel to the surface, but no higher than the slope's own box.
+                const float y = p.y * side, edge = o.y * side + o.h * .5f, inner = p.mode == Mode::Wave ? kWaveCore : kCore;
+                const float reach = line * side + half * inv;
+                if (y < std::min(reach, edge) && y > edge - o.h - inner) kill(o);
                 return;
             }
-            if (boxHit(p.x, p.y, p.mini ? 2.7f : 4.5f, o)) p.dead = true;
+            // Coming from its upright side, the slope is a wall until the player's centre is past it.
+            const float wall = o.x - o.w * .5f * p.ahead();
+            if ((uphill > 0) == o.slopeCeiling && (p.x - wall) * p.ahead() < 0) {
+                Object strip = o; strip.kind = Kind::Solid; strip.x = wall + p.ahead() * .5f; strip.w = 1; strip.surface = o.uid;
+                solid(strip);
+                return;
+            }
+            const bool same = wasOnSlope && ridden == o.uid;
+            if (!wasOnSlope && (p.y + half < low + 1 || p.y - half > high - 1)) return;
+            // Changing from a floor to a ceiling or back, the game gives way by this much.
+            const float slack = wasOnSlope && !same && riddenSide != side ? (p.mini ? 12.f : 20.f) : 0.f;
+            const float seat = o.slopeCeiling ? std::min(std::max(line - half * inv + slack, low - half + slack), high)
+                                              : std::max(std::min(line + half * inv - slack, high + half - slack), low);
+            const float gap = (p.y - seat) * side;                // < 0: inside
+            const double along = uphill * physics.xSpeed[p.speed] / 0.9; // vy that follows the surface
+            if (side == p.dir()) {
+                if (gap > 1.f || ((p.vy - along) * side > 0.01 && !wasOnSlope)) return; // not there or moving away
+                p.y = seat; p.vy = along; p.grounded = true; p.rising = false; p.surface = o.uid; p.onSlope = true;
+                p.slopeVy = (float)(along * p.dir()); p.slope = o.uid; p.slopeSide = (int8_t)side;
+                return;
+            }
+            // Under it. Cubes, robots and spiders are crushed, except right after a change of mode or gravity.
+            if (gap >= 0) return;
+            const float d = p.dir();
+            const bool cube = !isFlying(p.mode) && p.mode != Mode::Ball;
+            if (cube && !p.settling && !headSafe) { if (gap < -2.f) kill(o); else p.grounded = false; return; }
+            p.y = seat; p.vy = std::min(p.vy * d, cube ? -2. : 0.) * d;
+            if (isFlying(p.mode) && !p.button && along * d < 0) p.vy = std::min(p.vy * d, -2.) * d;
             return;
         }
+        if (isSolid(o.kind)) { solid(o); return; }
         if (isHazard(o.kind)) { if (threatCount < 16) threats[threatCount++] = o; return; }
         if (o.kind == Kind::TouchTrigger || o.kind == Kind::TriggerOrb) {
             // What a trigger does is seen from the next step on.
@@ -562,14 +614,17 @@ void Simulator::collide(State& s, Player& p, int tick, StepInfo& info) const {
             if (o.reverse) turnAround(s, p);
             return;
         }
-        if (boxHit(p.x, p.y, half, o) && !wasUsed(p, o.uid) && touchedCount < 8) touched[touchedCount++] = o;
+        for (size_t i = 0; i < p.used.size(); ++i) if (p.used[i] == o.uid) { close |= 1u << i; return; }
+        if (boxHit(p.x, p.y, half, o) && touchedCount < 8) touched[touchedCount++] = o;
     });
+    // Objects left behind are forgotten: plays that only differ in them are the same from here on.
+    if (!world->revisits) for (size_t i = 0; i < p.used.size(); ++i) if (!(close >> i & 1)) p.used[i] = 0;
     // Running off the end of an upward slope launches the player.
     if (wasOnSlope && !p.onSlope && !p.grounded && p.slopeVy > 0 && p.vy * p.dir() <= p.slopeVy) p.vy = p.slopeVy * p.dir();
     if (wasGrounded && !p.grounded) p.slopeVy = 0;
 
     for (int i = 0; i < threatCount && !p.dead; ++i)
-        if (boxHit(p.x, p.y, half, threats[i])) p.dead = true;
+        if (boxHit(p.x, p.y, half, threats[i])) kill(threats[i]);
     for (int i = 0; i < touchedCount && !p.dead; ++i) {
         Object const& o = touched[i];
         if (isOrb(o.kind)) { if (p.fresh && p.buffered && !p.dashing) orb(s, p, o, tick, info); }

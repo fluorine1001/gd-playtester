@@ -60,6 +60,7 @@ class $modify(PlaytesterGame, GJBaseGameLayer) {
         const int repeat = PlayLayer::get() == static_cast<GJBaseGameLayer*>(this) ? session.stepsPerFrame() : 1;
         const auto phase = session.phase;
         for (int i = 0; i < repeat && session.phase == phase; ++i) GJBaseGameLayer::update(dt);
+        if (auto layer = PlayLayer::get(); layer && layer == static_cast<GJBaseGameLayer*>(this)) session.showProgress(layer);
     }
     void processCommands(float dt, bool isHalfTick, bool isLastTick) {
         auto layer = PlayLayer::get();

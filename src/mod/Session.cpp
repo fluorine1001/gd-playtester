@@ -169,7 +169,28 @@ int Session::stepsPerFrame() const {
     return phase == Phase::Scanning || phase == Phase::Checking ? (int)Mod::get()->getSettingValue<int64_t>("check-speed") : 1;
 }
 
-float Session::progress() const { return m_job ? m_job->progress.load() : 0.f; }
+float Session::progress() const {
+    float at = 0;
+    if (phase == Phase::Scanning) {
+        const float flown = m_run < 0 ? (m_percent.empty() ? 0.f : (m_percent.back() - m_startPercent) / std::max(0.1f, m_endPercent - m_startPercent))
+                                      : (m_run + (float)m_tick / std::max(1, m_length)) / std::max<size_t>(1, m_runs.size());
+        at = m_run < 0 ? 0.05f * flown : 0.05f + 0.1f * flown;
+    } else if (phase == Phase::Searching && m_job) at = 0.15f + 0.85f * m_job->progress;
+    return m_shown = std::max(m_shown, std::clamp(at, 0.f, 1.f));
+}
+
+void Session::showProgress(PlayLayer* layer) {
+    auto label = typeinfo_cast<CCLabelBMFont*>(layer->m_uiLayer->getChildByID("progress"_spr));
+    if (phase != Phase::Scanning) { if (label) label->removeFromParent(); return; }
+    if (!label) {
+        label = CCLabelBMFont::create("", "bigFont.fnt");
+        label->setID("progress"_spr);
+        label->setScale(.4f);
+        label->setPosition({CCDirector::get()->getWinSize().width / 2, 24});
+        layer->m_uiLayer->addChild(label, 100);
+    }
+    label->setString(fmt::format("Analyzing... {}%", (int)(progress() * 100)).c_str());
+}
 
 float Session::percentAt(int tick) const {
     if (m_percent.empty()) return m_startPercent;
@@ -183,7 +204,7 @@ void Session::joinWorker() {
 
 void Session::levelOpened() {
     joinWorker();
-    m_job.reset(); m_moving.clear(); m_sources.clear(); m_runs.clear(); m_turns.clear(); m_flight.clear(); m_percent.clear();
+    m_job.reset(); m_startAt.reset(); m_startObject = m_ownStart = nullptr; m_ownTest = false; m_flown.clear(); attempt.reset(); m_moving.clear(); m_sources.clear(); m_runs.clear(); m_turns.clear(); m_flight.clear(); m_percent.clear();
     groups.clear(); notes.clear(); message.clear();
     phase = Phase::Idle; m_waiting = false; selected = 0; m_startPercent = 0; m_endPercent = 100; m_tick = 0; complete = coarse = false;
 }
@@ -194,6 +215,7 @@ bool Session::setStart(PlayLayer* layer, std::string& error) {
     if (layer->m_player1->m_isDead) { error = "The player is dead. Resume and try again."; return false; }
     if (layer->m_player1->m_isDashing) { error = "Start before or after the dash."; return false; }
     if (!layer->m_isPracticeMode) layer->togglePracticeMode(true);
+    setStartAt(layer, {});
     layer->markCheckpoint(); // the game itself restores this state for every scan and replay
     m_startPercent = layer->getCurrentPercent();
     if (m_endPercent <= m_startPercent) m_endPercent = 100;
@@ -201,12 +223,49 @@ bool Session::setStart(PlayLayer* layer, std::string& error) {
 }
 
 void Session::begin(PlayLayer* layer, Phase next) {
-    if (!layer->m_isPracticeMode) layer->togglePracticeMode(true);
+    if (m_startAt ? layer->m_isPracticeMode : !layer->m_isPracticeMode) layer->togglePracticeMode(!m_startAt);
     m_savedClickBetween = layer->m_clickBetweenSteps;
     layer->m_clickBetweenSteps = false;
     phase = next;
     if (auto pause = CCScene::get()->getChildByType<PauseLayer>(0)) pause->onResume(nullptr);
-    layer->resetLevel();
+    layer->resetLevel(); // to the checkpoint or, outside practice mode, to the start position
+}
+
+StartAt Session::whereNow(PlayLayer* layer) {
+    const auto p = readPlayer(layer, layer->m_player1, layer->m_gameState.m_isDualMode);
+    return {(float)layer->m_player1->m_position.x, (float)layer->m_player1->m_position.y - gdp::kGroundY, p.mode, p.speed, p.mini, layer->m_gameState.m_isDualMode, p.flipped, p.left};
+}
+
+void Session::setStartAt(PlayLayer* layer, std::optional<StartAt> const& at) {
+    if (!at && !m_startAt) return;
+    if (!m_startAt) { m_ownStart = layer->m_startPosObject; m_ownTest = layer->m_isTestMode; }
+    m_startAt = at;
+    m_startObject = m_ownStart; // without one from here, the level's own counts again
+    if (at) {
+        auto object = StartPosObject::create();
+        // The level's own settings, except for what is chosen here.
+        auto settings = LevelSettingsObject::objectFromString(layer->m_levelSettings->getSaveString());
+        settings->m_level = layer->m_level;
+        settings->m_startMode = at->mode == gdp::Mode::Wave ? 4 : at->mode == gdp::Mode::Ufo ? 3 : at->mode == gdp::Mode::Ball ? 2 : (int)at->mode;
+        static const Speed speeds[] = {Speed::Slow, Speed::Normal, Speed::Fast, Speed::Faster, Speed::Fastest};
+        settings->m_startSpeed = speeds[std::clamp(at->speed, 0, 4)];
+        settings->m_startMini = at->mini; settings->m_startDual = at->dual;
+        settings->m_isFlipped = at->flipped; settings->m_reverseGameplay = at->reverse;
+        settings->m_disableStartPos = false;
+        object->setSettings(settings);
+        object->setStartPos({at->x, at->y + gdp::kGroundY});
+        object->setPosition({at->x, at->y + gdp::kGroundY});
+        m_startObject = object;
+        m_startPercent = layer->m_levelLength > 0 ? std::clamp(at->x / layer->m_levelLength * 100, 0.f, 100.f) : 0;
+        if (m_endPercent <= m_startPercent) m_endPercent = 100;
+    } else m_startPercent = 0;
+    if (layer->m_startPosObject != m_startObject.data()) {
+        if (m_startObject) m_startObject->retain();
+        if (layer->m_startPosObject) layer->m_startPosObject->release();
+        layer->m_startPosObject = m_startObject.data();
+    }
+    layer->m_isTestMode = at.has_value() || m_ownTest; // nothing from here counts as progress
+    layer->updateTestModeLabel();
 }
 
 void Session::finish(PlayLayer* layer) {
@@ -241,7 +300,7 @@ bool Session::analyze(PlayLayer* layer, std::string& error) {
     if (m_endPercent <= m_startPercent + 0.05f) { error = "The end must come after the start."; return false; }
     joinWorker();
     m_job = std::make_shared<Job>();
-    groups.clear(); notes.clear(); message.clear(); selected = 0;
+    groups.clear(); notes.clear(); message.clear(); selected = 0; attempt.reset(); m_flown.clear(); m_shown = 0; m_percent.clear();
     m_run = -1; m_probed = false; m_turns.clear(); m_runs.clear();
     drawPaths(layer);
     begin(layer, Phase::Scanning);
@@ -249,10 +308,12 @@ bool Session::analyze(PlayLayer* layer, std::string& error) {
 }
 
 void Session::play(PlayLayer* layer, int group) {
-    if (group < 0 || group >= (int)groups.size()) return;
     selected = group;
-    groups[group].check = RatedGroup::Check::None;
-    groups[group].drift = 0;
+    auto g = current();
+    if (group < 0 || !g) return;
+    g->check = RatedGroup::Check::None;
+    g->drift = 0;
+    m_flown.clear();
     begin(layer, Phase::Playing);
 }
 
@@ -309,7 +370,8 @@ void Session::collectObjects(PlayLayer* layer) {
         if (auto effect = typeinfo_cast<EffectGameObject*>(obj)) turns |= effect->m_isReverse;
     }
     for (auto obj : CCArrayExt<GameObject*>(layer->m_objects)) {
-        if (!obj || obj == layer->m_anticheatSpike || obj->m_isNoTouch) continue;
+        // The game keeps one invisible block glued to each player among the level's objects.
+        if (!obj || obj == layer->m_anticheatSpike || obj == layer->m_player1CollisionBlock || obj == layer->m_player2CollisionBlock || obj->m_isNoTouch) continue;
         const bool moves = obj->m_groupCount > 0;
         const float at = (float)obj->m_positionX;
         if (!moves && !turns && (at < from || at > to)) continue;
@@ -321,6 +383,8 @@ void Session::collectObjects(PlayLayer* layer) {
         o.radius = o.kind == Kind::Hazard || o.kind == Kind::AnimatedHazard ? obj->m_objectRadius * std::fabs(obj->getScale()) : 0;
         o.oriented = o.radius <= 0 && quarter > 0.5f && o.kind != Kind::Slope;
         readPlace(obj, o.x, o.y, o.w, o.h, o.angle, o.oriented);
+        if (o.radius <= 0 && (o.w <= 0 || o.h <= 0)) continue;
+        o.oneWay = o.kind == Kind::Breakable || (o.kind == Kind::Solid && obj->m_isPassable);
         o.flipped = obj->isFacingDown();
         o.flippedSide = obj->isFacingLeft();
         if (o.kind == Kind::Slope) {
@@ -533,9 +597,11 @@ void Session::beforeStep(PlayLayer* layer) {
         else if (m_tick > gdp::kTps * 180) { message = "The end was not reached within three minutes."; finish(layer); }
         return;
     }
-    auto& g = groups[selected];
+    if (!current()) { finish(layer); return; }
+    auto& g = *current();
     const auto& path = g.play.path;
     if (m_tick < (int)path.size()) {
+        if (phase == Phase::Playing) m_flown.push_back({path[m_tick].button, readPlayer(layer, layer->m_player1, layer->m_gameState.m_isDualMode)});
         auto const& at = layer->m_player1->m_position;
         g.drift = std::max({g.drift, std::fabs(at.y - path[m_tick].y), std::fabs(at.x - path[m_tick].x)});
     }
@@ -546,14 +612,15 @@ void Session::beforeStep(PlayLayer* layer) {
             return;
         }
         if (phase == Phase::Checking) selected = 0;
+        else if (attempt) saveReport();
         finish(layer);
     }
 }
 
 void Session::afterCommands(PlayLayer* layer) {
     if (!controlsGame() || m_waiting) return;
-    if (phase != Phase::Scanning) {
-        auto const& path = groups[selected].play.path;
+    if (phase != Phase::Scanning && current()) {
+        auto const& path = current()->play.path;
         if (m_tick + 1 < (int)path.size()) {
             const bool now = path[m_tick + 1].button;
             if (m_tick == 0 || now != path[m_tick].button) press(layer, now);
@@ -566,32 +633,67 @@ bool Session::playerDied(PlayLayer* layer) {
     if (m_waiting) return true;
     if (!controlsGame()) return false;
     if (phase == Phase::Scanning) return true; // the scan flies through everything
-    auto& g = groups[selected];
+    if (!current()) { finish(layer); return true; }
+    auto& g = *current();
     g.check = RatedGroup::Check::Died;
     g.checkPercent = layer->getCurrentPercent();
     if (phase == Phase::Checking && selected + 1 < (int)groups.size()) {
         nextCheck();
     } else {
         if (phase == Phase::Checking) selected = 0;
+        else if (attempt || g.drift > 1) saveReport(); // how the game and the simulation came apart
         finish(layer);
     }
     return true;
+}
+
+void Session::clearStart() {
+    auto& world = m_job->world;
+    gdp::Simulator sim(world);
+    sim.physics = m_job->physics;
+    for (int i = 0; i < 40; ++i) {
+        gdp::StepInfo info;
+        gdp::State s = m_job->section.start;
+        sim.step(s, false, 0, &info);
+        if (!s.dead() || !info.killer) return;
+        for (auto& o : world.objects) if (o.uid == info.killer) o.kind = Kind::Decoration;
+        world.build();
+    }
+}
+
+std::filesystem::path Session::reports() { return std::filesystem::path(Mod::get()->getSaveDir().string()) / "reports"; }
+
+std::string Session::saveReport() {
+    if (!m_job || !m_job->done) return "";
+    gdp::Dump d;
+    if (auto layer = PlayLayer::get()) d.level = (int)layer->m_level->m_levelID;
+    d.game = GEODE_GD_VERSION_STRING;
+    d.from = m_startPercent; d.to = m_endPercent;
+    d.world = m_job->world; d.physics = m_job->physics; d.section = m_job->section; d.clickCost = m_job->clickCost;
+    d.flown = m_flown; d.note = message;
+    std::error_code ignored;
+    std::filesystem::create_directories(reports(), ignored);
+    const auto name = fmt::format("{}_{:.1f}-{:.1f}.txt", d.level, d.from, d.to);
+    std::ofstream file(reports() / name);
+    gdp::save(file, d);
+    return file ? name : "";
 }
 
 void Session::startSearch() {
     auto layer = PlayLayer::get();
     auto job = m_job;
     job->world.build();
+    clearStart();
     job->options.maxGroups = (int)Mod::get()->getSettingValue<int64_t>("max-types");
     job->rating.passRate = Mod::get()->getSettingValue<int64_t>("pass-rate") / 100.0;
     job->rating.nerve = -std::log(1 - Mod::get()->getSettingValue<double>("nerves") / 100) / 60;
-    job->minPressGap = (int)std::ceil((double)gdp::kTps / Mod::get()->getSettingValue<int64_t>("max-cps"));
+    job->clickCost = (int)std::ceil((double)gdp::kTps / Mod::get()->getSettingValue<int64_t>("max-cps"));
     phase = Phase::Searching;
     m_thread = std::thread([job] {
         gdp::Simulator sim(job->world);
         sim.physics = job->physics;
-        sim.minPressGap = job->minPressGap;
-        job->result = gdp::findPlays(sim, job->section, job->options, [&](float f) { job->progress = f * 0.95f; }, &job->cancel);
+        sim.clickCost = job->clickCost;
+        job->result = gdp::findPlays(sim, job->section, job->options, [&](float f) { job->progress = f * 0.96f; }, &job->cancel);
         int steps = 0;
         for (auto const& g : job->result.groups) steps = std::max(steps, g.steps);
         const auto onsets = steps && !job->cancel ? readOnsets(job->song, job->songStart, (double)steps / gdp::kTps) : std::vector<double>{};
@@ -599,6 +701,7 @@ void Session::startSearch() {
             if (job->cancel) break;
             job->difficulties.push_back(gdp::rate(g, job->result, sim.physics, job->rating));
             job->gameplay.push_back(gdp::judge(g, job->result, job->difficulties.back(), sim, job->section, onsets));
+            job->progress = 0.96f + 0.04f * job->gameplay.size() / job->result.groups.size();
         }
         job->progress = 1.f;
         job->done = true;
@@ -616,7 +719,13 @@ bool Session::update() {
         groups.push_back({std::move(r.groups[i]), std::move(m_job->difficulties[i]), std::move(m_job->gameplay[i])});
     std::stable_sort(groups.begin(), groups.end(), [](RatedGroup const& a, RatedGroup const& b) { return a.difficulty.rating < b.difficulty.rating; });
     if (groups.empty()) {
-        message = fmt::format("No way through. Furthest point: {:.1f}%", percentAt(r.furthestTick));
+        // Where it ends, and what stands there.
+        message = fmt::format("No way through: every play ends by {:.1f}%", percentAt(r.furthestTick));
+        const int cps = m_job->clickCost > 0 ? gdp::kTps / m_job->clickCost : 0;
+        if (r.tooFast) message = fmt::format("Only possible faster than {} CPS", cps);
+        else for (auto const& o : m_job->world.objects) if (o.uid == r.blocker) { message += fmt::format(" at an object at X {:.0f}, Y {:.0f}", o.x, o.y - gdp::kGroundY); break; }
+        if (!r.attempt.path.empty()) attempt = RatedGroup{std::move(r.attempt), {}, {}};
+        saveReport();
     } else {
         message = fmt::format("{}{} types in {:.1f} s", groups.size(), complete ? "" : "+", seconds);
     }
@@ -648,7 +757,7 @@ void Session::togglePaths(PlayLayer* layer) { showPaths = !showPaths; drawPaths(
 void Session::drawPaths(PlayLayer* layer) {
     auto old = typeinfo_cast<CCDrawNode*>(layer->m_objectLayer->getChildByID("paths"_spr));
     if (old) old->removeFromParent();
-    if (!showPaths || groups.empty()) return;
+    if (!showPaths || !current()) return;
     auto node = CCDrawNode::create();
     node->setID("paths"_spr);
     node->m_bUseArea = false;
@@ -669,5 +778,5 @@ void Session::drawPaths(PlayLayer* layer) {
     for (int i = 0; i < (int)groups.size() && i < 12; ++i)
         if (i != selected) line(groups[i], {1, 1, 1, .25f}, 0.5f, false);
     auto c = Panel::colorOf(selected);
-    line(groups[selected], {c.r / 255.f, c.g / 255.f, c.b / 255.f, 1}, 1.2f, true);
+    line(*current(), {c.r / 255.f, c.g / 255.f, c.b / 255.f, 1}, 1.2f, true);
 }

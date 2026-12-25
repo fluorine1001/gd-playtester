@@ -25,14 +25,14 @@ static Section section(float endBlock, Mode m = Mode::Cube) {
     s.endX = endBlock * 30; return s;
 }
 static void show(const char* name, SearchResult const& r) {
-    printf("%-14s %5.2fs nodes=%d ticks=%d groups=%zu%s unconfirmed=%d%s\n", name, r.seconds, r.nodes, r.ticks, r.groups.size(), r.complete ? "" : "+", r.unconfirmed, r.coarse ? " coarse" : "");
+    printf("%-14s %5.2fs nodes=%d ticks=%d groups=%zu of %.6g%s unconfirmed=%d%s\n", name, r.seconds, r.nodes, r.ticks, r.groups.size(), r.types, r.counted ? "" : "+", r.unconfirmed, r.coarse ? " coarse" : "");
     for (size_t i = 0; i < r.groups.size() && i < 6; ++i) {
         auto& g = r.groups[i];
         Difficulty d = rate(g, r, Physics{});
         printf("   #%zu D=%.1f L24=%.1f peak=%.1f [", i, d.rating, d.precision24h, d.peak);
         for (double v : d.share) printf("%.1f ", v);
         printf("] ");
-        for (auto& e : g.events) printf("%d:%d ", (int)e.kind, e.id);
+        for (auto& e : g.type) printf("%d:%d ", (int)e.kind, e.id);
         printf(" |");
         for (auto& in : g.inputs) printf(" %c%d[-%d+%d%s]", in.press ? 'P' : 'R', in.tick, in.early, in.late, in.free ? " free" : "");
         puts("");
@@ -43,8 +43,10 @@ static void checkGroups(const char* name, Simulator const& sim, Section const& s
     std::set<std::vector<std::pair<int, int>>> words;
     for (auto& g : r.groups) {
         CHECK(g.exact, "%s", name);
-        int lastPress = -1000; // nobody clicks faster than 15 times per second
-        for (auto& in : g.inputs) if (in.press) { CHECK(in.tick - lastPress >= 16, "%s gap %d", name, in.tick - lastPress); lastPress = in.tick; }
+        std::vector<int> presses; // 15 clicks per second, with up to three in quick succession
+        for (auto& in : g.inputs) if (in.press) presses.push_back(in.tick);
+        for (size_t i = 1; i < presses.size(); ++i) CHECK(presses[i] - presses[i - 1] >= 5, "%s gap %d", name, presses[i] - presses[i - 1]);
+        for (size_t i = 3; i < presses.size(); ++i) CHECK(presses[i] - presses[i - 3] >= 16, "%s burst %d", name, presses[i] - presses[i - 3]);
         State st = s.start; // replay
         for (size_t i = 1; i < g.path.size(); ++i) sim.step(st, g.path[i].button, s.startTick + (int)i - 1);
         CHECK(!st.dead() && s.reached(st), "%s replay x=%f", name, st.p1.x);
@@ -54,14 +56,14 @@ static void checkGroups(const char* name, Simulator const& sim, Section const& s
 static void randomCover(const char* name, Simulator const& sim, Section const& s, SearchResult const& r, int tries, double flip) {
     std::mt19937 rng(7); std::uniform_real_distribution<> u(0, 1);
     std::set<std::vector<std::pair<int, int>>> known;
-    for (auto& g : r.groups) { std::vector<std::pair<int, int>> w; for (auto& e : g.events) if (e.kind != EventKind::Route) w.push_back({(int)e.kind, e.id}); known.insert(w); }
+    for (auto& g : r.groups) { std::vector<std::pair<int, int>> w; for (auto& e : g.type) if (e.kind != EventKind::Route) w.push_back({(int)e.kind, e.id}); known.insert(w); }
     int wins = 0, missing = 0;
     for (int t = 0; t < tries; ++t) {
         State st = s.start; bool b = false; std::vector<std::pair<int, int>> w;
         for (int i = 0; i < 6000 && !st.dead() && !s.reached(st, 60); ++i) {
             if (u(rng) < flip) b = !b;
             StepInfo info; sim.step(st, b, i, &info);
-            if (!s.reached(st, -25)) for (int e = 0; e < info.count; ++e) w.push_back({(int)info.events[e].kind, info.events[e].id});
+            if (!s.reached(st, -25)) for (int e = 0; e < info.count; ++e) if (auto k = info.events[e].kind; k == EventKind::Orb || k == EventKind::Pad || k == EventKind::Teleport || k == EventKind::Trigger) w.push_back({(int)k, info.events[e].id});
         }
         if (st.dead()) continue;
         ++wins; if (!known.count(w)) ++missing;
@@ -83,6 +85,7 @@ int main(int argc, char** argv) {
         if (!only.empty() && std::string(name).find(only) == std::string::npos) return SearchResult{};
         l.w.build(); Simulator sim(l.w); auto r = findPlays(sim, s); show(name, r); checkGroups(name, sim, s, r); randomCover(name, sim, s, r, tries, flip); return r;
     };
+    SearchOptions hurry; hurry.maxSeconds = 2; // for sections without a way through
     { Level l; l.spike(8, 0); run("one spike", l, section(12)); }
     { Level l; l.spike(8, 0); l.spike(9, 0); l.spike(10, 0); run("triple", l, section(14)); }
     { Level l; for (int x = 8; x < 11; ++x) l.block(x, 0); l.spike(11, 0); l.spike(12, 0); run("platform", l, section(16)); }
@@ -127,7 +130,7 @@ int main(int argc, char** argv) {
         Level l; for (int x = 9; x < 16; ++x) { l.spike(x, 0); auto& o = l.add(Kind::Force, x, 4, 30, 270); o.forceY = 1.1f; }
         run("force blocks", l, section(20)); }
     { // a wave may slide along a wall only inside a slide block
-        Level l; for (int x = 6; x < 12; ++x) { l.wall(x, 0, 3); l.wall(x, 4, 9); } auto blocked = [&] { Simulator sim(l.w); l.w.build(); return !findPlays(sim, section(16, Mode::Wave)).reachable; };
+        Level l; for (int x = 6; x < 12; ++x) { l.wall(x, 0, 3); l.wall(x, 4, 9); } auto blocked = [&] { Simulator sim(l.w); l.w.build(); return !findPlays(sim, section(16, Mode::Wave), hurry).reachable; };
         CHECK(blocked(), "closed"); }
     { Level l; for (int x = 6; x < 12; ++x) { l.wall(x, 0, 0); l.add(Kind::SlideBlock, x, 1, 30, 60); l.wall(x, 2, 9); }
       run("slide block", l, section(16, Mode::Wave), 20000, 0.05); }
@@ -139,7 +142,7 @@ int main(int argc, char** argv) {
         Level l; for (int k = 0; k < 14; ++k) { l.spike(10 + k * 9, 0); l.spike(11 + k * 9, 0); if (k % 3 == 1) { l.block(14 + k * 9, 0); l.block(15 + k * 9, 0); } }
         run("long cube", l, section(136), 1000); }
     { Level l; for (int k = 0; k < 14; ++k) { int c = 2 + (k * 5) % 6; l.wall(8 + k * 8, 0, c - 1); l.wall(8 + k * 8, c + 2, 9); } run("long ship", l, section(120, Mode::Ship), 1000); }
-    { Level l; l.wall(8, 0, 9); l.w.build(); Simulator sim(l.w); auto r = findPlays(sim, section(12, Mode::Ship)); CHECK(!r.reachable, "impossible"); CHECK(r.groups.empty(), "impossible"); }
+    { Level l; l.wall(8, 0, 9); l.w.build(); Simulator sim(l.w); auto r = findPlays(sim, section(12, Mode::Ship), hurry); CHECK(!r.reachable, "impossible"); CHECK(r.groups.empty(), "impossible"); }
     if (only.empty() || only == "difficulty") {
         // What a sensible measure has to satisfy.
         auto rated = [&](auto build, float end, Mode m = Mode::Cube) {

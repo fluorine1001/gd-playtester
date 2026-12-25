@@ -145,12 +145,12 @@ public:
     // may still be moved up or down meanwhile.
     static constexpr float kReach = 17, kRoom = 25;
     template <class F> void around(float x, float y, int tick, Activations const& acts, bool sideways, F&& f) const {
-        Near const& near = touch[sideways];
-        if (!near.start.empty()) {
-            const int c = near.cellOf(x, y);
+        Near const& grid = touch[sideways];
+        if (!grid.start.empty()) {
+            const int c = grid.cellOf(x, y);
             auto const& list = sideways ? mirrored : objects;
-            for (int k = near.start[c], end = near.start[c + 1]; k < end; ++k) {
-                auto const& i = near.items[k];
+            for (int k = grid.start[c], end = grid.start[c + 1]; k < end; ++k) {
+                auto const& i = grid.items[k];
                 if (std::fabs(x - i.x) <= i.w && std::fabs(y - i.y) <= i.h) f(list[i.object]);
             }
         }

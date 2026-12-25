@@ -298,30 +298,30 @@ void World::build() {
     mirrored.clear();
     if (vertical) for (auto const& o : objects) mirrored.push_back(turned(o));
     for (int side = 0; side < (vertical ? 2 : 1); ++side) {
-        Near& near = touch[side]; near = {};
+        Near& grid = touch[side]; grid = {};
         auto const& list = side ? mirrored : objects;
-        float right = -1e9f, top = -1e9f; near.left = near.bottom = 1e9f;
+        float right = -1e9f, top = -1e9f; grid.left = grid.bottom = 1e9f;
         std::vector<Near::Item> all;
         for (int i : order) if (!moves[i]) {
             Object const& o = list[i];
             all.push_back({o.x, o.y, extent(o) + kReach, tall(o) + kReach + kRoom, i});
-            near.left = std::min(near.left, o.x); right = std::max(right, o.x);
-            near.bottom = std::min(near.bottom, o.y); top = std::max(top, o.y);
+            grid.left = std::min(grid.left, o.x); right = std::max(right, o.x);
+            grid.bottom = std::min(grid.bottom, o.y); top = std::max(top, o.y);
         }
         if (all.empty()) continue;
-        near.columns = (int)((right - near.left) / Near::kWide) + 1;
-        near.rows = std::min((int)((top - near.bottom) / Near::kHigh) + 1, 400); // the last row also covers what is above
-        near.start.assign((size_t)near.columns * near.rows + 1, 0);
+        grid.columns = (int)((right - grid.left) / Near::kWide) + 1;
+        grid.rows = std::min((int)((top - grid.bottom) / Near::kHigh) + 1, 400); // the last row also covers what is above
+        grid.start.assign((size_t)grid.columns * grid.rows + 1, 0);
         for (bool fill : {false, true}) { // count first, then fill
             for (auto const& i : all)
-                for (int c = near.column(i.x - i.w); c <= near.column(i.x + i.w); ++c) for (int r = near.row(i.y - i.h); r <= near.row(i.y + i.h); ++r) {
-                    int& at = near.start[(size_t)c * near.rows + r];
-                    if (fill) near.items[--at] = i; else ++at;
+                for (int c = grid.column(i.x - i.w); c <= grid.column(i.x + i.w); ++c) for (int r = grid.row(i.y - i.h); r <= grid.row(i.y + i.h); ++r) {
+                    int& at = grid.start[(size_t)c * grid.rows + r];
+                    if (fill) grid.items[--at] = i; else ++at;
                 }
             if (fill) break;
             int sum = 0;
-            for (int& at : near.start) at = sum += at;
-            near.items.resize(sum);
+            for (int& at : grid.start) at = sum += at;
+            grid.items.resize(sum);
             std::reverse(all.begin(), all.end()); // filled from the back, so that the order stays
         }
     }

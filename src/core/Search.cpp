@@ -161,7 +161,7 @@ public:
             auto root = std::make_shared<Stage>(); root->bound = m_sets[0].rest;
             m_open = {}; m_open.push(root);
             if (!stopped()) listGroups(count);
-            if (!stopped() && m_result.unconfirmed) addProven(std::min(count, (int)m_result.groups.size() + m_result.unconfirmed));
+            if (!stopped() && (m_result.unconfirmed || !m_open.empty())) addProven(count);
             // None of the plays holds up in the exact simulation: merging lost too much somewhere.
             if (!m_result.groups.empty() || stopped()) break;
             if (!m_strict && m_sim.clickCost > 0) { m_strict = true; rewind(0); }
@@ -878,7 +878,7 @@ private:
         auto solveAll = [&](std::vector<Try*> const& todo, double until, bool hard) {
             size_t largest = 1;       // states of the biggest type; every thread holds one type in memory
             for (Try* t : todo) { size_t n = 0; for (Stage const* s = t->type->parent.get(); s; s = s->parent.get()) n += m_sets[s->set].size; largest = std::max(largest, n); }
-            const size_t most = std::clamp<size_t>(60'000'000 / largest, 1, std::clamp(std::thread::hardware_concurrency(), 2u, 16u) - 1);
+            const size_t most = std::clamp<size_t>(30'000'000 / largest, 1, std::clamp(std::thread::hardware_concurrency(), 2u, 16u) - 1);
             std::atomic<size_t> next{0}, finished{0};
             auto one = [&] {
                 const size_t i = next++;
@@ -1513,14 +1513,14 @@ private:
                 return false;
             };
             auto reach = [&](int way, int most) {
-                int far = 0, sure = 0;
-                while (far < most) {
-                    const int at = in.tick + way * (far + 1);
-                    if (known(at)) { ++far; continue; }
+                int reached = 0, sure = 0;
+                while (reached < most) {
+                    const int at = in.tick + way * (reached + 1);
+                    if (known(at)) { ++reached; continue; }
                     if (!works(at)) break;
-                    sure = ++far;
+                    sure = ++reached;
                 }
-                for (int bad = far + 1; sure < far; far = (sure + bad) / 2) if (works(in.tick + way * far)) sure = far; else bad = far;
+                for (int bad = reached + 1; sure < reached; reached = (sure + bad) / 2) if (works(in.tick + way * reached)) sure = reached; else bad = reached;
                 return sure;
             };
             in.early = reach(-1, std::min(kMax, in.tick - lo));

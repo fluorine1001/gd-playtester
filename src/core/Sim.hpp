@@ -39,7 +39,7 @@ struct Object {
     float radius = 0;                   // > 0: circular hazard
     bool oriented = false;
     bool oneWay = false;                // solid only from the player's own side: can be stood on, never kills
-    bool moved = false;                 // set while simulating: its place comes from a recording
+    bool byMiddle = false;              // filled in by World::build: a saw measured from the player's middle, not corners
     bool noBounds = false;              // portal without floor/ceiling limits
     bool flipped = false;               // faces down: gravity pads, spider orbs and pads
     bool slopeUp = false;               // slope rises to the right
@@ -101,6 +101,7 @@ public:
         int settled = 0;                 // steps after which nothing moves any more
         int onClick = -1;                // the change that the next click brings about, for triggers that wait for one
     };
+    bool sawsByMiddle = false;           // the level's "fix radius collision"
     bool clicksChange = false;           // filled in by build: there are such triggers
     std::vector<Change> changes;
     bool revisits = false;               // filled in by build: the player may come back to an object already used
@@ -239,7 +240,7 @@ public:
 
 private:
     void advance(State& s, Player& p, bool button, int tick, StepInfo& info) const;
-    void jumpAndGravity(State& s, Player& p, int tick, StepInfo& info) const;
+    void jumpAndGravity(State& s, Player& p, bool clicked, int tick, StepInfo& info) const;
     void collide(State& s, Player& p, int tick, StepInfo& info) const;
     void orb(State& s, Player& p, Object const& o, int tick, StepInfo& info) const;
     void pad(State& s, Player& p, Object const& o, int tick, StepInfo& info) const;

@@ -36,7 +36,7 @@ void save(std::ostream& out, Dump const& d) {
     out << "playtester 1\ngame " << d.game << "\nlevel " << d.level << ' ' << d.from << ' ' << d.to << "\nnote " << d.note << '\n';
     out << "physics"; for (int i = 0; i < 5; ++i) { f(d.physics.jump[i]); f(d.physics.gravity[i]); f(d.physics.xSpeed[i]); } f(d.clickCost); f(d.physics.hangs); out << '\n';
     auto const& s = d.section;
-    out << "section"; f(s.startTick); f(s.endX); f(s.endSideways); f(s.endLeft); f(s.endTurns); f(s.start.dual); f(d.world.vertical); out << '\n';
+    out << "section"; f(s.startTick); f(s.endX); f(s.endSideways); f(s.endLeft); f(s.endTurns); f(s.start.dual); f(d.world.vertical); f(d.world.sawsByMiddle); out << '\n';
     out << "player"; each(f, s.start.p1); out << "\nplayer"; each(f, s.start.p2); out << '\n';
     for (auto const& o : d.world.objects) { out << "object"; each(f, o); out << '\n'; }
     auto track = [&](Track const& t) { for (auto const& [tick, pose] : t.keys) { f(tick); each(f, pose); } out << '\n'; };
@@ -62,7 +62,7 @@ bool load(std::istream& in, Dump& d) {
         else if (word == "level") row >> d.level >> d.from >> d.to;
         else if (word == "note") std::getline(row >> std::ws, d.note);
         else if (word == "physics") { for (int i = 0; i < 5; ++i) { f(d.physics.jump[i]); f(d.physics.gravity[i]); f(d.physics.xSpeed[i]); } f(d.clickCost); f(d.physics.hangs); }
-        else if (word == "section") { auto& s = d.section; f(s.startTick); f(s.endX); f(s.endSideways); f(s.endLeft); f(s.endTurns); f(s.start.dual); f(d.world.vertical); }
+        else if (word == "section") { auto& s = d.section; f(s.startTick); f(s.endX); f(s.endSideways); f(s.endLeft); f(s.endTurns); f(s.start.dual); f(d.world.vertical); f(d.world.sawsByMiddle); }
         else if (word == "player") each(f, players++ ? d.section.start.p2 : d.section.start.p1);
         else if (word == "object") { d.world.objects.emplace_back(); each(f, d.world.objects.back()); d.world.tracks.emplace_back(); d.world.effects.emplace_back(); }
         else if (word == "track") { size_t i = 0; row >> i; if (i >= d.world.tracks.size()) return false; track(d.world.tracks[i]); }

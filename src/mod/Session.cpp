@@ -217,6 +217,7 @@ bool Session::setStart(PlayLayer* layer, std::string& error) {
     if (!layer->m_isPracticeMode) layer->togglePracticeMode(true);
     setStartAt(layer, {});
     layer->markCheckpoint(); // the game itself restores this state for every scan and replay
+    ph.hangs = !layer->m_levelSettings->m_fixGravityBug;
     m_startPercent = layer->getCurrentPercent();
     if (m_endPercent <= m_startPercent) m_endPercent = 100;
     return true;
@@ -346,6 +347,7 @@ void Session::captureStart(PlayLayer* layer) {
     ph.jump[s.p1.speed] = (float)p->m_yStart;
     ph.gravity[s.p1.speed] = (float)p->m_gravity;
     ph.xSpeed[s.p1.speed] = (float)(p->m_playerSpeed * p->m_speedMultiplier);
+    ph.hangs = !layer->m_levelSettings->m_fixGravityBug;
     m_startPercent = layer->getCurrentPercent();
     m_job->rating.startTime = layer->m_gameState.m_levelTime;
     m_job->song = songFile(layer->m_level);
@@ -356,6 +358,7 @@ void Session::collectObjects(PlayLayer* layer) {
     m_moving.clear(); m_sources.clear();
     auto& world = m_job->world;
     world = {};
+    world.sawsByMiddle = layer->m_levelSettings->m_fixRadiusCollision;
     world.vertical = m_job->section.start.p1.sideways;
     std::set<std::string> found;
     const float from = m_job->section.start.p1.x - 200;
@@ -380,7 +383,7 @@ void Session::collectObjects(PlayLayer* layer) {
         o.uid = obj->m_uniqueID;
         const float spin = obj->getObjectRotation();
         const float quarter = std::fabs(std::remainder(spin, 90.f));
-        o.radius = o.kind == Kind::Hazard || o.kind == Kind::AnimatedHazard ? obj->m_objectRadius * std::fabs(obj->getScale()) : 0;
+        o.radius = o.kind == Kind::Hazard || o.kind == Kind::AnimatedHazard ? obj->m_objectRadius * std::max(std::fabs(obj->getScaleX()), std::fabs(obj->getScaleY())) : 0;
         o.oriented = o.radius <= 0 && quarter > 0.5f && o.kind != Kind::Slope;
         readPlace(obj, o.x, o.y, o.w, o.h, o.angle, o.oriented);
         if (o.radius <= 0 && (o.w <= 0 || o.h <= 0)) continue;

@@ -38,7 +38,7 @@ void markUsed(Player& p, int uid) {
 bool boxHit(float px, float py, float half, Object const& o, float turn = 0) {
     float dx = px - o.x, dy = py - o.y;
     if (o.radius > 0) {
-        if (o.moved) return dx * dx + dy * dy <= (o.radius + half) * (o.radius + half);
+        if (o.byMiddle) return dx * dx + dy * dy <= (o.radius + half) * (o.radius + half);
         // The game tests the corners of the player's box and whether the middle of the saw is inside it.
         dx = std::fabs(dx); dy = std::fabs(dy);
         if (dx <= half && dy <= half) return true;
@@ -150,7 +150,6 @@ bool World::place(int i, int tick, Activations const& acts, Object& o) const {
                 if (d.on) p.on = d.on > 0;
             }
     o.x = p.x; o.y = p.y; o.angle = p.angle;
-    o.moved = true;
     return p.on != 0;
 }
 
@@ -158,6 +157,7 @@ void World::build() {
     tracks.resize(objects.size()); effects.resize(objects.size());
     revisits = vertical || std::any_of(objects.begin(), objects.end(), [](Object const& o) {
         return o.reverse || o.kind == Kind::Reverse || o.kind == Kind::Teleport || o.kind == Kind::TeleportOrb; });
+    for (auto& o : objects) o.byMiddle = sawsByMiddle;
     // Recorded objects that never change are ordinary ones.
     std::vector<char> moves(objects.size(), 0), gone(objects.size(), 0);
     for (size_t i = 0; i < objects.size(); ++i) gone[i] = objects[i].kind == Kind::Decoration;
@@ -322,6 +322,7 @@ void Simulator::rotate(State& s, Player& p, Object const& o) const {
 
 void Simulator::advance(State& s, Player& p, bool button, int tick, StepInfo& info) const {
     if (p.settling > 0) --p.settling;
+    const bool clicked = button && !p.button;
     if (button != p.button) {
         p.button = p.buffered = p.fresh = button;
         if (!button) {
@@ -347,15 +348,17 @@ void Simulator::advance(State& s, Player& p, bool button, int tick, StepInfo& in
         p.vy = d / kDtY;
         p.y += d;
     } else {
-        jumpAndGravity(s, p, tick, info);
+        jumpAndGravity(s, p, clicked, tick, info);
         p.y += (float)(p.vy * kDtY);
     }
     p.x += dx * p.ahead();
     if (isFlying(p.mode)) p.fresh = false; // flying modes cannot buffer a click into an orb
 }
 
-void Simulator::jumpAndGravity(State& s, Player& p, int tick, StepInfo& info) const {
-    const double d = p.dir();
+// The game handles a click after it has moved the player, so the jump of a new click loses a step of gravity before
+// it moves anyone. A button that was already down jumps as the step begins, with its whole speed.
+void Simulator::jumpAndGravity(State& s, Player& p, bool clicked, int tick, StepInfo& info) const {
+    double d = p.dir();
     double v = p.vy * d; // from here on, positive means away from the player's floor
     auto jumpScale = p.mini ? 0.8 : 1.0;
     if (isFlying(p.mode)) {
@@ -367,7 +370,7 @@ void Simulator::jumpAndGravity(State& s, Player& p, int tick, StepInfo& info) co
             if (p.buffered && !p.boosted) v += g * (falling ? 0.5 : 0.4) / size;
             else v -= g * (falling ? 0.8 : 1.2) * 0.4 / size;
         } else if (p.mode == Mode::Ufo) {
-            if (p.fresh) { v = std::max(v, (p.mini ? 8.0 : 7.0) * size); p.fresh = false; p.grounded = false; }
+            if (p.fresh) { v = std::max(v, (p.mini ? 8.0 : 7.0) * size); p.fresh = false; p.grounded = false; if (clicked) v -= g * 0.5 * (v < kFlyGravity * 2 ? 0.8 : 1.2) / size; }
             else v -= g * (falling ? 0.8 : 1.2) * 0.5 / size;
         } else {
             if (p.fresh) {
@@ -400,7 +403,8 @@ void Simulator::jumpAndGravity(State& s, Player& p, int tick, StepInfo& info) co
         p.fresh = false;
         p.robotTime = 0; p.robotReleased = false;
         if (p.mode == Mode::Ball) { flipGravity(p, !p.flipped); p.vy *= 0.6; p.buffered = false; p.rising = false; }
-        return;
+        if (!clicked) return;
+        d = p.dir(); v = p.vy * d;
     }
     const double scale = p.mode == Mode::Ball || p.mode == Mode::Spider ? 0.6 : p.mode == Mode::Robot ? 0.9 : 1.0;
     const double base = p.mode == Mode::Ball || p.mode == Mode::Spider ? kFlyGravity : physics.gravity[p.speed];

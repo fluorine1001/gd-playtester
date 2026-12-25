@@ -1,5 +1,6 @@
 // Each mark has to react to the flaw it stands for, and to nothing that is not a flaw.
 #include "../src/core/Gameplay.hpp"
+#include "../src/core/Zones.hpp"
 #include "../src/core/Song.hpp"
 #include <functional>
 #include <future>
@@ -179,6 +180,49 @@ int main() {
         printf("%-5s holds changed: variety %.1f / %.1f, engaged %.2f / %.2f\n", modeName(m), was[Element::Variety].value, now[Element::Variety].value, was.engaged, now.engaged);
         CHECK(same == (m == Mode::Ufo || m == Mode::Swing), "%s: hold length", modeName(m));
     }
+
+    // What is on the screen: always the same course and the same play, only seen differently.
+    struct Seen { float ahead = 330, icon = 1; std::function<void(World&, Screen&, std::vector<double> const&)> spikes = {}; float up = 0; };
+    auto look = [&](Seen const& how) {
+        Level l; const float speed = Physics{}.xSpeed[1] * 60;
+        for (double t : even) l.spike((float)t * speed);
+        Screen screen;
+        for (int t = 0; t < 13 * kTps; ++t) screen.views.push_back({speed * t / kTps + how.ahead - 285, 210 + how.up, 285, 160, 0, how.icon});
+        if (how.spikes) how.spikes(l.w, screen, even);
+        l.w.build(); Simulator sim(l.w);
+        Section s; s.start.p1.grounded = true; s.endX = 12.5f * speed;
+        return judge(base.g, {}, base.d, sim, s, {}, &screen)[Element::Readability].value;
+    };
+    const double plain = look({}), usual = base.marks[Element::Readability].value;
+    printf("seen: all along %.1f (camera not recorded %.1f)", plain, usual);
+    CHECK(std::fabs(plain - usual) < 0.2, "an ordinary camera changes nothing");
+    CHECK(std::fabs(look({330, 1, {}, 300}) - plain) < 0.2, "the scan flew higher: the camera follows the play");
+    // Areas the user has closed lie behind the objects of the level and are nothing one could see.
+    auto closed = [](float bottom, float top) { return [=](World& w, Screen& screen, std::vector<double> const& at) {
+        for (size_t i = 0; i < at.size(); ++i) screen.draw((int)i, 0, 1.f);
+        Zone z; z.shape = rectangle({100, bottom}, {9000, top}); z.from = 1; std::vector<float> percent; for (int t = 0; t < 13 * kTps; ++t) percent.push_back(t / 40.f);
+        place({z}, w, percent); w.build(); place({z}, w, percent); }; }; // twice, as when only the areas change
+    CHECK(std::fabs(look({330, 1, closed(400, 500)}) - plain) < 0.2, "areas elsewhere");
+    const double low = look({330, 1, closed(170, 200)}); CHECK(std::fabs(low - plain) < 0.5, "an area right above the jumps: %f", low);
+    // Switched on, faded in, or brought in some time before the click.
+    auto pops = [](double lead) { return [lead](World& w, Screen&, std::vector<double> const& at) { w.tracks.resize(w.objects.size());
+        for (size_t i = 0; i < at.size(); ++i) { auto& o = w.objects[i]; w.tracks[i].push(0, {o.x, o.y, 0, 0}); w.tracks[i].push((int)((at[i] - lead) * kTps), {o.x, o.y, 0, 1}); } }; };
+    auto fades = [](double lead) { return [lead](World&, Screen& screen, std::vector<double> const& at) {
+        for (size_t i = 0; i < at.size(); ++i) for (int t = 0; t <= 12; ++t) screen.draw((int)i, (int)((at[i] - lead - .25 + t / 48.) * kTps), t / 12.f); }; };
+    auto falls = [](double lead, double takes) { return [lead, takes](World& w, Screen&, std::vector<double> const& at) { w.tracks.resize(w.objects.size());
+        for (size_t i = 0; i < at.size(); ++i) { auto& o = w.objects[i]; const int end = (int)((at[i] - lead) * kTps), n = (int)(takes * kTps);
+            for (int t = 0; t <= n; ++t) if (end - n + t >= 0) w.tracks[i].push(end - n + t, {o.x, o.y + 200 - 200.f * t / n, 0, 1}); } }; };
+    double before[2] = {plain + 0.1, plain + 0.1};
+    for (double lead : {1.2, 0.8, 0.5, 0.3, 0.1}) {
+        const double p = look({330, 1, pops(lead)}), f = look({330, 1, fades(lead)});
+        printf("; %.1f s before: switched on %.1f, faded in %.1f", lead, p, f);
+        CHECK(p <= before[0] && f <= before[1], "the later, the worse"); before[0] = p; before[1] = f;
+    }
+    CHECK(before[0] < 1 && before[1] < 2, "out of nowhere");
+    const double sudden = look({330, 1, falls(0.2, 0.1)}), steady = look({330, 1, falls(0, 1.4)});
+    const double close = look({110}), blind = look({330, 0.f}), faint = look({330, 1, [](World&, Screen& screen, std::vector<double> const& at) { for (size_t i = 0; i < at.size(); ++i) screen.draw((int)i, 0, 0.3f); }});
+    printf("\n      jumps in late %.1f, comes down steadily %.1f, camera shows little ahead %.1f, icon hidden %.1f, faint obstacles %.1f\n", sudden, steady, close, blind, faint);
+    CHECK(sudden < 2 && steady > 8, "movement"); CHECK(close < 4 && blind < 0.1, "camera and icon"); CHECK(faint < plain - 1 && faint > close, "faint");
 
     auto none = play({}, 3, {}); CHECK(!none.marks[Element::Fun].known, "nothing to do");
     printf(fails ? "%d checks failed\n" : "all checks passed\n", fails);

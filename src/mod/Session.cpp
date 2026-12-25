@@ -263,7 +263,7 @@ void Session::joinWorker() {
 
 void Session::levelOpened() {
     joinWorker();
-    m_job.reset(); m_startAt.reset(); m_endAt.reset(); m_trip.clear(); m_farthest.clear(); m_startObject = m_ownStart = nullptr; m_ownTest = false; m_flown.clear(); attempt.reset(); m_moving.clear(); m_sources.clear(); m_runs.clear(); m_turns.clear(); m_flight.clear(); m_percent.clear();
+    m_job.reset(); m_watch.clear(); m_startAt.reset(); m_endAt.reset(); m_trip.clear(); m_farthest.clear(); m_startObject = m_ownStart = nullptr; m_ownTest = false; m_flown.clear(); attempt.reset(); m_moving.clear(); m_sources.clear(); m_runs.clear(); m_turns.clear(); m_flight.clear(); m_percent.clear();
     groups.clear(); groupsChanged(); notes.clear(); message.clear(); showOverall = true;
     phase = Phase::Idle; m_waiting = false; selected = 0; m_startPercent = 0; m_endPercent = 100; m_tick = 0; complete = coarse = false;
 }
@@ -420,7 +420,7 @@ void Session::captureStart(PlayLayer* layer) {
 }
 
 void Session::collectObjects(PlayLayer* layer) {
-    m_moving.clear(); m_sources.clear();
+    m_moving.clear(); m_sources.clear(); m_watch.clear();
     auto& world = m_job->world;
     world = {};
     world.sawsByMiddle = layer->m_levelSettings->m_fixRadiusCollision;
@@ -489,6 +489,7 @@ void Session::collectObjects(PlayLayer* layer) {
         world.objects.push_back(o);
         const int index = (int)world.objects.size() - 1;
         if (moves) m_moving.push_back({obj, index});
+        m_watch.add(obj, index, o);
         if (o.kind == Kind::TriggerOrb || o.kind == Kind::TouchTrigger) m_sources.push_back({obj, index});
     }
     // Groups that are only there while the button is down, or only while it is up.
@@ -621,6 +622,7 @@ void Session::endRun(PlayLayer* layer) {
         m_length = m_tick;
         world.tracks.assign(world.objects.size(), {});
         world.effects.assign(world.objects.size(), {});
+        m_job->screen = m_watch.finish();
         findTouches();
         for (auto& m : m_moving) world.tracks[m.index] = m.track;
     } else compareRun();
@@ -647,6 +649,7 @@ void Session::beforeStep(PlayLayer* layer) {
                 captureStart(layer);
                 collectObjects(layer);
                 if (!m_turns.empty() && !m_probed) { probeTurns(layer); restart(layer); return; }
+                m_watch.begin(layer);
                 m_percent.clear(); m_flight.clear(); m_extra = 0;
                 auto& section = m_job->section;
                 section.endTurns = 0; m_passed = 0;
@@ -658,6 +661,7 @@ void Session::beforeStep(PlayLayer* layer) {
             if (m_tick >= m_length) endRun(layer);
             return;
         }
+        m_watch.step(layer);
         const float percent = layer->getCurrentPercent();
         m_percent.push_back(percent);
         m_flight.push_back(readPlayer(layer, layer->m_player1, false));
@@ -795,7 +799,7 @@ void Session::startSearch() {
         for (auto const& g : job->result.groups) {
             if (job->cancel) break;
             job->difficulties.push_back(gdp::rate(g, job->result, sim.physics, job->rating));
-            job->gameplay.push_back(gdp::judge(g, job->result, job->difficulties.back(), sim, job->section, onsets));
+            job->gameplay.push_back(gdp::judge(g, job->result, job->difficulties.back(), sim, job->section, onsets, &job->screen));
             job->progress = 0.96f + 0.04f * job->gameplay.size() / job->result.groups.size();
         }
         job->progress = 1.f;
@@ -993,7 +997,7 @@ bool Session::searchAgain() {
     if (phase != Phase::Idle || !m_job || !m_job->done || m_percent.empty()) return false;
     auto old = m_job;
     m_job = std::make_shared<Job>();
-    m_job->world = old->world; m_job->physics = old->physics; m_job->section = old->section;
+    m_job->world = old->world; m_job->physics = old->physics; m_job->section = old->section; m_job->screen = old->screen;
     m_job->rating = old->rating; m_job->song = old->song; m_job->songStart = old->songStart;
     groups.clear(); groupsChanged(); message.clear(); selected = 0; showOverall = true;
     startSearch();

@@ -26,6 +26,7 @@ struct Press {
     InputTiming const* before;   // the last release, null at the start
     double climb, climb2;        // blocks each icon moves until the next press
     double effect, releaseEffect; // 0-1, how much the timing of the press and of the release moves the icon
+    double seen, releaseSeen;    // s for which what the timing depends on has been visible
 };
 
 double square(double x) { return x * x; }
@@ -263,11 +264,75 @@ std::vector<Sample> controlOf(std::vector<Press> const& presses, Group const& g,
 
 // Chance to have taken in the view ahead * to have found the icon again after a change, shared
 // between two icons as far as they move on their own.
-std::vector<Sample> readabilityOf(std::vector<Press> const& presses, Group const& g, Physics const& physics, GameplayOptions const& o) {
+// The object that ended a play and the point of it that was met.
+Target metBy(State const& dead, int tick, Section const& section, Simulator const& sim, Sight const& sight) {
+    Player const& p = dead.p1.dead ? dead.p1 : dead.p2;
+    Target met; float least = 1e9f;
+    sim.world->nearby(p.x, 40, section.startTick + tick, dead.acts, p.sideways, [&](Object const& b) {
+        const bool area = b.kind == Kind::Forbidden; // drawn by the user, nothing that could be seen in the level
+        const bool hazard = area || b.kind == Kind::Hazard || b.kind == Kind::AnimatedHazard || (b.kind == Kind::Slope && b.slopeHazard);
+        if (!hazard && b.kind != Kind::Solid && b.kind != Kind::Breakable && b.kind != Kind::Slope) return;
+        // Hazards kill at a touch, solids once the middle of the icon is inside.
+        const float half = hazard ? p.half() : 4.5f, w = b.radius > 0 ? b.radius : area && b.oriented ? (b.w * std::fabs(std::cos(b.angle)) + b.h * std::fabs(std::sin(b.angle))) / 2 : b.w / 2, h = b.radius > 0 ? b.radius : area && b.oriented ? (b.w * std::fabs(std::sin(b.angle)) + b.h * std::fabs(std::cos(b.angle))) / 2 : b.h / 2;
+        const float gap = std::hypot(std::max(0.f, std::fabs(b.x - p.x) - w - half), std::max(0.f, std::fabs(b.y - p.y) - h - half))
+                        + 0.001f * std::hypot(b.x - p.x, b.y - p.y);
+        if (gap >= least) return;
+        least = gap;
+        const float x = std::clamp(p.x, b.x - w, b.x + w), y = std::clamp(p.y, b.y - h, b.y + h);
+        met = {area ? -1 : sight.indexOf(b.uid), p.sideways ? y : x, p.sideways ? x : y, tick};
+    });
+    return met;
+}
+
+// For how long the player has seen what input `k` depends on, at the last moment at which it can still
+// be made: where the icon is then, the orb it uses, and the obstacles that punish it when it comes too
+// early or too late. The one seen shortest decides. What a later input could still avoid does not count,
+// as far as that input does anything (`effects`).
+double sightOf(size_t k, std::vector<InputTiming const*> const& inputs, std::vector<double> const& effects, State const& before, State const& earlier,
+               int earlyTick, Group const& g, Simulator const& sim, Section const& section, Sight const& sight, int steps, GameplayOptions const& o) {
+    auto const& in = *inputs[k];
+    const int next = k + 1 < inputs.size() ? inputs[k + 1]->tick : steps, last = std::min(in.tick + in.late, steps);
+    double least = sight.seen({-1, g.path[last].x, g.path[last].y, last}, last, before.acts);
+    auto needs = [&](Target const& t, Activations const& acts, double weight) {
+        if (t.object >= 0) least = std::min(least, sight.seen(t, std::min(last, t.tick), acts) / std::max(weight, 1e-3));
+    };
+    // Plays on with the input moved to `at`.
+    auto fate = [&](State s, int from, int at) {
+        double weight = 1; size_t later = k + 1; int moves = 0;
+        for (int t = from; t < std::min(steps, at + (int)(o.fate * kTps)); ++t) {
+            for (; later < inputs.size() && inputs[later]->tick <= t; ++later) weight *= 1 - effects[later];
+            const bool button = t < at ? !in.press : t < in.tick ? in.press : g.path[t + 1].button;
+            StepInfo info; sim.step(s, button, section.startTick + t, &info);
+            if (s.dead()) { needs(metBy(s, t + 1, section, sim, sight), s.acts, weight); return; }
+            for (int e = 0; e < info.count; ++e) if (info.events[e].kind == EventKind::Jump || info.events[e].kind == EventKind::Flip || info.events[e].kind == EventKind::SpiderJump) ++moves;
+            if (moves > (in.press ? 1 : 0)) return; // the button did something else: another decision
+        }
+    };
+    if (!in.free) {
+        if (last + 1 < next) fate(before, in.tick, last + 1);
+        if (earlyTick >= 0) fate(earlier, earlyTick, earlyTick);
+    }
+    State s = before;
+    for (int t = in.tick; in.press && t < std::min(next, in.tick + kTps / 10); ++t) {
+        StepInfo info; sim.step(s, g.path[t + 1].button, section.startTick + t, &info);
+        for (int e = 0; e < info.count; ++e) if (info.events[e].kind == EventKind::Orb) {
+            const int orb = sight.indexOf(info.events[e].id);
+            if (orb < 0) return least;
+            Object at = sim.world->objects[orb];
+            sim.world->place(orb, section.startTick + t, s.acts, at);
+            needs({orb, at.x, at.y, t}, s.acts, 1);
+            return least;
+        }
+    }
+    return least;
+}
+
+std::vector<Sample> readabilityOf(std::vector<Press> const& presses, Group const& g, GameplayOptions const& o) {
     std::vector<Sample> out;
     auto taken = [&](double s) { return grown(s / o.look); };
     for (auto const& p : presses) {
-        const double ahead = taken(330.0 / (physics.xSpeed[g.path[p.tick].speed] * 60));
+        // A release counts as far as its timing does anything.
+        const double ahead = taken(p.seen) * (1 - p.releaseEffect * (1 - taken(p.releaseSeen)));
         double settled = 1;
         for (int t = std::max(1, p.tick - (int)(4 * o.look * kTps)); t <= p.tick; ++t) {
             auto const& now = g.path[t]; auto const& was = g.path[t - 1];
@@ -372,7 +437,7 @@ std::vector<Sample> varietyOf(std::vector<Press> const& presses, GameplayOptions
 } // namespace
 
 Gameplay judge(Group const& g, SearchResult const& result, Difficulty const& d, Simulator const& given, Section const& section,
-               std::vector<double> const& onsets, GameplayOptions const& o) {
+               std::vector<double> const& onsets, Screen const* screen, GameplayOptions const& o) {
     Gameplay out;
     Simulator sim = given;
     sim.clickCost = 0;
@@ -388,6 +453,16 @@ Gameplay judge(Group const& g, SearchResult const& result, Difficulty const& d, 
         const int room = (after < inputs.size() ? ticks[after] : steps) - ticks[k];
         return grown(shifted(states[k], g, sim, section, ticks[k], std::clamp(room - 2, 1, slip), std::min(steps, ticks[k] + kTps / 2)) / o.visible);
     };
+    const Sight sight(*sim.world, sim.physics, section, g.path, screen);
+    std::vector<int> earlier; // the step before the earliest possible one, but not before the input that precedes
+    for (size_t k = 0; k < inputs.size(); ++k) earlier.push_back(std::max(ticks[k] - inputs[k]->early - 1, k ? ticks[k - 1] : 0));
+    const auto earlyStates = statesBefore(earlier, g, sim, section);
+    std::vector<double> effects;
+    for (size_t k = 0; k < inputs.size(); ++k) effects.push_back(effect(k));
+    auto seen = [&](size_t k) {
+        const bool room = earlier[k] == ticks[k] - inputs[k]->early - 1 && (!k || earlier[k] > ticks[k - 1]);
+        return sightOf(k, inputs, effects, states[k], earlyStates[k], room ? earlier[k] : -1, g, sim, section, sight, steps, o);
+    };
     std::vector<Press> presses;
     InputTiming const* released = nullptr;
     for (size_t k = 0; k < inputs.size(); ++k) {
@@ -396,7 +471,8 @@ Gameplay judge(Group const& g, SearchResult const& result, Difficulty const& d, 
         const bool ends = k + 1 < inputs.size();
         const int until = ends ? ticks[k + 1] : (int)g.path.size() - 1;
         presses.push_back({in.tick, seconds(in.tick), seconds(until - in.tick), released ? seconds(in.tick - released->tick) : 10, g.path[in.tick].mode,
-                           &in, ends ? inputs[k + 1] : nullptr, released, 0, 0, effect(k), ends ? effect(k + 1) : 0});
+                           &in, ends ? inputs[k + 1] : nullptr, released, 0, 0, effects[k], ends ? effects[k + 1] : 0,
+                           seen(k), ends ? seen(k + 1) : 0});
     }
     for (size_t i = 0; i < presses.size(); ++i) {
         auto const& a = g.path[presses[i].tick]; auto const& b = g.path[i + 1 < presses.size() ? presses[i + 1].tick : steps];
@@ -408,7 +484,7 @@ Gameplay judge(Group const& g, SearchResult const& result, Difficulty const& d, 
     if (!onsets.empty()) out[Element::Sync] = markOf(syncOf(presses, onsets, o), steps, o);
     out[Element::Flow] = markOf(flowOf(presses, o), steps, o);
     out[Element::Control] = markOf(controlOf(presses, g, sim, section, steps, o), steps, o);
-    out[Element::Readability] = markOf(readabilityOf(presses, g, sim.physics, o), steps, o);
+    out[Element::Readability] = markOf(readabilityOf(presses, g, o), steps, o);
     out[Element::Fairness] = markOf(fairnessOf(presses, g, result, sim, section, steps, o), steps, o);
     out[Element::Balance] = markOf(balanceOf(presses, d), steps, o);
     out[Element::Variety] = markOf(varietyOf(presses, o), steps, o);

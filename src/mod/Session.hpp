@@ -3,6 +3,7 @@
 #include "../core/Dump.hpp"
 #include "../core/Overall.hpp"
 #include "../core/Route.hpp"
+#include "Watch.hpp"
 #include <Geode/Geode.hpp>
 #include <atomic>
 #include <filesystem>
@@ -96,6 +97,7 @@ private:
     struct Job {
         gdp::World world; gdp::Physics physics; gdp::Section section; int clickCost = 16; gdp::SearchOptions options; gdp::DifficultyOptions rating;
         gdp::SearchResult result; std::vector<gdp::Difficulty> difficulties; std::vector<gdp::Gameplay> gameplay;
+        gdp::Screen screen;                     // what was visible during the plain scan
         std::string song; double songStart = 0; // file and second at which the part starts
         std::atomic<float> progress{0}; std::atomic<bool> cancel{false}, done{false};
     };
@@ -116,6 +118,7 @@ private:
     // Objects in groups, which may move or be switched.
     struct Moving { GameObject* object; int index; double x = 0, y = 0; float turn = 0; bool on = false, seen = false; gdp::Track track; };
     std::vector<Moving> m_moving;
+    Watch m_watch;
     // Trigger orbs and touch triggers. The part is flown through once for each: what differs from
     // the plain scan is the effect of that trigger.
     struct Source { GameObject* object; int index; int tick = -1; };

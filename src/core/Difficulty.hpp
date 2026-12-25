@@ -11,8 +11,15 @@
 // So 10 is an average person, 19 an average gamer; see kPeople.
 //
 // Timing windows alone cannot rate easy levels, where everything is wide. As in measurements of
-// human observers, there is also a small chance of a plain lapse at every input, so the number of
-// inputs, their pace and their readability count even if no window is tight.
+// human observers, there is also a chance e of a plain mistake at every input. Everything that makes the
+// right action less obvious enters it as information, in one formula:
+//
+//     e / (1 - e) = o / skill * exp(I)      I = -ln(share of the ways that look fine and are)
+//                                               -ln((1 + familiarity) / 2)
+//
+// No property of a level adds or removes points by itself. How unusual a situation is follows from the
+// path the icon draws around the input, compared with the paths around earlier inputs, so an orb, turned
+// gravity or a reversed direction count by how differently the icon moves, and less once they repeat.
 //
 // Next to it stands the community's precision (NaN GD, nandl.pages.dev): the timing precision that
 // clears the part within 24 hours of play on average.
@@ -31,15 +38,21 @@ struct DifficultyOptions {
     double averagePerson = 0.11;    // c of non-gamers (Intermittent Click Planning, study 2)
     double nu = 22.8, delta = 0.40; // means of the moving target studies: 20.2, 25.3 and .366, .337, .484
     double longestRhythm = 1.8;     // s; tapping along breaks down above this (Repp & Su 2013)
-    double motor = 0.214;           // s^2; with P it gives professional percussionists' 16, 10 and 12 ms
-    double motorFrom = 0.3;         // s; at 1000, 500 and 300 ms (Fujii et al. 2011). Constant below: assumed
+    double motor = 0.233;           // s^2; with P it gives professional percussionists' 16, 10 and 12 ms
+    double motorFrom = 0.3;         // s; at 1000, 500 and 300 ms (Fujii et al. 2011). Level below: assumed
+    double bend = 8;                // assumed: how sharply one regime of speed goes over into the next
     double tapRate = 7.1;           // Hz; mean fastest tapping
     double tapFatigue = 0.18;       // loss of rate after 30 s at full speed (both: PMC6008331)
-    double twoPlayers = 1.49;       // timing spread with a second task (45.1 ms against 30.3 ms, PMC12550904)
+    double twoPlayers = 1.49;       // timing spread with an unrelated second task (45.1 ms against 30.3 ms, PMC12550904)
     double lapse = 0.025;           // per input for c = averagePerson; middle of the 0-5 % of Wichmann & Hill 2001
     double unevenRhythm = 1.0;      // assumed: how much an uneven gap weakens the rhythm
-    double trapWeight = 1.0;        // assumed: extra lapses where wrong ways look fine
-    double orbLapse = 1.0;          // assumed size: orbs and gravity changes predict star ratings (Starmeter, 8451 levels)
+    double tap = 0.1;               // s, assumed: how long a finger stays down when nobody thinks about it
+    // Familiarity of a situation: exp(-distance) (Shepard 1987) to what came before. Earlier inputs count
+    // with the two rates at which people learn movements (Smith et al. 2006, PMC1463025).
+    double learnFast = 0.21, keepFast = 0.59, learnSlow = 0.02, keepSlow = 0.992; // per input
+    double before = 1.0;            // assumed: weight of what every player knows, a plain jump
+    double block = 30;              // assumed: units of path difference that make one unit of distance
+    double around = 0.25;           // s, assumed: how much of the path belongs to an input
     // Nerves: precision falls by exp(-nerve * seconds since the level started), NaN GD's form. His
     // constant is unpublished; this one is fitted to 15 extreme demons (see README).
     double nerve = 0.002;
@@ -58,15 +71,16 @@ struct InputLoad {
     double cueRhythm = 0, cueReading = 0, cueBoth = 0; // the same with uneven rhythm, short view, both
     double motor = 0;                // spread of the finger itself
     double endurance = 1, nerves = 1, second = 1; // multipliers
-    double confusing = 0;            // orb or changed gravity at this input
-    double trap = 0;
-    bool press = true, counts = true;
+    double unusual = 0;              // information, in nats, from how unlike earlier inputs this one is
+    double trap = 0;                 // the same from wrong ways that look fine
+    double needed = 1;               // chance that the input does not come right without thinking about it
+    bool press = true;
 };
 
 struct Difficulty {
     double rating = 0;
     double precision24h = 0;                        // the community's L*: clear within 24 h on average
-    double share[(int)Factor::Count] = {};          // parts of `rating`; they add up to it
+    double share[(int)Factor::Count] = {};          // parts of `rating` that add up to it (Shapley values)
     std::vector<InputLoad> inputs;
     std::vector<float> curve;                       // momentary difficulty, one value per step of the path
     float peak = 0; int peakTick = 0;

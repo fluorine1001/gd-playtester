@@ -32,19 +32,41 @@ play through a part of a level, lets you watch each one, and rates how hard it i
 10 is what an average person passes in half of the attempts, 19 an average gamer. The scale is
 proportional to timing precision, so 20 needs errors half as large as 10.
 
-| Part | Source | What is still assumed |
-| --- | --- | --- |
-| Size of the timing error; grows with the gap between inputs, shrinks with viewing time | Lee & Oulasvirta, CHI 2016 (tested on Flappy Bird); Lee et al., CHI 2018; Intermittent Click Planning, arXiv 1806.02973 | that their numbers hold for practised Geometry Dash play |
-| Average person 0.11, gamer 0.058 | Intermittent Click Planning, study 2 | |
-| Lapses: 2.5 % per input for an average person | Wichmann & Hill 2001 (0-5 % for trained observers) | the value inside that range, and that it shrinks with skill |
-| Speed: spread of the finger at short intervals | percussionists' 16 / 10 / 12 ms at 1000 / 500 / 300 ms, Fujii et al. 2011 in Repp & Su 2013; 7.1 Hz fastest tapping, PMC6008331 | below 300 ms and above 7.1 Hz |
-| Endurance: 18 % loss after 30 s of fastest tapping | PMC6008331 | applied as wider timing, in proportion to the clicks of the last 30 s |
-| Two players: 1.49 times the spread | dual-task tapping, PMC12550904 | that a dual part is such a second task |
-| Rhythm: uneven gaps weaken the rhythm cue | the cue model above | the strength |
-| Traps: more lapses where wrong ways look fine | none | all of it |
-| Nerves: 11 % less precision per minute survived | form from NaN GD, size fitted, see below | that it holds for easier levels |
-| Orbs and flipped gravity: more lapses | both are among the strongest predictors of star ratings in Starmeter (limpy183-dev, 8451 levels) | the strength |
-| 24 h precision | NaN GD, https://nandl.pages.dev | |
+Everything is one formula of continuous quantities. Nothing in a level adds or removes points because a
+condition is met; events are only counted as terms of the sums. With skill `s` (1 = average person), the chance to pass is
+
+    P(s) = product over inputs of  erf(w / (2 sqrt2 sigma)) * (1 - n e)          rating = 10 s  where P(s) = 50 %
+    sigma = (0.11 / s) * sqrt(D^2 + M^2) * F * N * B
+    e / (1 - e) = 0.0256 / s * exp(I)
+
+| Symbol | Formula | Source | What is still assumed |
+| --- | --- | --- | --- |
+| w | timing window, measured in the simulator | | |
+| D cues | 1/D² = 1/P² + 1/V² | Lee & Oulasvirta, CHI 2016 (tested on Flappy Bird); Lee et al., CHI 2018; Intermittent Click Planning, arXiv 1806.02973 | that their numbers hold for practised Geometry Dash play |
+| P rhythm | gap * (1 + sin²(pi log2(gap / gap before))) | the cue model; regular, doubled and halved gaps can be foreseen | the shape and strength |
+| V view | V(t) = 1/(e^(22.8 t) - 1) + 0.40; after portals V² = V(screen)² + sum of (1 - e^-d) (V(t since)² - V(screen)²) | the cue model | the mixing |
+| M finger | 0.777 * level(0.3 s / T) * rise(rate / 7.1 Hz) | percussionists' 16 / 10 / 12 ms at 1000 / 500 / 300 ms, Fujii et al. 2011 in Repp & Su 2013; 7.1 Hz fastest tapping, PMC6008331 | below 300 ms and above 7.1 Hz |
+| F fatigue | 0.82^(-load), load = sum over earlier clicks of e^(-t / 30 s), 1 after 30 s at 7.1 Hz | 18 % loss after 30 s of fastest tapping, PMC6008331 | the recovery time |
+| N nerves | e^(0.002 t) | form from NaN GD, size fitted, see below | that it holds for easier levels |
+| B two icons | 1 + 0.49 (1 - e^-d) | 1.49 times the spread with a second task, PMC12550904 | that icons moving alike are one task |
+| 0.0256 | odds of a 2.5 % mistake rate | Wichmann & Hill 2001 (0-5 % for trained observers) | the value inside that range, and that it shrinks with skill |
+| I information | -ln(1 - trap) - ln((1 + familiar) / 2) | log odds add up information | that both parts count fully |
+| trap | share of the ways of playing that still look fine here but are lost | measured in the search | |
+| familiar | weighted mean of e^-d to a plain jump and all earlier inputs | e^-distance: Shepard 1987; weights 0.21 * 0.59^k + 0.02 * 0.992^k: Smith et al. 2006, PMC1463025 | weight 1 for the plain jump |
+| n | 1 for a press, e^(-w / 0.1 s) for a release, which also happens by itself | | the 0.1 s |
+
+`level(x) = x / (1 + x^8)^(1/8)` and `rise(x) = (1 + x^8)^(1/8)` are a rise that levels off and one that sets in at 1.
+
+`d` is the mean distance, in blocks, between the paths the icon draws within 0.25 s around two inputs (for a portal, the
+way before against the way after; for a dual, one icon against the other). So orbs, turned gravity, a reversed direction or
+another mode need no entries of their own: they count by how differently the icon moves, and less once they repeat.
+That orbs and gravity changes matter at all agrees with Starmeter (limpy183-dev, 8451 levels), where they are among the strongest
+predictors of star ratings. The size of the effect has not been fitted.
+
+The parts shown under the graph are Shapley values: what each part adds, averaged over every order of adding them. They
+sum to the rating. The curve is the same formula with each input weighted by a normal curve of 0.35 s around the moment.
+
+Next to the rating stands the 24 h precision of NaN GD, https://nandl.pages.dev.
 
 ### Checked against community data
 

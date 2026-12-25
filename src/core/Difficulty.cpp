@@ -1,5 +1,6 @@
 #include "Difficulty.hpp"
 #include <algorithm>
+#include <array>
 #include <cmath>
 
 namespace gdp {
@@ -25,38 +26,118 @@ double logPass(InputLoad const& in, double skill, Parts const& parts, Difficulty
     if (reading) spread *= in.second;
     const double sigma = spread * o.averagePerson / skill;
     double p = std::erf(in.window / (2 * std::sqrt(2.0) * sigma));
-    // Lapses shrink with skill (assumed: in the same proportion as the timing error).
-    if (on(Factor::Consistency)) p *= 1 - std::min(0.5, o.lapse / skill
-        * (on(Factor::Traps) ? 1 + o.trapWeight * in.trap : 1) * (reading ? 1 + o.orbLapse * in.confusing : 1));
-    return std::log(std::max(p, 1e-12));
+    if (on(Factor::Consistency)) { // the odds of a mistake shrink with skill like the timing error (assumed)
+        const double information = (on(Factor::Traps) ? in.trap : 0) + (reading ? in.unusual : 0);
+        const double odds = o.lapse / (1 - o.lapse) / skill * std::exp(information);
+        p *= 1 - in.needed * odds / (1 + odds);
+    }
+    return std::log(std::max(p, 1e-300));
 }
 
-template <class F> double solve(F&& enough) { // smallest value for which enough(value)
-    double lo = 1e-3, hi = 0.1;
-    while (hi < 1e6 && !enough(hi)) { lo = hi; hi *= 2; }
-    for (int i = 0; i < 40; ++i) { double mid = (lo + hi) / 2; (enough(mid) ? hi : lo) = mid; }
+template <class F> double bisect(double lo, double hi, int rounds, F&& enough) {
+    for (int i = 0; i < rounds; ++i) { double mid = (lo + hi) / 2; (enough(mid) ? hi : lo) = mid; }
     return hi;
 }
-
-double ratingOf(std::vector<InputLoad> const& inputs, Parts const& parts, DifficultyOptions const& o) {
-    if (std::none_of(inputs.begin(), inputs.end(), [](InputLoad const& in) { return in.counts; })) return 0;
-    return 10 * solve([&](double skill) {
-        double sum = 0;
-        for (auto const& in : inputs) if (in.counts) sum += logPass(in, skill, parts, o);
-        return sum >= std::log(o.passRate);
-    });
+template <class F> double solve(F&& enough) { // smallest value for which enough(value)
+    double lo = 0, hi = 0.1;
+    while (hi < 1e6 && !enough(hi)) { lo = hi; hi *= 2; }
+    return bisect(lo, hi, 40, enough);
 }
 
-double cueSpread(double rhythm, double seen, DifficultyOptions const& o) {
-    const double view = 1 / std::expm1(o.nu * std::max(seen, 1e-3)) + o.delta;
-    return rhythm * view / std::hypot(rhythm, view);
+bool passes(std::vector<InputLoad> const& inputs, double skill, Parts const& parts, DifficultyOptions const& o) {
+    double sum = 0;
+    for (auto const& in : inputs) sum += logPass(in, skill, parts, o);
+    return sum >= std::log(o.passRate);
+}
+
+// Skill needed with every combination of the parts, then each part's average contribution over all orders
+// in which they could be added (Shapley values).
+void split(Difficulty& d, DifficultyOptions const& o) {
+    constexpr int first = (int)Factor::Consistency, n = (int)Factor::Count - first, all = (1 << n) - 1;
+    auto rated = [&](int set, double lo, double hi) {
+        Parts p;
+        for (int f = 0; f < n; ++f) p.on[first + f] = set >> f & 1;
+        return bisect(lo, hi, 18, [&](double skill) { return passes(d.inputs, skill, p, o); });
+    };
+    double value[all + 1];
+    value[all] = d.rating / 10;
+    for (int set = 0; set < all; ++set) value[set] = rated(set, set ? value[0] * 0.999 : 0, value[all]); // no part makes it easier
+    double weight[n]; // by the number of parts already there: k! (n - 1 - k)! / n!
+    weight[0] = 1.0 / n;
+    for (int k = 1; k < n; ++k) weight[k] = weight[k - 1] * k / (n - k);
+    d.share[(int)Factor::Precision] = 10 * value[0];
+    for (int f = 0; f < n; ++f) for (int set = 0; set <= all; ++set) if (!(set >> f & 1)) {
+        int there = 0;
+        for (int i = 0; i < n; ++i) there += set >> i & 1;
+        d.share[first + f] += 10 * weight[there] * (value[set | 1 << f] - value[set]);
+    }
+    for (double& share : d.share) share = std::max(share, 0.0); // every part only adds; below 0 is rounding
+}
+
+double viewSpread(double seen, DifficultyOptions const& o) {
+    return 1 / std::expm1(o.nu * std::max(seen, 1.0 / kTps)) + o.delta;
+}
+double cueSpread(double rhythm, double view) { return rhythm / std::hypot(rhythm / view, 1.0); }
+
+// x for small x, level for x > 1.
+double levelsOff(double x, double bend) { return x / std::pow(1 + std::pow(x, bend), 1 / bend); }
+// 1 for small x, x for x > 1.
+double risesFrom(double x, double bend) { return std::pow(1 + std::pow(x, bend), 1 / bend); }
+
+// What the icon does around a moment, as seen on screen: its way relative to where it is then.
+struct Shape {
+    static constexpr int kSide = 6;
+    std::array<std::array<float, 2>, 2 * kSide> at{}; // earliest first; the moment itself lies between the halves
+    int from = 0, to = 2 * kSide;                     // samples inside the play
+    static double offset(int i, double around) { return around * (i < kSide ? i - kSide : i - kSide + 1) / kSide; }
+};
+
+Shape shapeAt(std::vector<PathPoint> const& path, int tick, bool second, double around) {
+    Shape s;
+    auto x = [&](int t) { return second ? path[t].x2 : path[t].x; };
+    auto y = [&](int t) { return second ? path[t].y2 : path[t].y; };
+    for (int i = 0; i < 2 * Shape::kSide; ++i) {
+        const int t = tick + (int)std::lround(Shape::offset(i, around) * kTps);
+        if (t < 0) { s.from = i + 1; continue; }
+        if (t >= (int)path.size()) { s.to = std::min(s.to, i); break; }
+        s.at[i] = {x(t) - x(tick), y(t) - y(tick)};
+    }
+    return s;
+}
+
+// The input everybody knows: a jump from flat ground at normal speed.
+Shape plainJump(Physics const& physics, double around) {
+    Shape s;
+    for (int i = 0; i < 2 * Shape::kSide; ++i) {
+        const double frames = Shape::offset(i, around) * 60, up = std::max(0.0, frames);
+        s.at[i] = {(float)(physics.xSpeed[1] * frames), (float)(0.9 * (physics.jump[1] * up - physics.gravity[1] * up * up / 2))};
+    }
+    return s;
+}
+
+// Mean distance between two shapes, in blocks.
+double distance(Shape const& a, Shape const& b, double block) {
+    double sum = 0; int n = 0;
+    for (int i = std::max(a.from, b.from); i < std::min(a.to, b.to); ++i, ++n) sum += std::hypot(a.at[i][0] - b.at[i][0], a.at[i][1] - b.at[i][1]);
+    return n ? sum / n / block : 0;
+}
+
+// How much a portal changes the way the icon moves: the way behind it against the way ahead.
+double bendOfPath(std::vector<PathPoint> const& path, int tick, DifficultyOptions const& o) {
+    double sum = 0; int n = 0;
+    for (int i = 1; i <= Shape::kSide; ++i) {
+        const int off = (int)std::lround(o.around * kTps * i / Shape::kSide);
+        if (tick - off < 0 || tick + off >= (int)path.size()) break;
+        sum += std::hypot(path[tick + off].x - 2 * path[tick].x + path[tick - off].x, path[tick + off].y - 2 * path[tick].y + path[tick - off].y); ++n;
+    }
+    return n ? sum / n / o.block : 0;
 }
 
 } // namespace
 
 double passChance(Difficulty const& d, double c, DifficultyOptions const& o) {
     double sum = 0;
-    for (auto const& in : d.inputs) if (in.counts) sum += logPass(in, o.averagePerson / c, {}, o);
+    for (auto const& in : d.inputs) sum += logPass(in, o.averagePerson / c, {}, o);
     return std::exp(sum);
 }
 
@@ -66,118 +147,118 @@ Difficulty rate(Group const& g, SearchResult const& result, Physics const& physi
 
     std::vector<double> presses;
     for (auto const& in : g.inputs) if (in.press && in.tick < steps) presses.push_back((double)in.tick / kTps);
-    int changed = -kTps * 10; // last step at which a portal changed how the player moves
 
-    for (size_t k = 0, scanned = 0; k < g.inputs.size(); ++k) {
+    struct Change { double time, amount; }; // portals, and how likely they are to upset what was foreseen
+    std::vector<Change> changes;
+    for (int t = 0; t < steps; ++t) if (g.path[t].transitions) changes.push_back({(double)t / kTps, 1 - std::exp(-bendOfPath(g.path, t, o))});
+
+    const Shape known = plainJump(physics, o.around);
+    std::array<std::vector<Shape>, 2> earlier; // of releases and presses
+    const double pi = std::acos(-1.0), kernel = 0.29; // s; as wide as counting half a second to both sides
+
+    for (size_t k = 0; k < g.inputs.size() && g.inputs[k].tick < steps; ++k) {
         auto const& in = g.inputs[k];
-        if (in.tick >= steps) break;
-        for (; scanned <= (size_t)in.tick; ++scanned) if (g.path[scanned].transitions) changed = (int)scanned;
+        auto const& here = g.path[in.tick];
         InputLoad l;
         l.time = (double)in.tick / kTps;
         l.window = in.free ? std::max(1.0, (double)in.window() / kTps) : (double)in.window() / kTps;
         l.press = in.press;
-        l.counts = in.press || (!in.free && in.window() < kTps / 5); // most releases have no timing
+        // A finger comes up by itself after a while but never goes down by itself.
+        l.needed = in.press ? 1 : std::exp(-l.window / o.tap);
 
-        // Rhythm: the gap to the previous input, and whether it repeats or simply divides the one before.
-        const double gap = k ? (double)(in.tick - g.inputs[k - 1].tick) / kTps : o.longestRhythm;
-        const double rhythm = std::clamp(gap, 1.0 / kTps, o.longestRhythm);
-        double uneven = 0;
+        // Rhythm: the gap to the previous input. The gap can be foreseen if it repeats, doubles or halves the one before.
+        const double gap = k ? (double)(in.tick - g.inputs[k - 1].tick) / kTps : 1e3; // nothing to lean on yet
+        double uneven = 0.5; // of an unknown gap: the mean of the formula below
         const size_t at = std::lower_bound(presses.begin(), presses.end(), l.time - 1e-9) - presses.begin();
         if (at >= 2 && at < presses.size()) {
-            const double a = presses[at] - presses[at - 1], b = presses[at - 1] - presses[at - 2];
-            if (a < o.longestRhythm && b < o.longestRhythm) {
-                const double octave = std::log2(a / b);
-                uneven = 2 * std::fabs(octave - std::round(octave)); // 0 = equal, double, half ... 1 = as odd as it gets
-            }
+            const double wave = std::sin(pi * std::log2((presses[at] - presses[at - 1]) / (presses[at - 1] - presses[at - 2])));
+            uneven = wave * wave;
         }
+        const double worse = gap * (1 + o.unevenRhythm * uneven);
 
-        // Reading: how long the situation has been in view, from the screen edge or the last portal.
-        const double sight = 330.0 / (physics.xSpeed[g.path[in.tick].speed] * 60);
-        const double seen = std::min(sight, (double)(in.tick - changed) / kTps);
-        const double worse = rhythm * (1 + o.unevenRhythm * uneven);
-        l.cue = cueSpread(rhythm, 10, o);
-        l.cueRhythm = cueSpread(worse, 10, o);
-        l.cueReading = cueSpread(rhythm, seen, o);
-        l.cueBoth = cueSpread(worse, seen, o);
-        if (g.path[in.tick].dual) l.second = o.twoPlayers;
+        // Reading: how long the situation has been in view, from the screen edge or, as far as it changed the movement, a portal.
+        const double sight = 330.0 / (physics.xSpeed[here.speed] * 60), clear = viewSpread(sight, o);
+        double view = clear * clear;
+        for (auto const& c : changes) if (c.time <= l.time) view += c.amount * (std::pow(viewSpread(std::min(sight, l.time - c.time), o), 2) - clear * clear);
+        view = std::sqrt(view);
+        l.cue = cueSpread(gap, o.delta);
+        l.cueRhythm = cueSpread(worse, o.delta);
+        l.cueReading = cueSpread(gap, view);
+        l.cueBoth = cueSpread(worse, view);
+
+        // Unusual: how unlike a plain jump and the earlier inputs this one is. Someone who knows nothing still
+        // presses or not with an even chance of being right.
+        const Shape shape = shapeAt(g.path, in.tick, false, o.around);
+        double familiar = o.before * std::exp(-distance(shape, known, o.block)), weights = o.before;
+        auto& shapes = earlier[in.press];
+        double fast = o.learnFast, slow = o.learnSlow;
+        for (size_t j = shapes.size(); j-- > 0; fast *= o.keepFast, slow *= o.keepSlow) {
+            familiar += (fast + slow) * std::exp(-distance(shape, shapes[j], o.block));
+            weights += fast + slow;
+        }
+        l.unusual = -std::log((1 + familiar / weights) / 2);
+        shapes.push_back(shape);
+
+        // A second icon is a second task as far as it moves differently.
+        if (here.dual) l.second = 1 + (o.twoPlayers - 1) * (1 - std::exp(-distance(shape, shapeAt(g.path, in.tick, true, o.around), o.block)));
 
         // Speed: the finger's own spread grows with pace, and more so past the usual fastest rate.
         double pace = 0; // presses per second
-        for (double t : presses) pace += std::fabs(t - l.time) <= 0.5;
-        double cycle = 10; // since the same finger movement was last made
+        for (double t : presses) { const double z = (t - l.time) / kernel; pace += std::exp(-z * z / 2) / (kernel * std::sqrt(2 * pi)); }
+        double cycle = 1e3; // since the same finger movement was last made
         for (size_t j = k; j-- > 0;) if (g.inputs[j].press == in.press) { cycle = (double)(in.tick - g.inputs[j].tick) / kTps; break; }
-        l.motor = o.motor / std::max(cycle, o.motorFrom) * std::max(1.0, pace / o.tapRate);
+        l.motor = o.motor / o.motorFrom * levelsOff(o.motorFrom / cycle, o.bend) * risesFrom(pace / o.tapRate, o.bend);
 
-        // Endurance: loss of speed after clicking a lot in the last 30 s.
-        double recent = 0;
-        for (double t : presses) recent += t < l.time && l.time - t <= 30;
-        l.endurance = 1 / (1 - o.tapFatigue * std::min(1.0, recent / (30 * o.tapRate)));
+        // Endurance: clicks tire the hand and wear off over 30 s; 30 s at full speed cost tapFatigue.
+        double tired = 0;
+        for (double t : presses) if (t < l.time) tired += std::exp((t - l.time) / 30);
+        l.endurance = std::pow(1 - o.tapFatigue, -tired / (30 * o.tapRate * (1 - std::exp(-1.0))));
 
         l.nerves = std::exp(o.nerve * (o.startTime + l.time));
 
-        // Orbs have to be hit in the air, and gravity turns the picture around.
-        size_t event = 0; // routes have no time of their own
-        for (auto const& e : g.events) {
-            if (e.kind == EventKind::Route) continue;
-            if (event >= g.eventTicks.size()) break;
-            if (std::abs(g.eventTicks[event++] - in.tick) <= 2 && e.kind == EventKind::Orb) l.confusing = 1;
+        // Traps: share of the ways of playing that look fine around here although they are already lost.
+        double lost = 0, weight = 0;
+        for (int t = std::max(0, in.tick - 72); t <= in.tick + 72 && t < (int)result.trap.size(); ++t) {
+            const double z = (t - in.tick) / (0.1 * kTps), w = std::exp(-z * z / 2);
+            lost += w * result.trap[t]; weight += w;
         }
-        if (g.path[in.tick].flipped) l.confusing += 0.5;
-
-        // Traps: share of the ways of playing that look fine here although they are already lost.
-        double trap = 0; int count = 0;
-        for (int t = std::max(0, in.tick - 24); t <= in.tick + 24 && t < (int)result.trap.size(); ++t) { trap += result.trap[t]; ++count; }
-        l.trap = count ? trap / count : 0;
+        l.trap = weight > 0 ? -std::log(std::max(1 - lost / weight, 1e-6)) : 0;
         d.inputs.push_back(l);
     }
 
-    d.rating = ratingOf(d.inputs, {}, o);
-
-    // Split: pure precision first, then what the rating loses without each other part.
-    Parts base;
-    for (int f = (int)Factor::Consistency; f < (int)Factor::Count; ++f) base.on[f] = false;
-    const double precision = std::min(d.rating, ratingOf(d.inputs, base, o));
-    d.share[(int)Factor::Precision] = precision;
-    double gains = 0;
-    for (int f = (int)Factor::Consistency; f < (int)Factor::Count; ++f) {
-        Parts p; p.on[f] = false;
-        gains += d.share[f] = std::max(0.0, d.rating - ratingOf(d.inputs, p, o));
+    if (!d.inputs.empty()) {
+        d.rating = 10 * solve([&](double skill) { return passes(d.inputs, skill, {}, o); });
+        split(d, o);
+        // Community metric: windows only, expected total time of 24 hours.
+        const double length = (double)steps / kTps;
+        d.precision24h = solve([&](double skill) {
+            double reach = 1, time = 0;
+            for (auto const& in : d.inputs) {
+                const double p = std::erf(in.window * skill / (2 * std::sqrt(2.0)));
+                time += reach * (1 - p) * (in.time + o.respawn);
+                reach *= p;
+            }
+            time += reach * length;
+            return reach > 0 && time / reach <= 86400;
+        });
     }
-    if (gains > 0) for (int f = (int)Factor::Consistency; f < (int)Factor::Count; ++f) d.share[f] *= (d.rating - precision) / gains;
-    else d.share[(int)Factor::Precision] = d.rating;
-
-    // Community metric: windows only, expected total time of 24 hours.
-    bool any = false;
-    for (auto const& in : d.inputs) any |= in.counts;
-    const double length = (double)steps / kTps;
-    if (any) d.precision24h = solve([&](double skill) {
-        double reach = 1, time = 0;
-        for (auto const& in : d.inputs) if (in.counts) {
-            const double p = std::erf(in.window * skill / (2 * std::sqrt(2.0)));
-            time += reach * (1 - p) * (in.time + o.respawn);
-            reach *= p;
-        }
-        time += reach * length;
-        return reach > 0 && time / reach <= 86400;
-    });
 
     // Momentary difficulty: the same rating, with inputs weighted by their distance in time.
     d.curve.assign(steps + 1, 0.f);
     const int stride = 4;
     for (int t = 0; t <= steps; t += stride) {
         const double now = (double)t / kTps;
-        double value = 0, weights = 0;
         std::vector<std::pair<double, InputLoad const*>> local;
         for (auto const& in : d.inputs) {
             const double z = (in.time - now) / o.curveWidth;
-            if (in.counts && std::fabs(z) < 3) { local.push_back({std::exp(-0.5 * z * z), &in}); weights += local.back().first; }
+            if (std::fabs(z) < 4) local.push_back({std::exp(-0.5 * z * z), &in}); // the rest is below 0.04 %
         }
-        if (weights > 0.02) value = 10 * solve([&](double s) {
+        // Far from every input the weights vanish, and with them the value.
+        const double value = local.empty() ? 0 : 10 * solve([&](double s) {
             double sum = 0;
             for (auto const& [w, in] : local) sum += w * logPass(*in, s, {}, o);
             return sum >= std::log(o.passRate);
         });
-        value *= std::min(1.0, weights / 0.3); // fade out far from every input
         for (int k = t; k < t + stride && k <= steps; ++k) d.curve[k] = (float)value;
         if (value > d.peak) { d.peak = (float)value; d.peakTick = t; }
     }

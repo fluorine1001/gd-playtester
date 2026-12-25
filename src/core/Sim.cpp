@@ -125,6 +125,8 @@ static void teleport(Player& p, Object const& o) {
     if (!o.keepX) p.x = o.exitX;
     if (!o.keepY) p.y = o.exitY;
     p.grounded = false;
+    // Far away from the corridor of the last portal, that one no longer holds the player.
+    if (p.y < p.floor || p.y > p.ceil) { p.floor = p.sideways ? -1e9f : kGroundY; p.ceil = 1e9f; }
 }
 
 Object World::turned(Object o) {
@@ -329,14 +331,19 @@ void Simulator::advance(State& s, Player& p, bool button, int tick, StepInfo& in
             p.robotReleased = true;
             if (p.dashing) { p.dashing = false; p.vy = 0; }
         } else {
-            // A click while touching an orb uses the orb first.
-            Object hit; bool found = false;
+            // A click while touching an orb uses the orb first; of several, the one touched for longest.
+            Object hit; int since = -1;
+            const float back = physics.xSpeed[p.speed] * kDt * p.ahead(), rise = (float)(p.vy * kDtY);
             world->nearby(p.x, 60, tick, s.acts, p.sideways, [&](Object const& o) {
                 if (o.kind == Kind::TriggerOrb) {
                     if (!s.acts.has(o.change) && boxHit(p.x, p.y, p.half(), o, p.turn)) { s.acts.add(o.change, tick); info.add(EventKind::Trigger, o.uid); if (o.reverse) turnAround(s, p); }
-                } else if (!found && isOrb(o.kind) && !wasUsed(p, o.uid) && boxHit(p.x, p.y, p.half(), o, p.turn)) { hit = o; found = true; }
+                } else if (isOrb(o.kind) && !wasUsed(p, o.uid) && boxHit(p.x, p.y, p.half(), o, p.turn)) {
+                    int k = 0;
+                    while (k < 40 && boxHit(p.x - back * (k + 1), p.y - rise * (k + 1), p.half(), o, p.turn)) ++k;
+                    if (k > since || (k == since && o.uid < hit.uid)) { hit = o; since = k; }
+                }
             });
-            if (found) { orb(s, p, hit, tick, info); std::swap(info.turned, info.turnedOnClick); }
+            if (since >= 0) { orb(s, p, hit, tick, info); std::swap(info.turned, info.turnedOnClick); }
         }
     }
     const float dx = physics.xSpeed[p.speed] * kDt;
@@ -443,7 +450,7 @@ void Simulator::spider(State& s, Player& p, int tick) const {
 }
 
 void Simulator::orb(State& s, Player& p, Object const& o, int tick, StepInfo& info) const {
-    markUsed(p, o.uid);
+    if (!o.multi) markUsed(p, o.uid);
     info.add(EventKind::Orb, o.uid);
     p.fresh = false;
     if (o.reverse) turnAround(s, p);
@@ -708,7 +715,10 @@ void Simulator::collide(State& s, Player& p, int tick, StepInfo& info) const {
             return;
         }
         for (size_t i = 0; i < p.used.size(); ++i) if (p.used[i] == o.uid) { close |= 1u << i; return; }
-        if (boxHit(p.x, p.y, half, o, p.turn) && touchedCount < 8) touched[touchedCount++] = o;
+        if (!boxHit(p.x, p.y, half, o, p.turn) || touchedCount == 8) return;
+        int at = touchedCount++; // in the order in which the game goes through them
+        for (; at > 0 && touched[at - 1].uid > o.uid; --at) touched[at] = touched[at - 1];
+        touched[at] = o;
     });
     // Objects left behind are forgotten: plays that only differ in them are the same from here on.
     if (!world->revisits) for (size_t i = 0; i < p.used.size(); ++i) if (!(close >> i & 1)) p.used[i] = 0;

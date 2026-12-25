@@ -58,9 +58,19 @@ gdp::Player readPlayer(PlayLayer* layer, PlayerObject* p, bool dual) {
     return out;
 }
 
+// The edge pieces of 3D blocks: the game lists them as solid but lets the player through.
+bool isEdge3D(int id) {
+    static constexpr std::pair<int, int> edges[] = {{506, 640}, {902, 902}, {943, 951}, {980, 988}, {1006, 1006}, {1024, 1032}, {1063, 1071}, {1529, 1529}, {1531, 1540}, {1552, 1560}};
+    return std::any_of(std::begin(edges), std::end(edges), [&](auto const& e) { return id >= e.first && id <= e.second; });
+}
+
+// The trigger that hands a group over to the player's button.
+constexpr int kTouchTrigger = 1595;
+
 // Whether the object can affect the player.
 bool readKind(GameObject* obj, Kind& kind, int& speed) {
     const int type = (int)obj->m_objectType;
+    if (isEdge3D(obj->m_objectID)) return false;
     switch (obj->m_objectID) {
         case 1755: kind = Kind::SlideBlock; return true;
         case 1813: kind = Kind::NoHoldBlock; return true;
@@ -217,7 +227,6 @@ bool Session::setStart(PlayLayer* layer, std::string& error) {
     if (!layer->m_isPracticeMode) layer->togglePracticeMode(true);
     setStartAt(layer, {});
     layer->markCheckpoint(); // the game itself restores this state for every scan and replay
-    ph.hangs = !layer->m_levelSettings->m_fixGravityBug;
     m_startPercent = layer->getCurrentPercent();
     if (m_endPercent <= m_startPercent) m_endPercent = 100;
     return true;
@@ -361,6 +370,7 @@ void Session::collectObjects(PlayLayer* layer) {
     world.sawsByMiddle = layer->m_levelSettings->m_fixRadiusCollision;
     world.vertical = m_job->section.start.p1.sideways;
     std::set<std::string> found;
+    std::vector<EffectGameObject*> holds;
     const float from = m_job->section.start.p1.x - 200;
     // The end position is only known as a percentage, so take a generous range for now.
     const float to = m_job->section.start.p1.x + (m_endPercent - m_startPercent) / 100.f * layer->m_levelLength * 1.6f + 1500;
@@ -379,6 +389,16 @@ void Session::collectObjects(PlayLayer* layer) {
         const float at = (float)obj->m_positionX;
         if (!moves && !turns && (at < from || at > to)) continue;
         gdp::Object o;
+        const auto touch = obj->m_objectID == kTouchTrigger ? typeinfo_cast<EffectGameObject*>(obj) : nullptr;
+        if (touch && touch->m_touchHoldMode) { holds.push_back(touch); continue; }
+        if (touch && !touch->m_isTouchTriggered) {
+            if (touch->m_isSpawnTriggered) { found.insert("spawned touch triggers"); continue; }
+            o.kind = Kind::TouchTrigger; // passing it is enough
+            o.uid = obj->m_uniqueID; o.x = at + 15; o.y = 0; o.w = 0; o.h = 1e5f;
+            world.objects.push_back(o);
+            m_sources.push_back({obj, (int)world.objects.size() - 1});
+            continue;
+        }
         if (!readKind(obj, o.kind, o.speed)) continue;
         o.uid = obj->m_uniqueID;
         const float spin = obj->getObjectRotation();
@@ -390,6 +410,7 @@ void Session::collectObjects(PlayLayer* layer) {
         o.oneWay = o.kind == Kind::Breakable || (o.kind == Kind::Solid && obj->m_isPassable);
         o.flipped = obj->isFacingDown();
         o.flippedSide = obj->isFacingLeft();
+        if (auto more = typeinfo_cast<EnhancedGameObject*>(obj)) o.multi = more->m_isMultiActivate;
         if (o.kind == Kind::Slope) {
             const float inset = o.w * 0.1f;
             o.slopeUp = obj->slopeYPos(o.x + inset) > obj->slopeYPos(o.x - inset);
@@ -436,6 +457,15 @@ void Session::collectObjects(PlayLayer* layer) {
         if (moves) m_moving.push_back({obj, index});
         if (o.kind == Kind::TriggerOrb || o.kind == Kind::TouchTrigger) m_sources.push_back({obj, index});
     }
+    // Groups that are only there while the button is down, or only while it is up.
+    for (auto touch : holds) {
+        if (touch->m_isSpawnTriggered || touch->m_isTouchTriggered) { found.insert("spawned touch triggers"); continue; }
+        auto group = layer->getGroup(touch->m_targetGroupID);
+        for (auto const& m : m_moving) if (group && group->containsObject(m.object)) {
+            world.objects[m.index].held = touch->m_touchToggleMode == TouchTriggerType::ToggleOn ? 1 : -1;
+            world.objects[m.index].heldFrom = (float)touch->m_positionX;
+        }
+    }
     if (songTriggers) found.insert("song triggers (sync)");
     notes.assign(found.begin(), found.end());
 }
@@ -449,7 +479,7 @@ void Session::recordMoving() {
         m.seen = true; m.on = on; m.x = obj->m_positionX; m.y = obj->m_positionY; m.turn = turn;
         gdp::Pose pose; float w, h;
         readPlace(obj, pose.x, pose.y, w, h, pose.angle, m_job->world.objects[m.index].oriented);
-        pose.on = on;
+        pose.on = on || m_job->world.objects[m.index].held; // the search looks at the button itself
         m.track.push(m_tick - 1, pose); // where it was when the previous step tested collisions
     }
 }
@@ -510,7 +540,13 @@ void Session::fireSource(PlayLayer* layer, Source const& source) {
 #endif
         if (ring->m_isSpawnOnly) layer->spawnGroup(ring->m_targetGroupID, false, 0, noKeys, ring->m_uniqueID, ring->m_controlID);
         else layer->toggleGroupTriggered(ring->m_targetGroupID, ring->m_activateGroup, noKeys, ring->m_uniqueID, ring->m_controlID);
-    } else if (auto effect = typeinfo_cast<EffectGameObject*>(source.object)) {
+    } else if (auto effect = typeinfo_cast<EffectGameObject*>(source.object); effect && effect->m_objectID == kTouchTrigger) {
+        // It waits for a click; what the click does to the group is what counts.
+        auto group = layer->getGroup(effect->m_targetGroupID);
+        auto first = group && group->count() ? typeinfo_cast<GameObject*>(group->objectAtIndex(0)) : nullptr;
+        const bool on = effect->m_touchToggleMode == TouchTriggerType::Normal ? first && first->m_isGroupDisabled : effect->m_touchToggleMode == TouchTriggerType::ToggleOn;
+        layer->toggleGroup(effect->m_targetGroupID, on);
+    } else if (effect) {
         effect->triggerObject(layer, layer->m_player1->m_uniqueID, nullptr);
     }
 }
@@ -539,6 +575,10 @@ void Session::compareRun() {
     if (!any) return; // changes nothing that can be touched
     world.changes.push_back({settled});
     world.objects[source.index].change = id;
+    if (source.object->m_objectID == kTouchTrigger) { // touching it only gets it ready for the next click
+        world.changes.push_back({0, id});
+        world.objects[source.index].change = id + 1;
+    }
 }
 
 void Session::endRun(PlayLayer* layer) {

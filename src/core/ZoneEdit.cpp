@@ -484,12 +484,12 @@ Point ZoneEdit::mark(bool end) const {
 
 bool ZoneEdit::onMark(Point p, bool end) const {
     const Point m = mark(end);
-    const float near = kNear * m_pixel;
-    if (!end) return std::fabs(p.x - m.x) < 15 + near && std::fabs(p.y - m.y) < 15 + near;
+    const float reach = kNear * m_pixel;
+    if (!end) return std::fabs(p.x - m.x) < 15 + reach && std::fabs(p.y - m.y) < 15 + reach;
     // The end is a line across the way.
     const int i = markIndex(true);
     const bool lying = i >= 0 && route[i].sideways;
-    return std::fabs(lying ? p.y - m.y : p.x - m.x) < near && std::fabs(lying ? p.x - m.x : p.y - m.y) < kMarkReach + near;
+    return std::fabs(lying ? p.y - m.y : p.x - m.x) < reach && std::fabs(lying ? p.x - m.x : p.y - m.y) < kMarkReach + reach;
 }
 
 void ZoneEdit::putMark(Point at) {

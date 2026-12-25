@@ -85,6 +85,7 @@ protected:
     void buildProperties();
     void buildPart();
     bool overBars(cocos2d::CCPoint at) const;
+    float listHeight() const;
     CCMenuItemSpriteExtra* button(char const* caption, char const* bg, float scale, cocos2d::CCPoint at, std::function<void()> action);
     void icon(char const* frame, float scale, cocos2d::CCPoint at, std::function<void()> action, bool enabled = true);
     cocos2d::CCNode* toolPicture(gdp::Tool tool);

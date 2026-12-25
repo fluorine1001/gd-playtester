@@ -299,7 +299,14 @@ bool ZoneEditor::overBars(CCPoint at) const {
     const auto size = CCDirector::get()->getWinSize();
     if (at.y > size.height - kTopBar || at.y < kBottomBar) return true;
     if (at.x < kTools && at.y > size.height - kTopBar - 5 * kToolRow - 34) return true;
-    return at.x > size.width - kList && at.y > size.height - kTopBar - (s_list ? 20 + (kListRows + 1) * kListRow : 18);
+    return at.x > size.width - kList && at.y > size.height - kTopBar - listHeight();
+}
+
+// No longer than needed, so that it covers little of the level.
+float ZoneEditor::listHeight() const {
+    const int count = (int)m_edit.zones.size();
+    if (!s_list || !count) return 18;
+    return 22 + (std::min(count, kListRows) + (count > kListRows)) * kListRow;
 }
 
 bool ZoneEditor::ccTouchBegan(CCTouch* touch, CCEvent*) {
@@ -653,7 +660,7 @@ void ZoneEditor::refresh() {
 
     bar(0, size.height - kTopBar - 5 * kToolRow - 34, kTools, 5 * kToolRow + 34);
     buildTools();
-    bar(size.width - kList, size.height - kTopBar - (s_list ? 20 + (kListRows + 1) * kListRow : 18), kList, s_list ? 20 + (kListRows + 1) * kListRow : 18);
+    bar(size.width - kList, size.height - kTopBar - listHeight(), kList, listHeight());
     buildList();
     buildProperties();
     applyView();

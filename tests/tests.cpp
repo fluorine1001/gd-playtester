@@ -155,6 +155,22 @@ int main(int argc, char** argv) {
         double wide = rated(gate(4), 30, Mode::Ship), tight = rated(gate(2), 30, Mode::Ship);
         printf("difficulty: none %.1f, spike %.1f, double %.1f, triple %.1f, six easy spikes %.1f, ship wide %.1f tight %.1f\n", nothing, one, two, three, many, wide, tight);
         CHECK(nothing == 0, "none"); CHECK(one <= two && two < three, "width"); CHECK(one < many, "count"); CHECK(wide < tight, "gap");
+
+        // The rating is one smooth formula: no jumps when a value moves a little, and its parts add up.
+        Level l; spikes(1, 6)(l); l.w.build(); Simulator sim(l.w); auto s = section(64); auto r = findPlays(sim, s);
+        Group g = r.groups.at(0); double last = -1, worst = 0;
+        for (int w = 60; w >= 0; --w) { // from 0.5 s to one step
+            for (auto& in : g.inputs) { in.early = in.late = w; in.free = false; }
+            Difficulty d = rate(g, r, sim.physics); double sum = 0; for (double v : d.share) sum += v;
+            CHECK(std::fabs(sum - d.rating) < 0.01 * d.rating + 1e-6, "parts %f of %f", sum, d.rating);
+            CHECK(d.rating >= last, "narrower is not easier: %f after %f", d.rating, last);
+            if (last > 0) worst = std::max(worst, d.rating / last / ((2 * w + 3.0) / (2 * w + 1.0)));
+            last = d.rating;
+        }
+        CHECK(worst < 1.05, "a jump of %f", worst); // never grows faster than the window shrinks
+        Difficulty d = rate(r.groups.at(0), r, sim.physics); // the same jump again and again gets familiar
+        std::vector<double> unusual; for (auto& in : d.inputs) if (in.press) unusual.push_back(in.unusual);
+        CHECK(unusual.size() < 3 || unusual.back() <= unusual.front() + 0.05, "%f %f", unusual.front(), unusual.back());
     }
     printf(fails ? "%d checks failed\n" : "all checks passed\n", fails);
     return fails != 0;

@@ -419,11 +419,13 @@ void Session::collectObjects(PlayLayer* layer) {
         }
         if (auto portal = typeinfo_cast<TeleportPortalObject*>(obj); portal && (o.kind == Kind::Teleport || o.kind == Kind::TeleportOrb)) {
             if (portal->m_isYellowPortal) continue; // the exit side does nothing by itself
+            o.keepX = portal->m_ignoreX || obj->m_objectID == 747; // the oldest portals only change the height
+            o.keepY = portal->m_ignoreY;
             if (portal->m_orangePortal) {
                 auto exit = portal->m_orangePortal->getRealPosition();
-                o.exitX = portal->m_ignoreX ? o.x : exit.x; o.exitY = portal->m_ignoreY ? o.y : exit.y; o.hasExit = true;
+                o.exitX = exit.x; o.exitY = exit.y; o.hasExit = true;
             } else if (auto target = portal->m_targetGroupID > 0 ? layer->tryGetMainObject(portal->m_targetGroupID) : nullptr) {
-                o.exitX = portal->m_ignoreX ? o.x : (float)target->m_positionX; o.exitY = portal->m_ignoreY ? o.y : (float)target->m_positionY; o.hasExit = true;
+                o.exitX = (float)target->m_positionX; o.exitY = (float)target->m_positionY; o.hasExit = true;
             } else found.insert("teleports without a fixed exit");
         }
         world.objects.push_back(o);

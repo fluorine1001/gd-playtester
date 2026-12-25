@@ -36,7 +36,7 @@ int main(int argc, char** argv) {
     printf("%s: %zu types of %g%s, %.1f s, %d nodes, furthest step %d x %.1f, blocked by %d%s%s\n", r.groups.empty() ? "NO WAY" : "found", r.groups.size(), r.types, r.counted ? "" : "+", r.seconds, r.nodes, r.furthestTick, r.furthestX, r.blocker, r.tooFast ? ", only too fast" : "", r.coarse ? ", coarse" : "");
     if (argc > 3) { // the play (or the furthest one) for drawing
         std::ofstream path(argv[3]);
-        for (auto const& p : (r.groups.empty() ? r.attempt : r.groups[0]).path) path << p.x << ' ' << p.y << ' ' << (int)p.mode << ' ' << p.button << ' ' << p.flipped << ' ' << p.mini << '\n';
+        for (auto const& p : (r.groups.empty() ? r.attempt : r.groups[0]).path) path << p.x << ' ' << p.y << ' ' << (int)p.mode << ' ' << p.button << ' ' << p.flipped << ' ' << p.mini << ' ' << (p.dual ? p.x2 : 0) << ' ' << (p.dual ? p.y2 : 0) << '\n';
     }
     if (r.groups.empty()) for (auto const& o : d.world.objects) if (o.uid == r.blocker) printf("  blocked by kind %d at (%.1f %.1f) size %.1f x %.1f radius %.1f\n", (int)o.kind, o.x, o.y, o.w, o.h, o.radius);
     for (auto const& g : r.groups) printf("  %d clicks, rated %.1f\n", g.clicks, rate(g, r, sim.physics).rating);

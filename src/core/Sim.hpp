@@ -3,6 +3,7 @@
 #pragma once
 #include <algorithm>
 #include <array>
+#include <cmath>
 #include <cstdint>
 #include <vector>
 
@@ -61,6 +62,7 @@ struct Object {
     float heldFrom = 0;                 // ... as soon as the player is past this x
     uint8_t players = 3;                // Forbidden: whom it concerns, 1 the first player, 2 the second, 3 both
     int surface = 0, surfaceSide = 0;   // filled in by World::build; the second for vertical movement
+    float cosine = 1, sine = 0;         // of `angle`, filled in by World::build and place
 };
 
 // Where an object is at one step. In an Effect: the difference made by a trigger, where `on`
@@ -138,6 +140,33 @@ public:
         visit(fixed[sideways], false);
         visit(moving[sideways], true);
     }
+    // The same for what a player at (x, y) may touch in this step, much faster: most objects are sorted out by
+    // where they are, and moving ones are placed once for all players of a step. `kRoom` is how far the player
+    // may still be moved up or down meanwhile.
+    static constexpr float kReach = 17, kRoom = 25;
+    template <class F> void around(float x, float y, int tick, Activations const& acts, bool sideways, F&& f) const {
+        Near const& near = touch[sideways];
+        if (!near.start.empty()) {
+            const int c = near.cellOf(x, y);
+            auto const& list = sideways ? mirrored : objects;
+            for (int k = near.start[c], end = near.start[c + 1]; k < end; ++k) {
+                auto const& i = near.items[k];
+                if (std::fabs(x - i.x) <= i.w && std::fabs(y - i.y) <= i.h) f(list[i.object]);
+            }
+        }
+        if (movers[sideways].cells.empty()) return;
+        for (auto const& i : placedNear(x, tick, sideways)) {
+            if (i.varies && acts.count) {
+                Object o = objects[i.object];
+                if (!place(i.object, tick, acts, o)) continue;
+                if (sideways) o = turned(o);
+                const float w = extent(o) + kReach, h = tall(o) + kReach + kRoom;
+                if (std::fabs(x - o.x) <= w && std::fabs(y - o.y) <= h) f(static_cast<Object const&>(o));
+            } else if (i.on && std::fabs(x - i.o.x) <= i.w && std::fabs(y - i.o.y) <= i.h) f(i.o);
+        }
+    }
+    // Whether the object with this uid is still beside a player at x.
+    bool beside(int uid, float x, int tick, Activations const& acts, bool sideways) const;
     // Mirrored at the diagonal: what was up is now to the right.
     static Object turned(Object o);
     // Puts a copy of object `i` where it is at a step; false while it is switched off.
@@ -156,6 +185,24 @@ private:
     };
     Grid fixed[2], moving[2]; // by x, by y
     static float extent(Object const& o);
+    static float tall(Object const& o) { return o.radius > 0 || o.oriented ? extent(o) : o.h * .5f; }
+    // What can be touched from every cell of a fine grid.
+    struct Near {
+        struct Item { float x, y, w, h; int object; };
+        static constexpr float kWide = 30, kHigh = 45;
+        float left = 0, bottom = 0; int columns = 0, rows = 0;
+        std::vector<int> start; std::vector<Item> items;
+        int column(float x) const { return std::clamp((int)std::floor((x - left) / kWide), 0, columns - 1); }
+        int row(float y) const { return std::clamp((int)std::floor((y - bottom) / kHigh), 0, rows - 1); }
+        int cellOf(float x, float y) const { return column(x) * rows + row(y); }
+    };
+    struct Placed { Object o; float w, h; int object; bool on, varies; };
+    Near touch[2];
+    Grid movers[2];                      // moving objects by the cells from which they can ever be touched
+    std::vector<Object> mirrored;        // `objects` for vertical movement
+    std::vector<std::pair<int, int>> byUid;
+    int serial = 0;                      // tells worlds apart in caches
+    std::vector<Placed> const& placedNear(float x, int tick, bool sideways) const;
 };
 
 // Player coordinates are relative to the direction of movement: x along it, y across it. They

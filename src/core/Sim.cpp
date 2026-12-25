@@ -1,5 +1,6 @@
 #include "Sim.hpp"
 #include <algorithm>
+#include <atomic>
 #include <cmath>
 #include <map>
 
@@ -46,7 +47,7 @@ bool boxHit(float px, float py, float half, Object const& o, float turn = 0) {
     }
     if (!o.oriented) return std::fabs(dx) <= half + o.w * .5f && std::fabs(dy) <= half + o.h * .5f;
     // The game first compares upright boxes, then both boxes as they are turned.
-    const float c = std::cos(o.angle), s = std::sin(o.angle), ac = std::fabs(c), as = std::fabs(s);
+    const float c = o.cosine, s = o.sine, ac = std::fabs(c), as = std::fabs(s);
     if (std::fabs(dx) > half + (o.w * ac + o.h * as) * .5f) return false;
     if (std::fabs(dy) > half + (o.w * as + o.h * ac) * .5f) return false;
     const float pc = std::cos(turn), ps = std::sin(turn), rc = std::fabs(c * pc + s * ps), rs = std::fabs(s * pc - c * ps);
@@ -75,30 +76,42 @@ void launch(Player& p, double v) { // v is relative to the player's gravity
 
 } // namespace
 
+// Quicker than the library's and exact enough for the angle of a box.
+static double wrap(double a, double period) { const double turns = a / period; return a - period * (double)(long long)(turns + (turns < 0 ? -0.5 : 0.5)); }
+static double angleOf(double y, double x) {
+    const double ax = std::fabs(x), ay = std::fabs(y), big = std::max(ax, ay);
+    if (big == 0) return 0;
+    const double t = std::min(ax, ay) / big, q = t * t;
+    double a = t * (0.99997726 + q * (-0.33262347 + q * (0.19354346 + q * (-0.11643287 + q * (0.05265332 - q * 0.01172120)))));
+    if (ay > ax) a = 1.57079632679 - a;
+    if (x < 0) a = 3.14159265359 - a;
+    return y < 0 ? -a : a;
+}
+
 // How the game turns the player's box, from the angle before the step. Rates are per step.
 static void turnBox(Player& p, Player const& before, float speed) {
     constexpr double kPi = 3.14159265358979, kRad = kPi / 180;
     constexpr double kPace[] = {0.7, 0.9, 1.1, 1.3, 1.6};
     const double pace = kPace[p.speed], ahead = p.ahead();
     const double dx = p.x - before.x, dy = p.y - before.y;
-    auto toward = [&](double target, double share) { p.turn += (float)(share * std::remainder(target - p.turn, 2 * kPi)); };
+    auto toward = [&](double target, double share) { p.turn += (float)(share * wrap(target - p.turn, 2 * kPi)); };
     if (p.dashing) { p.turn = (float)std::atan(p.dash); return; }
     if (std::fabs(dx) > 20 || std::fabs(dy) > 60) return; // teleported
     switch (p.mode) {
         case Mode::Cube:
             if (p.onSlope) {
-                const double share = 1 - (1 - 0.04375 * pace) * (1 - 0.04375 * pace), slope = std::atan2(p.slopeVy * p.dir(), speed / 0.9);
-                p.turn += (float)(share * std::remainder(slope - p.turn, kPi / 2));
+                const double share = 1 - (1 - 0.04375 * pace) * (1 - 0.04375 * pace), slope = angleOf(p.slopeVy * p.dir(), speed / 0.9);
+                p.turn += (float)(share * wrap(slope - p.turn, kPi / 2));
             } else if (!p.grounded && !before.grounded) p.turn -= (float)((p.mini ? 2.25 : 1.7307692) * kRad * p.dir() * ahead);
-            else p.turn -= (float)(0.13125 * pace * std::remainder(p.turn, kPi / 2));
+            else p.turn -= (float)(0.13125 * pace * wrap(p.turn, kPi / 2));
             break;
         case Mode::Ship:
-            if (p.onSlope) toward(std::atan2(p.slopeVy * p.dir(), speed / 0.9), 1 - (1 - 0.021875 * pace) * (1 - 0.021875 * pace));
-            else if (dx || dy) toward(std::atan2(dy, dx * ahead), 0.0375);
+            if (p.onSlope) toward(angleOf(p.slopeVy * p.dir(), speed / 0.9), 1 - (1 - 0.021875 * pace) * (1 - 0.021875 * pace));
+            else if (dx || dy) toward(angleOf(dy, dx * ahead), 0.0375);
             break;
-        case Mode::Wave: toward(std::atan2(dy, dx * ahead), p.mini ? 0.1 : 0.0625); break;
+        case Mode::Wave: toward(angleOf(dy, dx * ahead), p.mini ? 0.1 : 0.0625); break;
         case Mode::Ufo: {
-            const double tilt = 0.4 * std::atan2(dy, dx * ahead);
+            const double tilt = 0.4 * angleOf(dy, dx * ahead);
             toward(p.flipped ? std::max(-0.1, -tilt) : std::min(0.1, -tilt), 0.0175);
             break;
         }
@@ -108,7 +121,7 @@ static void turnBox(Player& p, Player const& before, float speed) {
             break;
         default: toward(0, 1 - (1 - 0.021875 * pace) * (1 - 0.021875 * pace));
     }
-    p.turn = (float)std::remainder(p.turn, 2 * kPi);
+    p.turn = (float)wrap(p.turn, 2 * kPi);
 }
 
 const char* modeName(Mode m) {
@@ -131,7 +144,7 @@ static void teleport(Player& p, Object const& o) {
 
 Object World::turned(Object o) {
     std::swap(o.x, o.y); std::swap(o.w, o.h);
-    o.angle = -o.angle;                       // of a box whose sides are swapped as well
+    o.sine = -o.sine; o.angle = -o.angle;                       // of a box whose sides are swapped as well
     if (o.kind == Kind::Slope && o.slopeUp) o.slopeCeiling = !o.slopeCeiling;
     o.flipped = o.flippedSide;
     std::swap(o.surface, o.surfaceSide);
@@ -151,15 +164,49 @@ bool World::place(int i, int tick, Activations const& acts, Object& o) const {
                 p.x += d.x; p.y += d.y; p.angle += d.angle;
                 if (d.on) p.on = d.on > 0;
             }
-    o.x = p.x; o.y = p.y; o.angle = p.angle;
+    o.x = p.x; o.y = p.y;
+    if (o.angle != p.angle) { o.angle = p.angle; o.cosine = std::cos(p.angle); o.sine = std::sin(p.angle); }
     return p.on != 0;
 }
 
+std::vector<World::Placed> const& World::placedNear(float x, int tick, bool sideways) const {
+    struct Entry { int serial = 0, tick = 0, cell = 0; std::vector<Placed> list; };
+    thread_local std::vector<Entry> cache(4096);
+    Grid const& grid = movers[sideways];
+    const int cell = grid.cellOf(x) * 2 + sideways;
+    Entry& e = cache[((unsigned)tick + (unsigned)cell * 1021) & 4095];
+    if (e.serial == serial && e.tick == tick && e.cell == cell) return e.list;
+    e.serial = serial; e.tick = tick; e.cell = cell; e.list.clear();
+    static const Activations none;
+    const float left = grid.origin + (float)(cell / 2) * kCell;
+    for (auto const& [i, _] : grid.cells[cell / 2]) {
+        Placed p; p.object = i; p.varies = !effects[i].empty(); p.o = objects[i];
+        p.on = place(i, tick, none, p.o);
+        if (sideways) p.o = turned(p.o);
+        p.w = extent(p.o) + kReach; p.h = tall(p.o) + kReach + kRoom;
+        const bool reached = p.on && p.o.x + p.w >= left && p.o.x - p.w <= left + kCell;
+        const bool edge = cell / 2 == 0 || cell / 2 + 1 == (int)grid.cells.size();
+        if (p.varies || reached || (p.on && edge)) e.list.push_back(p);
+    }
+    return e.list;
+}
+
+bool World::beside(int uid, float x, int tick, Activations const& acts, bool sideways) const {
+    auto it = std::lower_bound(byUid.begin(), byUid.end(), std::make_pair(uid, -1));
+    if (it == byUid.end() || it->first != uid) return false;
+    Object o = objects[it->second];
+    if ((!tracks[it->second].keys.empty() || !effects[it->second].empty()) && !place(it->second, tick, acts, o)) return false;
+    if (sideways) o = turned(o);
+    return std::fabs(o.x - x) <= extent(o) + kReach;
+}
+
 void World::build() {
+    static std::atomic<int> worlds{0};
+    serial = ++worlds;
     tracks.resize(objects.size()); effects.resize(objects.size());
     revisits = vertical || std::any_of(objects.begin(), objects.end(), [](Object const& o) {
         return o.reverse || o.kind == Kind::Reverse || o.kind == Kind::Teleport || o.kind == Kind::TeleportOrb; });
-    for (auto& o : objects) o.byMiddle = sawsByMiddle;
+    for (auto& o : objects) { o.byMiddle = sawsByMiddle; o.cosine = std::cos(o.angle); o.sine = std::sin(o.angle); }
     // Recorded objects that never change are ordinary ones.
     std::vector<char> moves(objects.size(), 0), gone(objects.size(), 0);
     for (size_t i = 0; i < objects.size(); ++i) gone[i] = objects[i].kind == Kind::Decoration;
@@ -168,6 +215,7 @@ void World::build() {
         moves[i] = !gone[i] && (keys.size() > 1 || !effects[i].empty());
         if (moves[i] || keys.empty()) continue;
         objects[i].x = keys[0].second.x; objects[i].y = keys[0].second.y; objects[i].angle = keys[0].second.angle;
+        objects[i].cosine = std::cos(objects[i].angle); objects[i].sine = std::sin(objects[i].angle);
         gone[i] |= !keys[0].second.on;
         keys.clear();
     }
@@ -212,11 +260,17 @@ void World::build() {
         }
         Grid& grid = m ? moving[axis] : fixed[axis];
         grid.cells.clear();
+        if (m) movers[axis].cells.clear();
         if (spans.empty()) continue;
         grid.origin = lo;
         grid.cells.resize((size_t)((hi - lo) / kCell) + 1);
         for (auto const& span : spans)
             for (int c = grid.cellOf(span.lo), first = c; c <= grid.cellOf(span.hi); ++c) grid.cells[c].push_back({span.object, first});
+        if (!m) continue;
+        Grid& wide = movers[axis];
+        wide.origin = lo; wide.cells.assign(grid.cells.size(), {});
+        for (auto const& span : spans)
+            for (int c = wide.cellOf(span.lo - kReach), first = c; c <= wide.cellOf(span.hi + kReach); ++c) wide.cells[c].push_back({span.object, first});
     }
     // Blocks that form one continuous platform share a surface id, so jumping from the first or
     // the second block of a floor is the same type of play.
@@ -236,6 +290,39 @@ void World::build() {
                 const Object a = view(row[k - 1]), b = view(row[k]);
                 if (b.x - b.w * .5f - (a.x + a.w * .5f) < 16.f) id(row[k]) = id(row[k - 1]);
             }
+        }
+    }
+    byUid.clear();
+    for (int i = 0; i < (int)objects.size(); ++i) byUid.push_back({objects[i].uid, i});
+    std::sort(byUid.begin(), byUid.end());
+    mirrored.clear();
+    if (vertical) for (auto const& o : objects) mirrored.push_back(turned(o));
+    for (int side = 0; side < (vertical ? 2 : 1); ++side) {
+        Near& near = touch[side]; near = {};
+        auto const& list = side ? mirrored : objects;
+        float right = -1e9f, top = -1e9f; near.left = near.bottom = 1e9f;
+        std::vector<Near::Item> all;
+        for (int i : order) if (!moves[i]) {
+            Object const& o = list[i];
+            all.push_back({o.x, o.y, extent(o) + kReach, tall(o) + kReach + kRoom, i});
+            near.left = std::min(near.left, o.x); right = std::max(right, o.x);
+            near.bottom = std::min(near.bottom, o.y); top = std::max(top, o.y);
+        }
+        if (all.empty()) continue;
+        near.columns = (int)((right - near.left) / Near::kWide) + 1;
+        near.rows = std::min((int)((top - near.bottom) / Near::kHigh) + 1, 400); // the last row also covers what is above
+        near.start.assign((size_t)near.columns * near.rows + 1, 0);
+        for (bool fill : {false, true}) { // count first, then fill
+            for (auto const& i : all)
+                for (int c = near.column(i.x - i.w); c <= near.column(i.x + i.w); ++c) for (int r = near.row(i.y - i.h); r <= near.row(i.y + i.h); ++r) {
+                    int& at = near.start[(size_t)c * near.rows + r];
+                    if (fill) near.items[--at] = i; else ++at;
+                }
+            if (fill) break;
+            int sum = 0;
+            for (int& at : near.start) at = sum += at;
+            near.items.resize(sum);
+            std::reverse(all.begin(), all.end()); // filled from the back, so that the order stays
         }
     }
 }
@@ -332,18 +419,18 @@ void Simulator::advance(State& s, Player& p, bool button, int tick, StepInfo& in
             if (p.dashing) { p.dashing = false; p.vy = 0; }
         } else {
             // A click while touching an orb uses the orb first; of several, the one touched for longest.
-            Object hit; int since = -1;
+            Object const* hit = nullptr; Object copy; int since = -1;
             const float back = physics.xSpeed[p.speed] * kDt * p.ahead(), rise = (float)(p.vy * kDtY);
-            world->nearby(p.x, 60, tick, s.acts, p.sideways, [&](Object const& o) {
+            world->around(p.x, p.y, tick, s.acts, p.sideways, [&](Object const& o) {
                 if (o.kind == Kind::TriggerOrb) {
                     if (!s.acts.has(o.change) && boxHit(p.x, p.y, p.half(), o, p.turn)) { s.acts.add(o.change, tick); info.add(EventKind::Trigger, o.uid); if (o.reverse) turnAround(s, p); }
                 } else if (isOrb(o.kind) && !wasUsed(p, o.uid) && boxHit(p.x, p.y, p.half(), o, p.turn)) {
                     int k = 0;
                     while (k < 40 && boxHit(p.x - back * (k + 1), p.y - rise * (k + 1), p.half(), o, p.turn)) ++k;
-                    if (k > since || (k == since && o.uid < hit.uid)) { hit = o; since = k; }
+                    if (k > since || (k == since && o.uid < hit->uid)) { copy = o; hit = &copy; since = k; }
                 }
             });
-            if (since >= 0) { orb(s, p, hit, tick, info); std::swap(info.turned, info.turnedOnClick); }
+            if (since >= 0) { orb(s, p, *hit, tick, info); std::swap(info.turned, info.turnedOnClick); }
         }
     }
     const float dx = physics.xSpeed[p.speed] * kDt;
@@ -582,7 +669,6 @@ void Simulator::portal(State& s, Player& p, Object const& o, StepInfo& info) con
 }
 
 void Simulator::collide(State& s, Player& p, int tick, StepInfo& info) const {
-    unsigned close = 0;                                  // used objects that are still around
     const bool wasGrounded = p.grounded, wasOnSlope = p.onSlope;
     const float half = p.half();
     const int ridden = p.slope; const float riddenSide = p.slopeSide;
@@ -612,8 +698,8 @@ void Simulator::collide(State& s, Player& p, int tick, StepInfo& info) const {
     auto solid = [&](Object const& o, auto const& solid) -> void {
         if (!boxHit(p.x, p.y, half, o, p.turn)) return;
         if (o.oriented) { // once touched, a turned block acts as the upright box around it
-            Object box = o; box.oriented = false; box.angle = 0;
-            const float c = std::fabs(std::cos(o.angle)), s = std::fabs(std::sin(o.angle));
+            Object box = o; box.oriented = false; box.angle = 0; box.cosine = 1; box.sine = 0;
+            const float c = std::fabs(o.cosine), s = std::fabs(o.sine);
             box.w = o.w * c + o.h * s; box.h = o.w * s + o.h * c;
             solid(box, solid);
             return;
@@ -635,9 +721,10 @@ void Simulator::collide(State& s, Player& p, int tick, StepInfo& info) const {
     if (!world->headBlocks.empty()) world->headsNear(p.x, half, [&](Object const& o) {
         if (!p.sideways && boxHit(p.x, p.y, half, o, p.turn)) { headSafe = true; headFlips |= o.kind == Kind::FlipBlock; }
     });
-    Object touched[8]; int touchedCount = 0;
-    Object threats[16]; int threatCount = 0;
-    world->nearby(p.x, half + 2, tick, s.acts, p.sideways, [&](Object const& o) {
+    // Scratch space, since setting up that many objects at every step would take longer than all the rest.
+    static thread_local Object threats[256], used[8];
+    Object const* touched[8]; int touchedCount = 0, threatCount = 0;
+    world->around(p.x, p.y, tick, s.acts, p.sideways, [&](Object const& o) {
         if (p.dead) return;
         if (o.held && s.p1.worldX() >= o.heldFrom && (o.held > 0) != s.p1.button) return;
         if (o.kind >= Kind::Force) {
@@ -705,7 +792,7 @@ void Simulator::collide(State& s, Player& p, int tick, StepInfo& info) const {
             return;
         }
         if (isSolid(o.kind)) { solid(o, solid); return; }
-        if (isHazard(o.kind)) { if (threatCount < 16) threats[threatCount++] = o; return; }
+        if (isHazard(o.kind)) { if (threatCount < 256) threats[threatCount++] = o; return; }
         if (o.kind == Kind::TouchTrigger || o.kind == Kind::TriggerOrb) {
             // What a trigger does is seen from the next step on.
             if (s.acts.has(o.change) || (o.kind == Kind::TriggerOrb && !(p.fresh && p.buffered)) || !boxHit(p.x, p.y, half, o, p.turn)) return;
@@ -714,14 +801,15 @@ void Simulator::collide(State& s, Player& p, int tick, StepInfo& info) const {
             if (o.reverse) turnAround(s, p);
             return;
         }
-        for (size_t i = 0; i < p.used.size(); ++i) if (p.used[i] == o.uid) { close |= 1u << i; return; }
+        for (size_t i = 0; i < p.used.size(); ++i) if (p.used[i] == o.uid) return;
         if (!boxHit(p.x, p.y, half, o, p.turn) || touchedCount == 8) return;
+        Object& mine = used[touchedCount]; mine = o;
         int at = touchedCount++; // in the order in which the game goes through them
-        for (; at > 0 && touched[at - 1].uid > o.uid; --at) touched[at] = touched[at - 1];
-        touched[at] = o;
+        for (; at > 0 && touched[at - 1]->uid > o.uid; --at) touched[at] = touched[at - 1];
+        touched[at] = &mine;
     });
     // Objects left behind are forgotten: plays that only differ in them are the same from here on.
-    if (!world->revisits) for (size_t i = 0; i < p.used.size(); ++i) if (!(close >> i & 1)) p.used[i] = 0;
+    if (!world->revisits) for (size_t i = 0; i < p.used.size(); ++i) if (p.used[i] && !world->beside(p.used[i], p.x, tick, s.acts, p.sideways)) p.used[i] = 0;
     // Running off the end of an upward slope launches the player.
     if (wasOnSlope && !p.onSlope && !p.grounded && p.slopeVy > 0 && p.vy * p.dir() <= p.slopeVy) p.vy = p.slopeVy * p.dir();
     if (wasGrounded && !p.grounded) p.slopeVy = 0;
@@ -729,7 +817,7 @@ void Simulator::collide(State& s, Player& p, int tick, StepInfo& info) const {
     for (int i = 0; i < threatCount && !p.dead; ++i)
         if (boxHit(p.x, p.y, half, threats[i], p.turn)) kill(threats[i]);
     for (int i = 0; i < touchedCount && !p.dead; ++i) {
-        Object const& o = touched[i];
+        Object const& o = *touched[i];
         if (isOrb(o.kind)) { if (p.fresh && p.buffered && !p.dashing) orb(s, p, o, tick, info); }
         else if (isPad(o.kind)) pad(s, p, o, tick, info);
         else portal(s, p, o, info);

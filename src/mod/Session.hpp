@@ -1,6 +1,6 @@
 // One playtest of the open level: scan the part, search on a worker thread, replay the plays.
 #pragma once
-#include "../core/Gameplay.hpp"
+#include "../core/Overall.hpp"
 #include <Geode/Geode.hpp>
 #include <atomic>
 #include <map>
@@ -16,6 +16,7 @@ struct RatedGroup {
     enum class Check { None, Passed, Died } check = Check::None;
     float checkPercent = 0;     // where the game's own physics killed the play
     float drift = 0;            // largest height difference between simulation and game
+    bool counted = true;        // takes part in the overall rating
 };
 
 class Session {
@@ -60,6 +61,12 @@ public:
     Phase phase = Phase::Idle;
     std::vector<RatedGroup> groups;       // easiest first
     int selected = 0;
+    // The verdict over all types that count, and the chances of the people in kPeople to pass.
+    gdp::Overall overall;
+    double overallPass[std::size(gdp::kPeople)] = {};
+    bool showOverall = true;              // the panel shows it instead of the selected type
+    void groupsChanged();                 // call after adding, removing or sorting types
+    void count(int group, bool counted);  // -1: every type
     bool showPaths = true;
     bool complete = false, coarse = false;
     double seconds = 0;
@@ -114,5 +121,7 @@ private:
     void startSearch();
     void press(PlayLayer* layer, bool down);
     void joinWorker();
+    void rateOverall();
+    gdp::Likeness m_alike;                // of the paths of `groups`
     void logMarks(PlayLayer* layer);      // one line per analysis, to tune the marks later
 };

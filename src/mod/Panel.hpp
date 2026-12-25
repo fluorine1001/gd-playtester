@@ -20,6 +20,8 @@ protected:
     void buildDetails();
     void buildMarks();
     void buildTabs();
+    void buildNothing();
+    void select(int group);               // -1: the overall rating
     void tick(float);
     void say(std::string const& text);
 

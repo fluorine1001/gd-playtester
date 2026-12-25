@@ -184,7 +184,7 @@ void Session::joinWorker() {
 void Session::levelOpened() {
     joinWorker();
     m_job.reset(); m_moving.clear(); m_sources.clear(); m_runs.clear(); m_turns.clear(); m_flight.clear(); m_percent.clear();
-    groups.clear(); notes.clear(); message.clear();
+    groups.clear(); groupsChanged(); notes.clear(); message.clear(); showOverall = true;
     phase = Phase::Idle; m_waiting = false; selected = 0; m_startPercent = 0; m_endPercent = 100; m_tick = 0; complete = coarse = false;
 }
 void Session::levelClosed() { levelOpened(); }
@@ -241,7 +241,7 @@ bool Session::analyze(PlayLayer* layer, std::string& error) {
     if (m_endPercent <= m_startPercent + 0.05f) { error = "The end must come after the start."; return false; }
     joinWorker();
     m_job = std::make_shared<Job>();
-    groups.clear(); notes.clear(); message.clear(); selected = 0;
+    groups.clear(); groupsChanged(); notes.clear(); message.clear(); selected = 0; showOverall = true;
     m_run = -1; m_probed = false; m_turns.clear(); m_runs.clear();
     drawPaths(layer);
     begin(layer, Phase::Scanning);
@@ -615,6 +615,7 @@ bool Session::update() {
     for (size_t i = 0; i < r.groups.size() && i < m_job->gameplay.size(); ++i)
         groups.push_back({std::move(r.groups[i]), std::move(m_job->difficulties[i]), std::move(m_job->gameplay[i])});
     std::stable_sort(groups.begin(), groups.end(), [](RatedGroup const& a, RatedGroup const& b) { return a.difficulty.rating < b.difficulty.rating; });
+    groupsChanged();
     if (groups.empty()) {
         message = fmt::format("No way through. Furthest point: {:.1f}%", percentAt(r.furthestTick));
     } else {
@@ -624,10 +625,36 @@ bool Session::update() {
     return true;
 }
 
+static std::vector<gdp::RatedPlay> playsOf(std::vector<RatedGroup> const& groups) {
+    std::vector<gdp::RatedPlay> plays;
+    for (auto const& g : groups) plays.push_back({&g.play, &g.difficulty, &g.gameplay});
+    return plays;
+}
+
+void Session::groupsChanged() {
+    m_alike = gdp::likeness(playsOf(groups));
+    rateOverall();
+}
+
+void Session::count(int group, bool counted) {
+    for (int i = 0; i < (int)groups.size(); ++i) if (group < 0 || i == group) groups[i].counted = counted;
+    rateOverall();
+}
+
+void Session::rateOverall() {
+    const auto plays = playsOf(groups);
+    const auto options = m_job ? m_job->rating : gdp::DifficultyOptions{};
+    std::vector<char> counts;
+    for (auto const& g : groups) counts.push_back(g.counted);
+    overall = gdp::combine(plays, counts, m_alike, options);
+    for (size_t i = 0; i < std::size(gdp::kPeople); ++i)
+        overallPass[i] = overall.known ? gdp::passChance(plays, counts, m_alike, gdp::kPeople[i].c, options) : 0;
+}
+
 void Session::logMarks(PlayLayer* layer) {
-    if (groups.empty()) return;
+    if (!overall.known) return;
     const auto path = std::filesystem::path(Mod::get()->getSaveDir().string()) / "gameplay.csv";
-    std::string header = "level,from,to,difficulty,engaged", known;
+    std::string header = "level,from,to,types,ways,difficulty,engaged", known;
     for (int e = 0; e < (int)gdp::Element::Count; ++e) header += std::string(",") + gdp::elementName((gdp::Element)e);
     std::getline(std::ifstream(path), known);
     if (!known.empty() && known != header) { // written by a version with other marks
@@ -637,9 +664,8 @@ void Session::logMarks(PlayLayer* layer) {
     }
     std::ofstream file(path, std::ios::app);
     if (known.empty()) file << header << '\n';
-    auto const& g = groups[0]; // the easiest way, which most players take
-    file << (int)layer->m_level->m_levelID << ',' << m_startPercent << ',' << m_endPercent << ',' << g.difficulty.rating << ',' << g.gameplay.engaged;
-    for (auto const& m : g.gameplay.marks) { file << ','; if (m.known) file << m.value; }
+    file << (int)layer->m_level->m_levelID << ',' << m_startPercent << ',' << m_endPercent << ',' << groups.size() << ',' << overall.ways << ',' << overall.rating << ',' << overall.gameplay.engaged;
+    for (auto const& m : overall.gameplay.marks) { file << ','; if (m.known) file << m.value; }
     file << '\n';
 }
 
@@ -666,8 +692,14 @@ void Session::drawPaths(PlayLayer* layer) {
             node->drawDot({p[in.tick].x, p[in.tick].y}, in.press ? 3.f : 2.f, in.press ? ccColor4F{1, 1, 1, 1} : ccColor4F{0, 0, 0, .8f});
         }
     };
+    auto solid = [](int i, float alpha) { auto c = Panel::colorOf(i); return ccColor4F{c.r / 255.f, c.g / 255.f, c.b / 255.f, alpha}; };
+    if (showOverall) { // every type that counts, the brighter the more players take it
+        int drawn = 0;
+        for (int i = 0; i < (int)groups.size() && drawn < 12; ++i)
+            if (groups[i].counted) { line(groups[i], solid(i, .3f + .7f * (float)overall.shares[i]), .9f, false); ++drawn; }
+        return;
+    }
     for (int i = 0; i < (int)groups.size() && i < 12; ++i)
         if (i != selected) line(groups[i], {1, 1, 1, .25f}, 0.5f, false);
-    auto c = Panel::colorOf(selected);
-    line(groups[selected], {c.r / 255.f, c.g / 255.f, c.b / 255.f, 1}, 1.2f, true);
+    line(groups[selected], solid(selected, 1), 1.2f, true);
 }

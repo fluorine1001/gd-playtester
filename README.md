@@ -173,6 +173,32 @@ The mark for fun has **not** been compared with votes yet: that takes these mark
 analysis adds a line to `gameplay.csv` in the mod's save folder; with a few dozen demons in it the weights can be fitted
 to GDDL's enjoyment. Until then use it to compare versions of a part, not as a predicted vote.
 
+## The overall rating
+
+*Overall*, the first row of the list, rates all types together: difficulty, every gameplay mark and both graphs. Tap a type
+to see it alone. The box in front of a type decides whether it takes part; all of them do at first, and the box of the
+first row switches all at once.
+
+The plain mean of the types would be wrong. Many of them differ by a hair, and nobody takes the one that is far harder
+than the rest. So a type counts by the share of players who take it:
+
+    share_i = u_i p_i / sum(u_j p_j)        u_i = 1 / sum_j exp(-d_ij)
+
+| | Meaning | Based on |
+| --- | --- | --- |
+| p | chance to pass with this type, for a player who passes the part in half of the attempts (see the pass rate setting) | people spread their choices like the success they bring: matching law (Herrnstein 1961) |
+| u | uniqueness of the path. Ten near copies count like one | path size in models of route choice (Ben-Akiva & Bierlaire 1999), here with likeness exp(-d) (Shepard 1987) |
+| d | mean distance between two paths at the same time, in blocks | assumed as the measure of likeness |
+
+* **Difficulty**: the least skill at which sum(share · p) reaches the pass rate. A much harder extra way hardly changes
+  it, an easier one lowers it.
+* **Marks, curves and parts of the difficulty**: means weighted with the shares, so what a player meets on average.
+* **Different ways**: exp(-sum(share_i · ln sum_j(share_j · exp(-d_ij)))), the diversity of the types (Leinster & Cobbold
+  2012). 60 types that are nearly the same are worth about 1.
+
+It is assumed that players know every type that counts. For a hidden way, clear its box. Only types that the search has
+listed can take part.
+
 ## Limits
 
 * Not simulated: platformer mode, rotated gameplay or reversing set off by other triggers, triggers used

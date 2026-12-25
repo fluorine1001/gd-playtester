@@ -1,6 +1,7 @@
 #include "Panel.hpp"
 #include "Session.hpp"
 #include "ZoneEditor.hpp"
+#include "StartPanel.hpp"
 #include <algorithm>
 #include <cmath>
 #include <map>
@@ -72,7 +73,7 @@ void Panel::onClose(CCObject* sender) {
 void Panel::tick(float) {
     auto& s = Session::get();
     if (s.phase == Session::Phase::Searching && m_status)
-        m_status->setString(fmt::format("Searching... {}%", (int)(s.progress() * 100)).c_str());
+        m_status->setString(fmt::format("Analyzing... {}%", (int)(s.progress() * 100)).c_str());
     if (s.update()) refresh();
 }
 
@@ -133,7 +134,7 @@ void Panel::refresh() {
     auto& s = Session::get();
     if (s.groups.empty()) {
         const bool busy = s.phase == Session::Phase::Searching;
-        std::string line = busy ? "Searching..." : !s.message.empty() ? s.message : "Pick a start and an end, then press Analyze.";
+        std::string line = busy ? fmt::format("Analyzing... {}%", (int)(s.progress() * 100)) : !s.message.empty() ? s.message : "Pick a start and an end, then press Analyze.";
         m_status = text(line, "bigFont.fnt", .35f, {kGraph.getMidX(), kGraph.getMidY()}, {.5f, .5f}, kGraph.size.width - 16);
     } else {
         buildList();
@@ -159,14 +160,19 @@ void Panel::refresh() {
         button(s.showPaths ? "Paths: on" : "Paths: off", s.showPaths ? "GJ_button_02.png" : "GJ_button_04.png", .55f, {203, 23},
             [this, layer] { Session::get().togglePaths(layer); refresh(); });
     }
+    else if (s.attempt) {
+        button("Watch furthest try", "GJ_button_01.png", .5f, {84, 23}, [this, layer] { onClose(nullptr); Session::get().play(layer, 0); });
+        button("Open report", "GJ_button_02.png", .5f, {212, 23}, [] { utils::file::openFolder(Session::reports().string()); });
+    }
     std::string foot = m_error;
     if (foot.empty() && any) {
         foot = s.message;
         if (!s.notes.empty()) { foot += ". Not simulated: "; for (size_t i = 0; i < s.notes.size(); ++i) foot += (i ? ", " : "") + s.notes[i]; }
         else if (s.coarse) foot += ". Very tight gaps may be missing";
     }
+    if (foot.empty() && s.attempt) foot = "The report holds this part for a closer look.";
     if (!foot.empty()) {
-        auto l = text(foot, "chatFont.fnt", .6f, {kWidth - 14, 23}, {1, .5f}, any ? 185 : 380);
+        auto l = text(foot, "chatFont.fnt", .6f, {kWidth - 14, 23}, {1, .5f}, any ? 185 : s.attempt ? 170 : 380);
         if (!m_error.empty()) l->setColor({255, 120, 120});
     }
     m_error.clear();
@@ -182,6 +188,9 @@ void Panel::buildSetup() {
         std::string error;
         Session::get().setStart(layer, error);
         say(error);
+    }, idle);
+    button(s.startAt() ? "Start pos: on" : "Start pos", s.startAt() ? "GJ_button_02.png" : "GJ_button_04.png", .42f, {68, 262}, [this] {
+        StartPanel::open([self = Ref(this)] { self->refresh(); });
     }, idle);
     text("End", "bigFont.fnt", .38f, {172, y});
     m_end = TextInput::create(58, "100", "bigFont.fnt");

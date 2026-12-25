@@ -7,11 +7,16 @@ play through a part of a level, lets you watch each one, and rates how hard it i
 
 1. Play the level and pause where the part should start. Press **Playtest**, then **Set here** next to *Start*
    (this places a practice checkpoint). Without it, the part starts at the last checkpoint or the level start.
+   **Start pos** instead takes an exact position, mode, speed, size, gravity and direction, like the start
+   position object of the editor; Y counts from the ground.
 2. Type the end percentage, or pause there and press **Set here** next to *End*.
 3. **Analyze.** The game flies through the part once to record moving objects, and once more for every trigger
    orb and touch trigger to see what it does. Then the search runs.
 4. Pick a type on the left. **Play** shows it in the game; **Check all** runs every type through the
    game's own physics and marks the ones that really work.
+5. If there is no way through, the window says where every play ends, at which object, and whether it is only a
+   matter of clicking faster than the limit. **Watch furthest try** shows how far one gets. A report of the part
+   is saved in the mod's folder (**Open report**); `tests/replay.cpp` repeats the search from it.
 
 ## No-go areas
 
@@ -40,10 +45,14 @@ come back to the same place. Objects that move are drawn where the player meets 
 
 * **Sim** - player physics at 240 steps per second.
 * **Search** - explores reachable states step by step and merges practically equal ones, removes states
-  that cannot reach the end, and splits the rest into types: the same clicks on the same platforms and
-  orbs, or the same route for ship, UFO, wave and swing. Timings of one type form one unbroken range.
-  Plays that need more than 15 clicks per second (two presses less than 1/15 s apart) are left out;
-  the limit is a setting. Every listed play is simulated again from start to end without merging.
+  that cannot reach the end, and splits the rest into types. Where the way is lost, it goes back and looks again in
+  finer detail, down to single steps. Every listed play is simulated again from start to end without merging.
+* **Types** - two plays are of the same type if one can be turned into the other bit by bit: at no time is there an
+  obstacle between them, they are in the same mode, size, speed and gravity all along (gravity does not count where a
+  click turns it: ball, spider, swing), and they use the same orbs, pads, teleports and triggers. The number of clicks
+  does not matter. The play shown for a type is the one with the least superfluous input that is not needlessly tight.
+* **Click limit** - 15 clicks per second kept up; two or three may come faster, as in a double click. The limit is
+  a setting.
 * **Difficulty**, **Gameplay** - see below.
 * **Zones**, **ZoneEdit** - no-go areas as polygons, and the tools that draw them. Polygons are joined and cut with
   [Clipper2](https://github.com/AngusJohnson/Clipper2) (Boost licence, in `src/core/clipper2`).

@@ -107,7 +107,7 @@ int main() {
     }
     { // two ways around a block for a ship: each can be ruled out, and both
         Level l; l.wall(10, 4, 5); l.wall(11, 4, 5);
-        auto s = section(16, Mode::Ship);
+        auto s = section(16, Mode::Ship); s.start.p1.grounded = false;
         Zone over = zoneOf(rectangle({300, 270}, {360, 400})), under = zoneOf(stroke({{310, 95}, {330, 150}, {350, 205}}, 8)); // slanted
         auto ways = [&](SearchResult const& r) { int w = 0; for (auto& g : r.groups) for (auto& p : g.path) if (std::fabs(p.x - 330) < 2) w |= p.y > 240 ? 1 : 2; return w; };
         CHECK(ways(search(l, s, {})) == 3, "both ways");

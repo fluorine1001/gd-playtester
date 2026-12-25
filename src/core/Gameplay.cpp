@@ -159,7 +159,7 @@ std::vector<Sample> flowOf(std::vector<Press> const& presses, GameplayOptions co
 // (1 - blind) * (1 - broken promise) * (1 - debt)
 std::vector<Sample> controlOf(std::vector<Press> const& presses, Group const& g, Simulator sim, Section const& section, int steps, GameplayOptions const& o) {
     std::vector<Sample> out;
-    sim.minPressGap = 0;
+    sim.clickCost = 0;
     std::vector<int> ticks;
     for (auto const& p : presses) ticks.push_back(p.tick);
     const auto before = statesBefore(ticks, g, sim, section);
@@ -298,7 +298,7 @@ std::vector<Sample> readabilityOf(std::vector<Press> const& presses, Group const
 std::vector<Sample> fairnessOf(std::vector<Press> const& presses, Group const& g, SearchResult const& result, Simulator sim,
                                Section const& section, int steps, GameplayOptions const& o) {
     std::vector<Sample> out;
-    sim.minPressGap = 0; // a shifted click is a slip, not a way to play
+    sim.clickCost = 0; // a shifted click is a slip, not a way to play
     const int slip = (int)std::lround(2.5 * o.slip * kTps);
     State now = section.start;
     int at = 0;
@@ -375,7 +375,7 @@ Gameplay judge(Group const& g, SearchResult const& result, Difficulty const& d, 
                std::vector<double> const& onsets, GameplayOptions const& o) {
     Gameplay out;
     Simulator sim = given;
-    sim.minPressGap = 0;
+    sim.clickCost = 0;
     const int steps = std::min(g.steps, (int)g.path.size() - 1);
     std::vector<InputTiming const*> inputs;
     std::vector<int> ticks;

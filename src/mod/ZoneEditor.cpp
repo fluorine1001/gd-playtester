@@ -220,7 +220,7 @@ Point ZoneEditor::toLevel(CCPoint p) const {
 }
 
 void ZoneEditor::moveView(CCPoint to) {
-    m_view = {std::clamp(to.x, m_left, m_right), std::clamp(to.y, m_bottom, m_top)};
+    m_view = CCPoint{std::clamp(to.x, m_left, m_right), std::clamp(to.y, m_bottom, m_top)};
     applyView();
 }
 
@@ -324,6 +324,12 @@ void ZoneEditor::ccTouchCancelled(CCTouch*, CCEvent*) {
 }
 
 void ZoneEditor::keyDown(enumKeyCodes key, double time) {
+#if GEODE_COMP_GD_VERSION < 22090
+    // This version passes on the codes of Windows for these.
+    if (key == KEY_OEM4) key = KEY_LeftBracket;
+    if (key == KEY_OEM6) key = KEY_RightBracket;
+    if ((int)key == 187) key = KEY_OEMEqual;
+#endif
     if (key == KEY_Escape) { // step by step: what is being drawn, the selection, the window
         if (m_edit.busy() || !m_edit.pen().empty()) m_edit.cancel();
         else if (!m_edit.selection.empty()) m_edit.deselect();
@@ -344,7 +350,7 @@ void ZoneEditor::keyDown(enumKeyCodes key, double time) {
         case KEY_V: m_edit.paste({m_view.x, m_view.y}); break;
         case KEY_F: m_edit.paste({}, true); break;
         case KEY_D: m_edit.duplicate(); break;
-        case KEY_OEMEqual: case KEY_OEMPlus: case KEY_Add: zoomTo(m_zoom * 1.3f, middle()); break;
+        case KEY_OEMEqual: case KEY_Add: zoomTo(m_zoom * 1.3f, middle()); break;
         case KEY_OEMMinus: case KEY_Subtract: zoomTo(m_zoom / 1.3f, middle()); break;
         case KEY_Zero: zoomTo(1, middle()); break;
         default: return;
@@ -360,8 +366,8 @@ void ZoneEditor::keyDown(enumKeyCodes key, double time) {
         case KEY_H: m_edit.choose(Tool::Hand); break;
         case KEY_Delete: case KEY_Backspace: m_edit.remove(); break;
         case KEY_Enter: m_edit.finishPen(); break;
-        case KEY_LeftBracket: case KEY_OEM4: resizeBrush(1 / 1.2f); break;
-        case KEY_RightBracket: case KEY_OEM6: resizeBrush(1.2f); break;
+        case KEY_LeftBracket: resizeBrush(1 / 1.2f); break;
+        case KEY_RightBracket: resizeBrush(1.2f); break;
         case KEY_Left: case KEY_ArrowLeft: m_edit.nudge(-step, 0); break;
         case KEY_Right: case KEY_ArrowRight: m_edit.nudge(step, 0); break;
         case KEY_Up: case KEY_ArrowUp: m_edit.nudge(0, step); break;
@@ -375,13 +381,13 @@ void ZoneEditor::keyUp(enumKeyCodes key, double) { if (key == KEY_Space) m_space
 
 void ZoneEditor::resizeBrush(float factor) { m_edit.brush = std::clamp(m_edit.brush * factor, 2.f, 150.f); }
 
-void ZoneEditor::show(int zone) {
+void ZoneEditor::goTo(int zone) {
     const auto b = gdp::boundsOf(m_edit.zones[zone].shape);
     const auto size = CCDirector::get()->getWinSize();
     // Zooms out if the area would not fit.
     const float fits = std::min((size.width - kTools - kList - 40) / std::max(1.f, b.width()), (size.height - kTopBar - kBottomBar - 40) / std::max(1.f, b.height()));
     if (fits < m_zoom) zoomTo(fits, middle());
-    moveView({(b.left + b.right) / 2, (b.bottom + b.top) / 2});
+    moveView(CCPoint{(b.left + b.right) / 2, (b.bottom + b.top) / 2});
 }
 
 // ---- drawing the areas --------------------------------------------------------------------------------
@@ -636,7 +642,7 @@ void ZoneEditor::buildList() {
         auto item = CCMenuItemExt::createSpriteExtra(row, afterClick([this, i] {
             const auto held = keys();
             m_edit.toggle(i, held.shift || held.ctrl);
-            show(i);
+            goTo(i);
             refresh();
         }));
         item->m_scaleMultiplier = 1.03f;

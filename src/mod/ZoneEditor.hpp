@@ -67,7 +67,7 @@ protected:
     static inline gdp::Tool s_tool = gdp::Tool::Box;
 
     static gdp::ZoneEdit::Keys keys();
-    void show(int zone);                                // brings it into view
+    void goTo(int zone);                                // brings it into view
     void resizeBrush(float factor);
     void drawZones();
 

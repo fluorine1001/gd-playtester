@@ -76,18 +76,18 @@ double apart(State const& a, State const& b) {
     return a.dual && b.dual ? std::max(first, (double)std::fabs(a.p2.y - b.p2.y)) : first;
 }
 
-// How far the icon ends up from its path when the input at `tick` comes `delay` steps late. A tap that
+// How off the icon ends up from its path when the input at `tick` comes `delay` steps late. A tap that
 // would vanish that way is kept one step long.
 double shifted(State s, Group const& g, Simulator const& sim, Section const& section, int tick, int delay, int end) {
     State late = s;
-    double far = 0;
+    double off = 0;
     const bool was = !g.path[tick + 1].button;
     for (int t = tick; t < end && !s.dead() && !late.dead(); ++t) {
         sim.step(s, g.path[t + 1].button, section.startTick + t);
         sim.step(late, t < tick + delay ? was : t == tick + delay ? !was : g.path[t + 1].button, section.startTick + t);
-        far = std::max(far, apart(s, late));
+        off = std::max(off, apart(s, late));
     }
-    return late.dead() && !s.dead() ? 1e9 : far; // off the path for good
+    return late.dead() && !s.dead() ? 1e9 : off; // off the path for good
 }
 
 // How well a click at `time` can meet the music when it may move by `free` seconds.
@@ -354,15 +354,15 @@ std::vector<Sample> varietyOf(std::vector<Press> const& presses, GameplayOptions
         // Gaps and holds in half octaves. A hold only counts as far as letting go does something.
         looks.push_back({2 * std::log2(gap), 2 * p.releaseEffect * std::log2(std::max(1.0 / kTps, p.hold)), p.climb, p.climb2});
     }
-    auto far = [&](size_t i, size_t j) {
+    auto unlike = [&](size_t i, size_t j) {
         auto const& a = looks[i]; auto const& b = looks[j];
         return square(a.gap - b.gap) + square(a.held - b.held) + square(a.climb - b.climb) + square(a.climb2 - b.climb2) + 4 * (presses[i].mode != presses[j].mode);
     };
     for (size_t i = 0; i < presses.size(); ++i) {
         double alike = 0;
         for (size_t j = 0; j < i; ++j) {
-            const double lead = i && j ? far(i - 1, j - 1) : 4; // what came before belongs to the pattern
-            alike += std::exp(-0.5 * (far(i, j) + lead) - (presses[i].time - presses[j].time) / o.memory);
+            const double lead = i && j ? unlike(i - 1, j - 1) : 4; // what came before belongs to the pattern
+            alike += std::exp(-0.5 * (unlike(i, j) + lead) - (presses[i].time - presses[j].time) / o.memory);
         }
         out.push_back({presses[i].tick, 1 / (1 + alike), 1});
     }

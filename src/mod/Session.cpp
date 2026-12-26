@@ -796,12 +796,21 @@ void Session::startSearch() {
         int steps = 0;
         for (auto const& g : job->result.groups) steps = std::max(steps, g.steps);
         const auto onsets = steps && !job->cancel ? readOnsets(job->song, job->songStart, (double)steps / gdp::kTps) : std::vector<double>{};
-        for (auto const& g : job->result.groups) {
-            if (job->cancel) break;
-            job->difficulties.push_back(gdp::rate(g, job->result, sim.physics, job->rating));
-            job->gameplay.push_back(gdp::judge(g, job->result, job->difficulties.back(), sim, job->section, onsets, &job->screen));
-            job->progress = 0.96f + 0.04f * job->gameplay.size() / job->result.groups.size();
-        }
+        auto const& plays = job->result.groups;
+        job->difficulties.resize(plays.size()); job->gameplay.resize(plays.size());
+        std::atomic<size_t> next{0}, rated{0};
+        auto rateAll = [&] {
+            for (size_t i; !job->cancel && (i = next++) < plays.size();) {
+                job->difficulties[i] = gdp::rate(plays[i], job->result, sim.physics, job->rating);
+                job->gameplay[i] = gdp::judge(plays[i], job->result, job->difficulties[i], sim, job->section, onsets, &job->screen);
+                ++rated;
+            }
+        };
+        std::vector<std::thread> helpers;
+        for (size_t i = 1; i < std::min<size_t>(plays.size(), std::clamp(std::thread::hardware_concurrency(), 2u, 16u) - 1); ++i) helpers.emplace_back(rateAll);
+        rateAll();
+        for (auto& t : helpers) t.join();
+        if (rated < plays.size()) { job->difficulties.clear(); job->gameplay.clear(); } // cancelled
         job->progress = 1.f;
         job->done = true;
     });

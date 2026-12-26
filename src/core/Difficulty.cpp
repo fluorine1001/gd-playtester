@@ -44,6 +44,23 @@ template <class F> double solve(F&& enough) { // smallest value for which enough
     return bisect(lo, hi, 40, enough);
 }
 
+// The same for a sum that grows with the value and is wanted to reach `level`, from a guess that is probably close.
+template <class F> double solveNear(double guess, double level, F&& sum) {
+    if (!(guess > 0)) return solve([&](double x) { return sum(x) >= level; });
+    double lo = guess / 1.02, hi = guess * 1.02, below = sum(lo) - level, above = sum(hi) - level;
+    for (double step = 1.1; below >= 0; step *= step) { hi = lo; above = below; lo /= step; if (lo < 1e-9) return hi; below = sum(lo) - level; }
+    for (double step = 1.1; above < 0; step *= step) { lo = hi; below = above; hi *= step; if (hi > 1e6) return hi; above = sum(hi) - level; }
+    for (int round = 0, side = 0; round < 60 && hi - lo > 1e-9 * hi; ++round) { // false position that never lets one end stay
+        double mid = (lo * above - hi * below) / (above - below);
+        if (!(mid > lo && mid < hi)) mid = (lo + hi) / 2;
+        const double at = sum(mid) - level;
+        if (at >= 0) { hi = mid; above = at; if (side == 1) below /= 2; side = 1; }
+        else { lo = mid; below = at; if (side == -1) above /= 2; side = -1; }
+        if (at == 0) break;
+    }
+    return hi;
+}
+
 bool passes(std::vector<InputLoad> const& inputs, double skill, Parts const& parts, DifficultyOptions const& o) {
     double sum = 0;
     for (auto const& in : inputs) sum += logPass(in, skill, parts, o);
@@ -246,6 +263,7 @@ Difficulty rate(Group const& g, SearchResult const& result, Physics const& physi
     // Momentary difficulty: the same rating, with inputs weighted by their distance in time.
     d.curve.assign(steps + 1, 0.f);
     const int stride = 4;
+    double last = 0;
     for (int t = 0; t <= steps; t += stride) {
         const double now = (double)t / kTps;
         std::vector<std::pair<double, InputLoad const*>> local;
@@ -254,11 +272,12 @@ Difficulty rate(Group const& g, SearchResult const& result, Physics const& physi
             if (std::fabs(z) < 4) local.push_back({std::exp(-0.5 * z * z), &in}); // the rest is below 0.04 %
         }
         // Far from every input the weights vanish, and with them the value.
-        const double value = local.empty() ? 0 : 10 * solve([&](double s) {
+        last = local.empty() ? 0 : solveNear(last, std::log(o.passRate), [&](double s) {
             double sum = 0;
             for (auto const& [w, in] : local) sum += w * logPass(*in, s, {}, o);
-            return sum >= std::log(o.passRate);
+            return sum;
         });
+        const double value = 10 * last;
         for (int k = t; k < t + stride && k <= steps; ++k) d.curve[k] = (float)value;
         if (value > d.peak) { d.peak = (float)value; d.peakTick = t; }
     }

@@ -3,7 +3,9 @@
 #include <array>
 #include <bit>
 #include <deque>
+#include <cstddef>
 #include <tuple>
+#include <type_traits>
 #include <chrono>
 #include <condition_variable>
 #include <functional>
@@ -41,18 +43,19 @@ struct Node {
 };
 
 // A vector that never moves its elements, since copying millions of nodes would double the memory.
+// New elements are left as they are until someone sets them.
 template <class T> class Blocks {
     static constexpr int kBits = 15;
-    std::vector<std::unique_ptr<T[]>> m_blocks;
+    static_assert(std::is_trivially_destructible_v<T>);
+    std::vector<std::unique_ptr<std::byte[]>> m_blocks;
     size_t m_size = 0;
 public:
     size_t size() const { return m_size; }
-    T& operator[](size_t i) { return m_blocks[i >> kBits][i & ((1 << kBits) - 1)]; }
-    T const& operator[](size_t i) const { return m_blocks[i >> kBits][i & ((1 << kBits) - 1)]; }
-    T& add() {
-        if (m_size >> kBits == m_blocks.size()) m_blocks.push_back(std::make_unique<T[]>(1 << kBits));
-        T& t = (*this)[m_size++];
-        return t = T{};
+    T& operator[](size_t i) { return reinterpret_cast<T*>(m_blocks[i >> kBits].get())[i & ((1 << kBits) - 1)]; }
+    T const& operator[](size_t i) const { return reinterpret_cast<T const*>(m_blocks[i >> kBits].get())[i & ((1 << kBits) - 1)]; }
+    void resize(size_t size) {
+        m_size = size;
+        while (m_blocks.size() << kBits < size) m_blocks.push_back(std::make_unique_for_overwrite<std::byte[]>(sizeof(T) << kBits));
     }
     void shrink(size_t size) { m_size = size; }
 };
@@ -258,6 +261,10 @@ private:
     }
     void setState(int n, State const& s) {
         m_nodes[n].p1 = s.p1; m_nodes[n].turns = s.turns;
+        setRest(n, s);
+    }
+    // The parts that few states have.
+    void setRest(int n, State const& s) {
         if (!s.acts.count) m_nodes[n].acts = 0;
         else if (!(m_acts[m_nodes[n].acts] == s.acts)) {
             uint64_t h = 0;
@@ -269,11 +276,6 @@ private:
         if (!s.dual) { m_nodes[n].second = -1; return; }
         if (m_nodes[n].second < 0) { m_nodes[n].second = (int)m_seconds.size(); m_seconds.push_back(s.p2); }
         else m_seconds[m_nodes[n].second] = s.p2;
-    }
-    int addNode(State const& s, int layer) {
-        m_nodes.add(); m_layerOf.push_back(layer);
-        setState((int)m_nodes.size() - 1, s);
-        return (int)m_nodes.size() - 1;
     }
     int tickOf(int n) const { return m_layers[m_layerOf[n]].tick; }
 
@@ -408,19 +410,20 @@ private:
     // Explores from the last layer on. Returns whether the end was reached.
     bool explore() {
         struct Cell { int low, high; double lowRank, highRank; };
-        struct Edge { int node, input; uint32_t cell; double rank; uint8_t strain, wait; };
         if (m_nodes.size() == 0) {
-            addNode(m_sec.start, 0);
+            m_nodes.resize(1); m_layerOf.assign(1, 0); m_nodes[0] = {}; setState(0, m_sec.start);
             Layer first; first.end = 1; m_nodes[0].key = stateKey(m_sec.start, 1, 0);
             m_layers.push_back(first);
             m_layers[0].length = layerLength(first);
         }
         // What every state of the layer comes to with either input; worked out on all threads, then merged in order.
-        struct Outcome { State s; std::array<Event, 8> events; int count, killer; uint64_t key; double rank; enum : uint8_t { Lives, Dies, Arrives } fate; bool hop; };
-        std::vector<Outcome> outcomes;
+        // Only what the merging needs is kept together, the rest would only be in the way.
+        struct Outcome { uint64_t key; double rank, progress; int killer; uint32_t cell; uint8_t strain, wait, count; bool hop; enum : uint8_t { Lives, Dies, Arrives } fate; };
+        std::vector<Outcome> outcomes; std::vector<State> states; std::vector<std::array<Event, 8>> events;
         std::vector<Cell> cells; std::vector<uint32_t> slots; // a hash table that is emptied quickly
         std::vector<uint64_t> cellKeys;
-        std::vector<Edge> edges;
+        struct Fresh { int from; uint8_t strain, wait; };     // a new state: the outcome it was, and the shortest click pause of those merged into it
+        std::vector<Fresh> fresh;
         const float distance = std::fabs(m_sec.endX - m_sec.start.p1.x);
         const float speed = m_sim.physics.xSpeed[m_sec.start.p1.speed] * 60 / kTps;
         const float expected = std::max(60.f, distance / speed);
@@ -444,13 +447,14 @@ private:
             scale = std::max(scale, finest);
             const int total = 2 * (cur.end - cur.begin);
             m_work += total / 2;
-            if ((int)outcomes.size() < total) outcomes.resize(total);
-            m_crew.run(total, 128, [&](int a, int b) {
-                for (int i = a; i < b; ++i) {
+            if ((int)outcomes.size() < total) { outcomes.resize(total); states.resize(total); events.resize(total); }
+            m_crew.run(total / 2, 64, [&](int a, int b) {
+                for (int n = cur.begin + a; n < cur.begin + b; ++n) { m_nodes[n].label[0] = m_nodes[n].label[1] = 0; m_nodes[n].hops = 0; }
+                for (int i = 2 * a; i < 2 * b; ++i) {
                     Outcome& o = outcomes[i];
                     const bool input = i & 1;
-                    State& s = o.s; loadState(cur.begin + i / 2, s);
-                    o.count = o.killer = 0; o.hop = false;
+                    State& s = states[i]; loadState(cur.begin + i / 2, s);
+                    o.count = 0; o.killer = 0; o.hop = false;
                     bool goal = false;
                     for (int k = 0; k < cur.length && !s.dead() && !goal; ++k) {
                         if (input && !s.p1.button && !m_sim.rested(s.p1)) o.killer = -1;
@@ -460,67 +464,80 @@ private:
                         if (held) for (int e = 0; e < info.count; ++e) o.hop |= info.events[e].kind == EventKind::Jump;
                         if (info.killer) o.killer = info.killer;
                         if (info.count && !m_sec.reached(s, -m_opt.quietDistance))
-                            for (int e = 0; e < info.count; ++e) if (definesType(info.events[e].kind) && o.count < (int)o.events.size()) o.events[o.count++] = info.events[e];
+                            for (int e = 0; e < info.count; ++e) if (definesType(info.events[e].kind) && o.count < (int)events[i].size()) events[i][o.count++] = info.events[e];
                         goal = !s.dead() && m_sec.reached(s);
                     }
                     o.fate = s.dead() ? Outcome::Dies : goal ? Outcome::Arrives : Outcome::Lives;
-                    if (o.fate == Outcome::Lives) { o.key = stateKey(s, scale, next.tick); o.rank = rankOf(s); }
+                    if (o.fate == Outcome::Dies) continue;
+                    o.progress = m_sec.progress(s);
+                    if (o.fate == Outcome::Lives) { o.key = stateKey(s, scale, next.tick); o.rank = rankOf(s); o.strain = s.p1.strain; o.wait = s.p1.wait; }
                 }
             });
             for (int i = 0; i < total; ++i) {
-                Outcome const& o = outcomes[i]; Node& node = m_nodes[cur.begin + i / 2]; const int input = i & 1;
+                Outcome const& o = outcomes[i]; const int n = cur.begin + i / 2, input = i & 1;
                 if (o.fate == Outcome::Dies) { if (o.killer >= 0 && cur.tick >= bestTick - kTps / 4) m_deaths.push_back({cur.tick, o.killer}); continue; }
-                node.label[input] = labelOf(o.events.data(), o.count);
-                node.hops |= o.hop << input;
-                if (double at = m_sec.progress(o.s); at > best) { best = at; bestTick = cur.tick; }
-                if (o.fate == Outcome::Arrives) { node.child[input] = kGoal; reached = true; }
+                if (o.count) m_nodes[n].label[input] = labelOf(events[i].data(), o.count);
+                if (o.hop) m_nodes[n].hops |= 1 << input;
+                if (o.progress > best) { best = o.progress; bestTick = cur.tick; }
+                if (o.fate == Outcome::Arrives) { m_nodes[n].child[input] = kGoal; reached = true; }
             }
             size_t table = 1024; while (table < (size_t)total * 2) table *= 2;
           again:
             next.scale = scale;
-            cells.clear(); cellKeys.clear(); edges.clear();
+            cells.clear(); cellKeys.clear(); fresh.clear();
             slots.assign(table, 0);
             for (int i = 0; i < total; ++i) {
-                Outcome const& o = outcomes[i];
+                Outcome& o = outcomes[i];
                 if (o.fate != Outcome::Lives) continue;
-                const int n = cur.begin + i / 2, input = i & 1;
-                State const& s = o.s; const double rank = o.rank;
+                const double rank = o.rank;
                 size_t slot = (o.key ^ o.key >> 32) & (table - 1);
                 while (slots[slot] && cellKeys[slots[slot] - 1] != o.key) slot = (slot + 1) & (table - 1);
-                auto keep = [&](int c) { m_nodes[c].from = n; m_nodes[c].via = (uint8_t)input; m_nodes[c].key = o.key; return c; };
-                const double strain = m_strict ? 0.004 * s.p1.strain : 0; // of two alike, the one that has clicked less
-                edges.push_back({n, input, slots[slot] ? slots[slot] - 1 : (uint32_t)cells.size(), rank, s.p1.strain, s.p1.wait});
+                const double strain = m_strict ? 0.004 * o.strain : 0; // of two alike, the one that has clicked less
+                const Fresh mine{i, o.strain, o.wait};
+                auto add = [&] { fresh.push_back(mine); return (int)fresh.size() - 1; };
                 if (!slots[slot]) {
-                    const int c = keep(addNode(s, t + 1));
+                    const int c = add();
                     cells.push_back({c, c, rank + strain, rank - strain}); cellKeys.push_back(o.key);
                     slots[slot] = (uint32_t)cells.size();
+                    o.cell = (uint32_t)cells.size() - 1;
                     continue;
                 }
-                Cell& c = cells[slots[slot] - 1];
+                o.cell = slots[slot] - 1;
+                Cell& c = cells[o.cell];
                 if (rank + strain < c.lowRank - 0.01) {
-                    if (c.low == c.high) c.low = addNode(s, t + 1); else setState(c.low, s);
-                    keep(c.low); c.lowRank = rank + strain;
+                    if (c.low == c.high) c.low = add(); else fresh[c.low] = mine;
+                    c.lowRank = rank + strain;
                 } else if (rank - strain > c.highRank + 0.01) {
-                    if (c.low == c.high) c.high = addNode(s, t + 1); else setState(c.high, s);
-                    keep(c.high); c.highRank = rank - strain;
+                    if (c.low == c.high) c.high = add(); else fresh[c.high] = mine;
+                    c.highRank = rank - strain;
                 }
                 // Far too many already: coarser cells it will be.
-                if ((int)m_nodes.size() - next.begin > 8 * most && scale < kCoarsest) break;
+                if ((int)fresh.size() > 8 * most && scale < kCoarsest) break;
             }
-            if (const int size = (int)m_nodes.size() - next.begin; size > 2 * most && scale < kCoarsest) {
+            if (const int size = (int)fresh.size(); size > 2 * most && scale < kCoarsest) {
                 scale = std::min(scale * std::clamp(std::sqrt((float)size / most), 1.3f, 4.f), kCoarsest);
-                m_nodes.shrink(next.begin); m_layerOf.resize(next.begin);
-                m_crew.run(total, 512, [&](int a, int b) { for (int i = a; i < b; ++i) if (outcomes[i].fate == Outcome::Lives) outcomes[i].key = stateKey(outcomes[i].s, scale, next.tick); });
+                m_crew.run(total, 512, [&](int a, int b) { for (int i = a; i < b; ++i) if (outcomes[i].fate == Outcome::Lives) outcomes[i].key = stateKey(states[i], scale, next.tick); });
                 goto again;
             }
-            for (auto const& e : edges) {
-                Cell const& c = cells[e.cell];
-                const int child = e.rank - c.lowRank <= c.highRank - e.rank ? c.low : c.high;
-                m_nodes[e.node].child[e.input] = child;
-                if (m_strict) continue;
-                Player& kept = m_nodes[child].p1;
-                kept.strain = std::min(kept.strain, e.strain); kept.wait = std::min(kept.wait, e.wait);
+            m_nodes.resize(next.begin + fresh.size()); m_layerOf.resize(m_nodes.size(), t + 1);
+            auto childOf = [&](Outcome const& o) { Cell const& c = cells[o.cell]; return o.rank - c.lowRank <= c.highRank - o.rank ? c.low : c.high; };
+            if (!m_strict) for (int i = 0; i < total; ++i) if (Outcome const& o = outcomes[i]; o.fate == Outcome::Lives) {
+                Fresh& f = fresh[childOf(o)];
+                f.strain = std::min(f.strain, o.strain); f.wait = std::min(f.wait, o.wait);
             }
+            m_crew.run((int)fresh.size(), 256, [&](int a, int b) {
+                for (int c = a; c < b; ++c) {
+                    Fresh const& f = fresh[c]; Node& node = m_nodes[next.begin + c];
+                    node = {};
+                    node.p1 = states[f.from].p1; node.p1.strain = f.strain; node.p1.wait = f.wait;
+                    node.turns = states[f.from].turns; node.key = outcomes[f.from].key;
+                    node.from = cur.begin + f.from / 2; node.via = (uint8_t)(f.from & 1);
+                }
+            });
+            m_crew.run(total / 2, 512, [&](int a, int b) {
+                for (int i = 2 * a; i < 2 * b; ++i) if (outcomes[i].fate == Outcome::Lives) m_nodes[cur.begin + i / 2].child[i & 1] = next.begin + childOf(outcomes[i]);
+            });
+            for (int c = 0; c < (int)fresh.size(); ++c) if (State const& s = states[fresh[c].from]; s.dual || s.acts.count) setRest(next.begin + c, s);
             next.end = (int)m_nodes.size();
             next.length = layerLength(next);
             const int size = next.end - next.begin;
@@ -677,7 +694,7 @@ private:
             m_sim.world->nearby(middle, reach, m_sec.startTick + l.tick, m_acts[m_nodes[nodes[order[i]]].acts], p.sideways, [&](Object const& o) {
                 const bool solid = o.kind == Kind::Solid && !o.oneWay, slope = o.kind == Kind::Slope;
                 if (!solid && !slope && o.kind != Kind::Hazard && o.kind != Kind::AnimatedHazard && o.kind != Kind::Forbidden) return;
-                const float wide = o.radius > 0 ? o.radius : o.oriented ? (o.w * std::fabs(std::cos(o.angle)) + o.h * std::fabs(std::sin(o.angle))) / 2 : o.w / 2;
+                const float wide = o.radius > 0 ? o.radius : o.oriented ? (o.w * std::fabs(o.cosine) + o.h * std::fabs(o.sine)) / 2 : o.w / 2;
                 if (std::fabs(o.x - middle) > wide + reach) return;
                 walls.push_back({slope ? o.y + (o.slopeCeiling ? .3f : -.3f) * o.h : o.y, 0.f});
             });
@@ -695,42 +712,64 @@ private:
     }
 
     void findRoutes() {
-        struct Place { int id = 0; std::unordered_map<int, int> next, prev; };
-        std::vector<int> place(m_nodes.size(), -1), nodes, pairs, first, second;
-        std::vector<int> layerStart;                // first place of every layer
-        std::vector<Place> places;
-        for (auto const& l : m_layers) {
-            layerStart.push_back((int)places.size());
-            nodes.clear(); pairs.clear();
-            for (int n = l.begin; n < l.end; ++n) if (m_nodes[n].alive) { nodes.push_back(n); if (m_nodes[n].second >= 0) pairs.push_back(n); }
-            first.assign(nodes.size(), 0); second.assign(pairs.size(), 0);
-            gapsOf(nodes, false, l, first);
-            if (!pairs.empty()) gapsOf(pairs, true, l, second);
-            std::map<std::tuple<uint64_t, int, int>, int> ids;
-            for (size_t i = 0, k = 0; i < nodes.size(); ++i) {
-                const int other = m_nodes[nodes[i]].second >= 0 ? second[k++] : 0;
-                auto [it, added] = ids.try_emplace({situationOf(nodes[i]), first[i], other}, (int)places.size());
-                if (added) places.emplace_back();
-                place[nodes[i]] = it->second;
+        struct Place { int id = 0, next = -1, prev = -1; };
+        std::vector<int> place(m_nodes.size(), -1);
+        const int layers = (int)m_layers.size();
+        std::vector<int> layerStart(layers + 1, 0); // first place of every layer
+        m_crew.run(layers, 4, [&](int a, int b) {
+            std::vector<int> nodes, pairs, first, second;
+            for (int t = a; t < b; ++t) {
+                Layer const& l = m_layers[t];
+                nodes.clear(); pairs.clear();
+                for (int n = l.begin; n < l.end; ++n) if (m_nodes[n].alive) { nodes.push_back(n); if (m_nodes[n].second >= 0) pairs.push_back(n); }
+                first.assign(nodes.size(), 0); second.assign(pairs.size(), 0);
+                gapsOf(nodes, false, l, first);
+                if (!pairs.empty()) gapsOf(pairs, true, l, second);
+                std::map<std::tuple<uint64_t, int, int>, int> ids;
+                for (size_t i = 0, k = 0; i < nodes.size(); ++i) {
+                    const int other = m_nodes[nodes[i]].second >= 0 ? second[k++] : 0;
+                    place[nodes[i]] = ids.try_emplace({situationOf(nodes[i]), first[i], other}, (int)ids.size()).first->second;
+                }
+                layerStart[t + 1] = (int)ids.size();
             }
-        }
-        for (int n = 0; n < (int)m_nodes.size(); ++n) if (place[n] >= 0)
-            for (int c : m_nodes[n].child) if (c >= 0 && place[c] >= 0) { ++places[place[n]].next[place[c]]; ++places[place[c]].prev[place[n]]; }
-        auto most = [](std::unordered_map<int, int> const& links) {
-            int best = -1, count = 0;
-            for (auto [p, c] : links) if (c > count || (c == count && p < best)) { best = p; count = c; }
-            return best;
-        };
+        });
+        for (int t = 0; t < layers; ++t) layerStart[t + 1] += layerStart[t];
+        std::vector<Place> places(layerStart[layers]);
+        m_crew.run(layers, 16, [&](int a, int b) {
+            for (int n = m_layers[a].begin; n < m_layers[b - 1].end; ++n) if (place[n] >= 0) place[n] += layerStart[m_layerOf[n]];
+        });
+        // Where most plays go on to and come from.
+        m_crew.run(layers, 16, [&](int a, int b) {
+            std::map<std::pair<int, int>, int> links;
+            std::unordered_map<int, int> next, prev;
+            for (int t = a; t < b; ++t) {
+                links.clear(); next.clear(); prev.clear();
+                std::pair<int, int> last{-1, -1}; int* count = nullptr; // the next one is mostly the same
+                for (int n = m_layers[t].begin; n < m_layers[t].end; ++n) if (place[n] >= 0)
+                    for (int c : m_nodes[n].child) if (c >= 0 && place[c] >= 0) {
+                        if (const std::pair<int, int> link{place[n], place[c]}; link != last) { last = link; count = &links[link]; }
+                        ++*count;
+                    }
+                for (auto const& [link, count] : links) { // in order, so the first of equal ones stays
+                    if (count > next[link.first]) { next[link.first] = count; places[link.first].next = link.second; }
+                    if (count > prev[link.second]) { prev[link.second] = count; places[link.second].prev = link.first; }
+                }
+            }
+        });
         int ids = 0;
         for (int p = 0; p < (int)places.size(); ++p) { // parents come first
-            const int from = most(places[p].prev);
-            places[p].id = from >= 0 && most(places[from].next) == p ? places[from].id : ++ids;
+            const int from = places[p].prev;
+            places[p].id = from >= 0 && places[from].next == p ? places[from].id : ++ids;
         }
         // Going over from one place to another at one obstacle is not the same as doing so at a later one.
         struct Crossing { int layer, id; };
         std::map<std::pair<int, int>, Crossing> crossings;
-        for (int n = 0; n < (int)m_nodes.size(); ++n) {
-            if (place[n] < 0) continue;
+        std::vector<std::vector<int>> over(layers); // the states from which one can go over
+        m_crew.run(layers, 16, [&](int a, int b) {
+            for (int t = a; t < b; ++t) for (int n = m_layers[t].begin; n < m_layers[t].end; ++n) if (place[n] >= 0)
+                for (int c : m_nodes[n].child) if (c >= 0 && place[c] >= 0 && places[place[c]].id != places[place[n]].id) { over[t].push_back(n); break; }
+        });
+        for (auto const& list : over) for (int n : list) {
             for (int i = 0; i < 2; ++i) {
                 const int c = m_nodes[n].child[i];
                 if (c < 0 || place[c] < 0 || places[place[c]].id == places[place[n]].id) continue;
@@ -838,7 +877,7 @@ private:
 
     // Counts the types without listing them: every set is worked out once, however many plays pass through it.
     void countTypes() {
-        constexpr size_t kMostSets = 60'000, kMostStates = 60'000'000;
+        constexpr size_t kMostSets = 60'000, kMostStates = 30'000'000;
         m_result.counted = true;
         std::vector<std::pair<int, size_t>> stack{{setOf({0}), 0}};
         std::vector<char> done;
@@ -934,7 +973,7 @@ private:
     // Works out a play for the next types.
     void listGroups(int count) {
         struct Try { StagePtr type; Group group; bool known = false; int got = 0; };
-        std::deque<Try> tries; bool enough = false;
+        std::deque<Try> tries; bool enough = false, futile = false;
         size_t done = 0; int good = 0;
         // Returns how many of `todo` were worked out before `until`.
         auto solveAll = [&](std::vector<Try*> const& todo, double until, bool hard) {
@@ -966,11 +1005,13 @@ private:
             std::vector<Try*> todo;
             for (auto& f : found) { tries.push_back({std::move(f), {}}); todo.push_back(&tries.back()); }
             done += solveAll(todo, m_opt.maxSeconds, false);
+            // Merging players who are tired with those who are not has lost too much: `run` tries again without that.
+            if ((futile = !good && tries.size() >= 32 && !m_strict && m_sim.clickCost > 0)) break;
             if (!enough && (int)tries.size() >= count) { enough = true; until = std::min(m_opt.maxSeconds / 2.0, 2 * elapsed()); }
         }
         // If that is not enough, they get a wider search themselves, and so do the ones that were avoided.
         m_result.unconfirmed += (int)m_skipped.size();
-        if (good < count && !stopped()) {
+        if (good < count && !futile && !stopped()) {
             const double most = std::min<double>(m_opt.maxSeconds, std::max(2 * elapsed(), elapsed() + 6));
             for (auto& t : m_skipped) m_open.push(std::move(t));
             m_skipped.clear(); m_tried.clear();

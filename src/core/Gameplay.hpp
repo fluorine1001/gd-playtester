@@ -39,7 +39,21 @@ struct GameplayOptions {
     double visible = 3;          // units; a change of the path of this size is an effect, assumed
     double pace = 1.2;           // moves per second; 94 % busy at 2 per second, the tempo people like best
     double width = 0.75;         // s; how local the curves are
+    // What draws players to a way. The directions are known, the sizes are all assumed
+    double led = 0.15;           // share of clicks that are led by the music
+    double single = 0.25;        // s; clicks closer together than this are not chosen one by one
+    double offer = 0.5;          // share of players who follow an orb, pad or portal in full view
+    double reach = 60;           // units from the icon at which an object still looks as if it was meant for it
+    double fear = 0.2;           // share who turn away from half a second right next to something deadly
+    double close = 15;           // units; how close that is
+    double stray = 0.2;          // share who turn away from a second outside the structures
+    double outside = 300;        // units without anything above or below that count as outside, one screen
+    double effort = 0.1;         // how much each click puts off
 };
+
+// Why a way is taken less often than others.
+enum class Reason { None, Harder, Unseen, OffBeat, Objects, Danger, Outside, Effort, Count };
+const char* reasonText(Reason r); // "because ..."
 
 struct GameplayMark {
     bool known = false;
@@ -52,6 +66,10 @@ struct Gameplay {
     static constexpr int kStride = 12;
     GameplayMark marks[(int)Element::Count];
     double engaged = 0;          // 0-1, how much the player has to do
+    // What draws players to this way or keeps them off it, besides how hard it is. For Overall.
+    struct Pull { int tick; Reason why; double log; };     // by which factor it is taken more often
+    struct Sign { int tick; double clear; };               // 0-1, whether what a click depends on was seen in time
+    std::vector<Pull> pulls; std::vector<Sign> signs;
     GameplayMark const& operator[](Element e) const { return marks[(int)e]; }
     GameplayMark& operator[](Element e) { return marks[(int)e]; }
 };

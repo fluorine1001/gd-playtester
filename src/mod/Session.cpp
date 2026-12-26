@@ -850,7 +850,6 @@ static std::vector<gdp::RatedPlay> playsOf(std::vector<RatedGroup> const& groups
 }
 
 void Session::groupsChanged() {
-    m_alike = gdp::likeness(playsOf(groups));
     rateOverall();
 }
 
@@ -864,9 +863,10 @@ void Session::rateOverall() {
     const auto options = m_job ? m_job->rating : gdp::DifficultyOptions{};
     std::vector<char> counts;
     for (auto const& g : groups) counts.push_back(g.counted);
-    overall = gdp::combine(plays, counts, m_alike, options);
+    ways = gdp::compare(plays, counts);
+    overall = gdp::combine(plays, ways, options);
     for (size_t i = 0; i < std::size(gdp::kPeople); ++i)
-        overallPass[i] = overall.known ? gdp::passChance(plays, counts, m_alike, gdp::kPeople[i].c, options) : 0;
+        overallPass[i] = overall.known ? gdp::passChance(plays, ways, gdp::kPeople[i].c, options) : 0;
 }
 
 void Session::logMarks(PlayLayer* layer) {

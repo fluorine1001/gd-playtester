@@ -473,14 +473,21 @@ void Panel::buildDetails() {
     std::string facts = tightest ? fmt::format("Tightest input {} frame{} ({:.1f} ms)   24 h precision {:.1f}", tightest, tightest == 1 ? "" : "s", tightest * 1000.f / gdp::kTps, d.precision24h)
                                  : "Nothing has to be timed";
     if (all) facts = fmt::format("The types that count are worth {:.1f} different way{}", s.overall.ways, s.overall.ways < 1.05 ? "" : "s");
-    text(facts, "chatFont.fnt", .5f, {left + 66, top - 9}, {0, .5f}, kDetails.size.width - 82);
-    std::string second;
+    text(facts, "chatFont.fnt", .5f, {left + 66, top - (all ? 9 : 7)}, {0, .5f}, kDetails.size.width - 82);
+    std::string second, taken;
+    if (!all && g.counted && s.overall.known) { // who gets here at all
+        const auto why = s.overall.why[s.selected];
+        taken = fmt::format("Taken by {:.0f}% of players{}{}", 100 * s.overall.shares[s.selected], why == gdp::Reason::None ? "" : ", mostly because ", gdp::reasonText(why));
+    }
     if (!all && g.check != RatedGroup::Check::None && g.drift > 0) second = fmt::format("Largest difference to the game: {:.2f} units", g.drift);
     else if (rating > 0) {
         second = "Passes in one try:";
         for (int i = 0; i < 2; ++i) second += fmt::format("{} {} {:.0f}%", i ? "," : "", i ? "gamer" : "average person", 100 * (all ? s.overallPass[i] : gdp::passChance(d, gdp::kPeople[i].c)));
     }
-    if (!second.empty()) text(second, "chatFont.fnt", .45f, {left + 66, top - 20}, {0, .5f}, kDetails.size.width - 82);
+    // Three lines where there is something to say about the players, two otherwise.
+    const float line = taken.empty() ? 20 : 15.5f;
+    if (!second.empty()) text(second, "chatFont.fnt", .45f, {left + 66, top - line}, {0, .5f}, kDetails.size.width - 82);
+    if (!taken.empty()) text(taken, "chatFont.fnt", .45f, {left + 66, top - 23.5f}, {0, .5f}, kDetails.size.width - 82);
 
     // One bar split into the things that make it hard.
     auto draw = CCDrawNode::create();

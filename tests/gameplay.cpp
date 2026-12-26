@@ -181,6 +181,40 @@ int main() {
         CHECK(same == (m == Mode::Ufo || m == Mode::Swing), "%s: hold length", modeName(m));
     }
 
+    // What keeps players off a way: the objects it leaves out, spikes along it, nothing around it.
+    {
+        Level l; // a ship may fly through the orb in the middle or past it, along spikes or in the open
+        const int orb = l.add(Kind::YellowOrb, 600, 300, 36, 36).uid;
+        for (int k = 0; k < 60; ++k) { l.add(Kind::Solid, 15 + k * 30.f, 120, 30, 30); l.add(Kind::Solid, 15 + k * 30.f, 480, 30, 30); }
+        for (int k = 30; k < 60; ++k) l.add(Kind::Hazard, 15 + k * 30.f, 148, 6, 12);
+        l.w.build(); Simulator sim(l.w); sim.clickCost = 0;
+        Section s; s.start.p1.mode = Mode::Ship; s.start.p1.floor = 0; s.start.p1.ceil = 2000; s.endX = 1700;
+        auto fly = [&](float at) { // holds a height
+            s.start.p1.y = at;
+            Group g; State now = s.start; std::vector<char> buttons; bool was = false;
+            auto point = [&] { PathPoint p{}; p.x = now.p1.x; p.y = now.p1.y; p.mode = now.p1.mode; p.button = now.p1.button; p.speed = now.p1.speed; g.path.push_back(p); };
+            point();
+            for (int t = 0; now.p1.x < s.endX && !now.dead(); ++t) {
+                const bool b = now.p1.y + 6 * now.p1.vy < at + (was ? 1 : -1);
+                if (b != was) g.inputs.push_back({t, b, 4, 4, false});
+                was = b; sim.step(now, b, t); point();
+            }
+            g.steps = (int)g.path.size() - 1;
+            return g;
+        };
+        SearchResult r; r.groups = {fly(300), fly(205), fly(700)}; r.groups[0].type = {{EventKind::Orb, orb}};
+        double sum[3][(int)Reason::Count] = {};
+        for (int i = 0; i < 3; ++i) {
+            s.start.p1.y = r.groups[i].path[0].y;
+            CHECK(r.groups[i].path.back().x >= s.endX, "way %d gets there", i);
+            for (auto const& p : judge(r.groups[i], r, rate(r.groups[i], r, sim.physics), sim, s, {}).pulls) sum[i][(int)p.why] += p.log;
+        }
+        for (int i = 0; i < 3; ++i) printf("way %d: objects %.2f, danger %.2f, outside %.2f, clicks %.2f\n", i, sum[i][(int)Reason::Objects], sum[i][(int)Reason::Danger], sum[i][(int)Reason::Outside], sum[i][(int)Reason::Effort]);
+        CHECK(sum[0][(int)Reason::Objects] == 0 && sum[1][(int)Reason::Objects] < -0.05, "the way past the orb");
+        CHECK(sum[1][(int)Reason::Danger] < 4 * sum[0][(int)Reason::Danger] && sum[1][(int)Reason::Danger] < -0.1, "along the spikes");
+        CHECK(sum[2][(int)Reason::Outside] < -0.5 && sum[0][(int)Reason::Outside] > -0.2, "above everything");
+    }
+
     // What is on the screen: always the same course and the same play, only seen differently.
     struct Seen { float ahead = 330, icon = 1; std::function<void(World&, Screen&, std::vector<double> const&)> spikes = {}; float up = 0; };
     auto look = [&](Seen const& how) {

@@ -4,6 +4,11 @@
 
 namespace gdp {
 
+const char* reasonText(Reason r) {
+    static const char* texts[] = {"", "it is harder", "it is easy to miss", "its clicks are off the beat", "it leaves out an orb, pad or portal", "it runs close to spikes", "it leaves the structures", "it takes more clicks"};
+    return texts[(int)r];
+}
+
 const char* elementName(Element e) {
     static const char* names[] = {"Sync", "Flow", "Control", "Readability", "Fairness", "Balance", "Variety", "Fun"};
     return names[(int)e];
@@ -101,9 +106,9 @@ double onBeat(std::vector<double> const& onsets, double time, double early, doub
 }
 
 // Cohen's kappa: agreement with the notes beyond what random clicks would get.
-std::vector<Sample> syncOf(std::vector<Press> const& presses, std::vector<double> const& onsets, GameplayOptions const& o) {
+std::vector<Sample> syncOf(std::vector<Press> const& presses, std::vector<double> const& onsets, GameplayOptions const& o, std::vector<Gameplay::Pull>& pulls) {
     std::vector<Sample> out;
-    double evidence = 0;
+    double evidence = 0, last = -10;
     auto add = [&](InputTiming const& in, double effect) {
         const double at = seconds(in.tick);
         const double early = std::min(o.syncFreedom, seconds(in.early)), late = std::min(o.syncFreedom, seconds(in.late));
@@ -111,8 +116,12 @@ std::vector<Sample> syncOf(std::vector<Press> const& presses, std::vector<double
         const double from = std::max(onsets.front(), at - o.songAround), to = std::min(onsets.back(), at + o.songAround);
         for (double t = from; t <= to; t += 0.005, ++count) chance += onBeat(onsets, t, early, late, o.syncSpread);
         if (!count) return;
-        const double room = std::max(1e-6, 1 - chance / count);
-        out.push_back({in.tick, 1 - (1 - onBeat(onsets, at, early, late, o.syncSpread)) / room, effect * room});
+        const double room = std::max(1e-6, 1 - chance / count), fit = onBeat(onsets, at, early, late, o.syncSpread);
+        // Clicks led by the music fall on a note 1 / chance times as often as others.
+        const double own = -std::expm1((last - at) / o.single);
+        last = at;
+        pulls.push_back({in.tick, Reason::OffBeat, effect * own * std::log(1 - o.led + o.led * fit / std::max(chance / count, 0.01))});
+        out.push_back({in.tick, 1 - (1 - fit) / room, effect * room});
         evidence += effect * room;
     };
     for (auto const& p : presses) {
@@ -434,6 +443,55 @@ std::vector<Sample> varietyOf(std::vector<Press> const& presses, GameplayOptions
     return out;
 }
 
+// What keeps players off a way although it may be easy: objects in full view that it leaves out while others use
+// them, things that kill right next to it, and leaving the structures of the level.
+void surroundings(Group const& g, SearchResult const& result, Simulator const& sim, Section const& section, Sight const& sight, int steps, GameplayOptions const& o, std::vector<Gameplay::Pull>& pulls) {
+    std::vector<Event> others;
+    for (auto const& other : result.groups) for (Event const& e : other.type)
+        if ((e.kind == EventKind::Orb || e.kind == EventKind::Pad || e.kind == EventKind::Teleport || e.kind == EventKind::Portal)
+            && std::find(g.type.begin(), g.type.end(), e) == g.type.end() && std::find(others.begin(), others.end(), e) == others.end()) others.push_back(e);
+    struct Offer { int object = 0, tick = 0; double off = 1e9; float x = 0, y = 0; Activations acts; };
+    std::vector<Offer> offers;
+    for (Event const& e : others) if (const int at = sight.indexOf(e.id); at >= 0) { offers.emplace_back(); offers.back().object = at; }
+
+    State s = section.start;
+    for (int t = 0; t <= steps; ++t) {
+        if (t % Gameplay::kStride == 0) {
+            const int now = section.startTick + t;
+            for (auto& offer : offers) {
+                Object at = sim.world->objects[offer.object];
+                if (!sim.world->place(offer.object, now, s.acts, at)) continue;
+                for (Player const* p : {&s.p1, &s.p2}) if (p == &s.p1 || s.dual) {
+                    const float x = p->worldX(), y = p->worldY();
+                    const double off = std::hypot(std::max(0.f, std::fabs(at.x - x) - at.w / 2 - p->half()), std::max(0.f, std::fabs(at.y - y) - at.h / 2 - p->half()));
+                    if (off < offer.off) { offer.tick = t; offer.off = off; offer.x = at.x; offer.y = at.y; offer.acts = s.acts; }
+                }
+            }
+            double deadly = 1e9; double open = 0;
+            for (Player const* p : {&s.p1, &s.p2}) if (p == &s.p1 || s.dual) {
+                double up = 1e9, down = 1e9;
+                sim.world->nearby(p->x, 60, now, s.acts, p->sideways, [&](Object const& b) {
+                    const bool kills = b.kind == Kind::Hazard || b.kind == Kind::AnimatedHazard || (b.kind == Kind::Slope && b.slopeHazard);
+                    if (!kills && b.kind != Kind::Solid && b.kind != Kind::Slope) return;
+                    const double w = b.radius > 0 ? b.radius : b.w / 2, h = b.radius > 0 ? b.radius : b.h / 2;
+                    const double dx = std::max(0.0, std::fabs(b.x - p->x) - w - p->half()), dy = std::max(0.0, std::fabs(b.y - p->y) - h - p->half());
+                    if (kills) deadly = std::min(deadly, std::hypot(dx, dy));
+                    if (dx < 30) (b.y > p->y ? up : down) = std::min(b.y > p->y ? up : down, dy);
+                });
+                if (p->mode != Mode::Cube && p->mode != Mode::Robot) open = std::max(open, grown(square(std::min(std::max(up, down) / o.outside, 10.0)))); // these run on top of things anyway
+            }
+            const double passed = seconds(Gameplay::kStride);
+            if (deadly < 6 * o.close) pulls.push_back({t, Reason::Danger, std::log(1 - o.fear) * std::exp(-deadly / o.close) * passed / 0.5});
+            if (open > 0.01) pulls.push_back({t, Reason::Outside, std::log(1 - o.stray) * open * passed});
+        }
+        if (t < steps) sim.step(s, g.path[t + 1].button, section.startTick + t);
+    }
+    for (auto const& offer : offers) if (offer.off < 3 * o.reach) {
+        const double inView = grown(sight.seen({offer.object, offer.x, offer.y, offer.tick}, offer.tick, offer.acts) / o.look);
+        pulls.push_back({offer.tick, Reason::Objects, std::log(1 - o.offer * inView * std::exp(-square(offer.off / o.reach)))});
+    }
+}
+
 } // namespace
 
 Gameplay judge(Group const& g, SearchResult const& result, Difficulty const& d, Simulator const& given, Section const& section,
@@ -479,9 +537,14 @@ Gameplay judge(Group const& g, SearchResult const& result, Difficulty const& d, 
         presses[i].climb = (b.y - a.y) / 30;
         if (a.dual && b.dual) presses[i].climb2 = (b.y2 - a.y2) / 30;
     }
+    surroundings(g, result, sim, section, sight, steps, o, out.pulls);
     if (presses.empty()) return out;
+    for (auto const& p : presses) {
+        out.signs.push_back({p.tick, grown(p.seen / o.look)});
+        out.pulls.push_back({p.tick, Reason::Effort, -o.effort * (2 - p.effect)}); // one that does nothing puts off twice
+    }
 
-    if (!onsets.empty()) out[Element::Sync] = markOf(syncOf(presses, onsets, o), steps, o);
+    if (!onsets.empty()) out[Element::Sync] = markOf(syncOf(presses, onsets, o, out.pulls), steps, o);
     out[Element::Flow] = markOf(flowOf(presses, o), steps, o);
     out[Element::Control] = markOf(controlOf(presses, g, sim, section, steps, o), steps, o);
     out[Element::Readability] = markOf(readabilityOf(presses, g, o), steps, o);

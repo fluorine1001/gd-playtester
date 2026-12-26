@@ -81,6 +81,7 @@ public:
     int selected = 0;
     // The verdict over all types that count, and the chances of the people in kPeople to pass.
     gdp::Overall overall;
+    gdp::Ways ways;                       // what the choice between `groups` depends on
     double overallPass[std::size(gdp::kPeople)] = {};
     bool showOverall = true;              // the panel shows it instead of the selected type
     void groupsChanged();                 // call after adding, removing or sorting types
@@ -155,6 +156,5 @@ private:
     void press(PlayLayer* layer, bool down);
     void joinWorker();
     void rateOverall();
-    gdp::Likeness m_alike;                // of the paths of `groups`
     void logMarks(PlayLayer* layer);      // one line per analysis, to tune the marks later
 };

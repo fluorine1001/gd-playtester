@@ -721,9 +721,7 @@ void Simulator::collide(State& s, Player& p, int tick, StepInfo& info) const {
     if (!world->headBlocks.empty()) world->headsNear(p.x, half, [&](Object const& o) {
         if (!p.sideways && boxHit(p.x, p.y, half, o, p.turn)) { headSafe = true; headFlips |= o.kind == Kind::FlipBlock; }
     });
-    // Scratch space, since setting up that many objects at every step would take longer than all the rest.
-    static thread_local Object threats[256], used[8];
-    Object const* touched[8]; int touchedCount = 0, threatCount = 0;
+    Object const *threats[256], *touched[8]; int touchedCount = 0, threatCount = 0;
     world->around(p.x, p.y, tick, s.acts, p.sideways, [&](Object const& o) {
         if (p.dead) return;
         if (o.held && s.p1.worldX() >= o.heldFrom && (o.held > 0) != s.p1.button) return;
@@ -792,7 +790,7 @@ void Simulator::collide(State& s, Player& p, int tick, StepInfo& info) const {
             return;
         }
         if (isSolid(o.kind)) { solid(o, solid); return; }
-        if (isHazard(o.kind)) { if (threatCount < 256) threats[threatCount++] = o; return; }
+        if (isHazard(o.kind)) { if (threatCount < 256) threats[threatCount++] = &o; return; }
         if (o.kind == Kind::TouchTrigger || o.kind == Kind::TriggerOrb) {
             // What a trigger does is seen from the next step on.
             if (s.acts.has(o.change) || (o.kind == Kind::TriggerOrb && !(p.fresh && p.buffered)) || !boxHit(p.x, p.y, half, o, p.turn)) return;
@@ -803,10 +801,9 @@ void Simulator::collide(State& s, Player& p, int tick, StepInfo& info) const {
         }
         for (size_t i = 0; i < p.used.size(); ++i) if (p.used[i] == o.uid) return;
         if (!boxHit(p.x, p.y, half, o, p.turn) || touchedCount == 8) return;
-        Object& mine = used[touchedCount]; mine = o;
         int at = touchedCount++; // in the order in which the game goes through them
         for (; at > 0 && touched[at - 1]->uid > o.uid; --at) touched[at] = touched[at - 1];
-        touched[at] = &mine;
+        touched[at] = &o;
     });
     // Objects left behind are forgotten: plays that only differ in them are the same from here on.
     if (!world->revisits) for (size_t i = 0; i < p.used.size(); ++i) if (p.used[i] && !world->beside(p.used[i], p.x, tick, s.acts, p.sideways)) p.used[i] = 0;
@@ -815,7 +812,7 @@ void Simulator::collide(State& s, Player& p, int tick, StepInfo& info) const {
     if (wasGrounded && !p.grounded) p.slopeVy = 0;
 
     for (int i = 0; i < threatCount && !p.dead; ++i)
-        if (boxHit(p.x, p.y, half, threats[i], p.turn)) kill(threats[i]);
+        if (boxHit(p.x, p.y, half, *threats[i], p.turn)) kill(*threats[i]);
     for (int i = 0; i < touchedCount && !p.dead; ++i) {
         Object const& o = *touched[i];
         if (isOrb(o.kind)) { if (p.fresh && p.buffered && !p.dashing) orb(s, p, o, tick, info); }

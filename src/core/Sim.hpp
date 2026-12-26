@@ -142,7 +142,7 @@ public:
     }
     // The same for what a player at (x, y) may touch in this step, much faster: most objects are sorted out by
     // where they are, and moving ones are placed once for all players of a step. `kRoom` is how far the player
-    // may still be moved up or down meanwhile.
+    // may still be moved up or down meanwhile. What `f` gets stays where it is until the next step.
     static constexpr float kReach = 17, kRoom = 25;
     template <class F> void around(float x, float y, int tick, Activations const& acts, bool sideways, F&& f) const {
         Near const& grid = touch[sideways];
@@ -155,10 +155,11 @@ public:
             }
         }
         if (movers[sideways].cells.empty()) return;
+        static thread_local std::array<Object, 512> own; static thread_local size_t next = 0;
         for (auto const& i : placedNear(x, tick, sideways)) {
             if (i.varies && acts.count) {
-                Object o = objects[i.object];
-                if (!place(i.object, tick, acts, o)) continue;
+                Object& o = own[next++ % own.size()]; o = objects[i.object];
+                if (!place(i.object, tick, acts, o)) { --next; continue; }
                 if (sideways) o = turned(o);
                 const float w = extent(o) + kReach, h = tall(o) + kReach + kRoom;
                 if (std::fabs(x - o.x) <= w && std::fabs(y - o.y) <= h) f(static_cast<Object const&>(o));
@@ -192,8 +193,8 @@ private:
         static constexpr float kWide = 30, kHigh = 45;
         float left = 0, bottom = 0; int columns = 0, rows = 0;
         std::vector<int> start; std::vector<Item> items;
-        int column(float x) const { return std::clamp((int)std::floor((x - left) / kWide), 0, columns - 1); }
-        int row(float y) const { return std::clamp((int)std::floor((y - bottom) / kHigh), 0, rows - 1); }
+        int column(float x) const { return std::clamp((int)((x - left) / kWide), 0, columns - 1); }
+        int row(float y) const { return std::clamp((int)((y - bottom) / kHigh), 0, rows - 1); }
         int cellOf(float x, float y) const { return column(x) * rows + row(y); }
     };
     struct Placed { Object o; float w, h; int object; bool on, varies; };

@@ -55,15 +55,15 @@ static void checkGroups(const char* name, Simulator const& sim, Section const& s
 // Random plays that survive must be covered: same clicks, with timings inside a known type.
 static void randomCover(const char* name, Simulator const& sim, Section const& s, SearchResult const& r, int tries, double flip) {
     std::mt19937 rng(7); std::uniform_real_distribution<> u(0, 1);
-    std::set<std::vector<std::pair<int, int>>> known;
-    for (auto& g : r.groups) { std::vector<std::pair<int, int>> w; for (auto& e : g.type) if (e.kind != EventKind::Route) w.push_back({(int)e.kind, e.id}); known.insert(w); }
+    std::set<std::set<std::pair<int, int>>> known; // the objects used; in what order does not matter
+    for (auto& g : r.groups) { std::set<std::pair<int, int>> w; for (auto& e : g.type) if (e.kind != EventKind::Route) w.insert({(int)e.kind, e.id}); known.insert(w); }
     int wins = 0, missing = 0;
     for (int t = 0; t < tries; ++t) {
-        State st = s.start; bool b = false; std::vector<std::pair<int, int>> w;
+        State st = s.start; bool b = false; std::set<std::pair<int, int>> w;
         for (int i = 0; i < 6000 && !st.dead() && !s.reached(st, 60); ++i) {
             if (u(rng) < flip) b = !b;
             StepInfo info; sim.step(st, b, i, &info);
-            if (!s.reached(st, -25)) for (int e = 0; e < info.count; ++e) if (auto k = info.events[e].kind; k == EventKind::Orb || k == EventKind::Pad || k == EventKind::Teleport || k == EventKind::Trigger) w.push_back({(int)k, info.events[e].id});
+            if (!s.reached(st, -25)) for (int e = 0; e < info.count; ++e) if (auto k = info.events[e].kind; k == EventKind::Orb || k == EventKind::Pad || k == EventKind::Teleport || k == EventKind::Trigger || k == EventKind::Portal) w.insert({(int)k, info.events[e].id});
         }
         if (st.dead()) continue;
         ++wins; if (!known.count(w)) ++missing;
@@ -143,6 +143,27 @@ int main(int argc, char** argv) {
         Level l; l.block(10, 0); l.spike(10, 1); l.w.tracks.resize(2);
         for (int t = 0; t < 2000; ++t) for (int i = 0; i < 2; ++i) l.w.tracks[i].push(t, {315, 105 + i * 30 + std::min(60.f, t * .2f) - 60 , 0});
         run("moving", l, section(14)); }
+    // What is one type of play and what is not.
+    auto types = [&](const char* name, size_t expected, Level& l, Section s) {
+        if (auto r = run(name, l, s, 0); r.nodes) CHECK(r.groups.size() == expected && r.types == (double)expected, "%s: %zu types of %g", name, r.groups.size(), r.types);
+    };
+    { Level l; types("type: straight on", 1, l, section(20, Mode::Ship)); }
+    { Level l; l.spike(8, 0); l.spike(16, 0); l.spike(24, 0); types("type: jumps over spikes", 1, l, section(30)); }
+    { // a portal over the whole height, met at any height and speed, a little earlier or later
+        Level l; l.add(Kind::GravityUp, 8, 4.5f, 30, 300).angle = 0; types("type: one portal", 1, l, section(18, Mode::Ship)); }
+    { // two portals above one another do the same as a tall one
+        Level l; l.add(Kind::SizeMini, 8, 2, 30, 150); l.add(Kind::SizeMini, 8, 7, 30, 150); types("type: portals in line", 1, l, section(18, Mode::Ship)); }
+    { // the same way, but as a ship or as a wave
+        Level l; l.add(Kind::Wave, 8, 1.5f, 30, 90); types("type: portal left out", 2, l, section(18, Mode::Ship)); }
+    for (float apart : {0.f, .3f, 4.f}) { // over the spikes with one of two orbs on top of each other, or with one or both of two that are apart
+        Level l; for (int x = 6; x < 13; ++x) l.spike(x, 0);
+        l.add(Kind::YellowOrb, 8.2f, 2, 36, 36); l.add(Kind::YellowOrb, 8.2f + apart, 2, 36, 36);
+        types("type: twin orbs", apart < 1 ? 1 : 2, l, section(18)); }
+    { // past two walls: over or under each of them
+        Level l; l.wall(8, 4, 5); l.wall(18, 4, 5); types("type: two blocks", 4, l, section(26, Mode::Ship)); }
+    { // two portals next to each other in a different order, depending on the height
+        Level l; auto& a = l.add(Kind::SizeMini, 8, 4.5f, 30, 330); a.angle = .1f; a.oriented = true; auto& b = l.add(Kind::GravityUp, 8, 4.5f, 30, 330); b.angle = -.1f; b.oriented = true;
+        types("type: crossed portals", 1, l, section(18, Mode::Ship)); }
     { // long mixed level for speed
         Level l; for (int k = 0; k < 14; ++k) { l.spike(10 + k * 9, 0); l.spike(11 + k * 9, 0); if (k % 3 == 1) { l.block(14 + k * 9, 0); l.block(15 + k * 9, 0); } }
         run("long cube", l, section(136), 1000); }

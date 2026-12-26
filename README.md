@@ -57,10 +57,15 @@ several to choose from, the editor says so. Plays found by the search disappear 
 * **Search** - explores reachable states step by step and merges practically equal ones, removes states
   that cannot reach the end, and splits the rest into types. Where the way is lost, it goes back and looks again in
   finer detail, down to single steps. Every listed play is simulated again from start to end without merging.
-* **Types** - two plays are of the same type if one can be turned into the other bit by bit: at no time is there an
-  obstacle between them, they are in the same mode, size, speed and gravity all along (gravity does not count where a
-  click turns it: ball, spider, swing), and they use the same orbs, pads, teleports and triggers. The number of clicks
-  does not matter. The play shown for a type is the one with the least superfluous input that is not needlessly tight.
+* **Types** - what makes two plays different is the way they take, not their clicks. They are of the same type if
+  * they pass every obstacle on the same side. An empty space counts as an obstacle where a row of three blocks would
+    fit in between; so do places from which there is no way to the end.
+  * they use the same orbs, pads, teleports, triggers and portals, in whatever order. Left out are orbs and pads that
+    change nothing about the way, gravity portals where a click turns gravity anyway (ball, spider, swing), and copies
+    placed on top of each other, which count as one.
+
+  The play shown for a type is the one with the least superfluous input, and every input is put in the middle of its
+  timing window where that costs no other input.
 * **Click limit** - 15 clicks per second kept up; two or three may come faster, as in a double click. The limit is
   a setting.
 * **Difficulty**, **Gameplay** - see below.

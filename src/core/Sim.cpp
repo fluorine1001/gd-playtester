@@ -6,14 +6,6 @@
 
 namespace gdp {
 
-namespace {
-
-constexpr float kDt = 60.f / kTps;       // step length in 1/60 s
-constexpr float kDtY = kDt * 0.9f;       // vertical motion runs at 0.9 time
-constexpr float kFlyGravity = 0.958199f;
-constexpr float kCore = 4.5f, kWaveCore = 1.5f; // half of the box that dies inside a block, whatever the size
-
-bool isFlying(Mode m) { return m == Mode::Ship || m == Mode::Ufo || m == Mode::Wave || m == Mode::Swing; }
 bool isOrb(Kind k) {
     switch (k) {
         case Kind::YellowOrb: case Kind::PinkOrb: case Kind::GravityOrb: case Kind::GreenOrb: case Kind::BlackOrb:
@@ -24,6 +16,16 @@ bool isOrb(Kind k) {
 bool isPad(Kind k) {
     return k == Kind::YellowPad || k == Kind::PinkPad || k == Kind::RedPad || k == Kind::GravityPad || k == Kind::SpiderPad;
 }
+
+namespace {
+
+constexpr float kDt = 60.f / kTps;       // step length in 1/60 s
+constexpr float kDtY = kDt * 0.9f;       // vertical motion runs at 0.9 time
+constexpr float kFlyGravity = 0.958199f;
+constexpr float kCore = 4.5f, kWaveCore = 1.5f; // half of the box that dies inside a block, whatever the size
+
+bool isFlying(Mode m) { return m == Mode::Ship || m == Mode::Ufo || m == Mode::Wave || m == Mode::Swing; }
+bool turnsByClick(Mode m) { return m == Mode::Ball || m == Mode::Spider || m == Mode::Swing; }
 bool isSolid(Kind k) { return k == Kind::Solid || k == Kind::Breakable; }
 bool isHazard(Kind k) { return k == Kind::Hazard || k == Kind::AnimatedHazard; }
 
@@ -617,6 +619,7 @@ void Simulator::portal(State& s, Player& p, Object const& o, StepInfo& info) con
     };
     markUsed(p, o.uid);
     if (o.reverse && o.kind != Kind::Reverse) turnAround(s, p);
+    const int before = info.transitions;
     switch (o.kind) {
         case Kind::Reverse: turnAround(s, p); info.transitions++; break;
         case Kind::Rotate:
@@ -666,6 +669,9 @@ void Simulator::portal(State& s, Player& p, Object const& o, StepInfo& info) con
             break;
         default: break;
     }
+    // Where a click turns gravity, a portal that does so is nothing that sets a play apart.
+    const bool gravity = o.kind == Kind::GravityUp || o.kind == Kind::GravityDown || o.kind == Kind::GravityToggle;
+    if (info.transitions != before && !(gravity && turnsByClick(p.mode))) info.add(EventKind::Portal, o.uid);
 }
 
 void Simulator::collide(State& s, Player& p, int tick, StepInfo& info) const {
@@ -712,7 +718,7 @@ void Simulator::collide(State& s, Player& p, int tick, StepInfo& info) const {
         if ((isFlying(p.mode) || p.mode == Mode::Ball || headSafe) && y + half <= bottom + snap && p.vy * d >= 0) {
             p.y = (bottom - half) * d; p.vy = 0;
             if (p.mode == Mode::Ball && !p.flipped) p.grounded = p.stood = true; // balls can click under a ceiling as well
-            if (headFlips) { flipGravity(p, !p.flipped); land(p.y, o.surface); info.transitions++; }
+            if (headFlips) { flipGravity(p, !p.flipped); land(p.y, o.surface); info.transitions++; info.add(EventKind::Portal, o.uid); }
             return;
         }
         if (boxHit(p.x, p.y, p.mode == Mode::Spider ? 4.05f : kCore, o)) kill(o);

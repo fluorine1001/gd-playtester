@@ -31,6 +31,8 @@ enum class Kind : int {
 
 enum class Mode : uint8_t { Cube, Ship, Ball, Ufo, Wave, Robot, Spider, Swing };
 const char* modeName(Mode m);
+bool isOrb(Kind k);
+bool isPad(Kind k);
 
 struct Object {
     int uid = 0;
@@ -254,17 +256,17 @@ struct State {
 };
 
 // What a step did that defines the type of play.
-enum class EventKind : uint8_t { None, Jump, Flip, SpiderJump, Orb, Pad, Teleport, Route, Trigger };
+enum class EventKind : uint8_t { None, Jump, Flip, SpiderJump, Orb, Pad, Teleport, Route, Trigger, Portal };
 struct Event { EventKind kind = EventKind::None; int id = 0;
     bool operator==(Event const& o) const { return kind == o.kind && id == o.id; } };
 
 struct StepInfo {
-    std::array<Event, 4> events; int count = 0;
+    std::array<Event, 8> events; int count = 0;
     int killer = 0;                // uid of the object that ended the play, 0 for the limits of the play area
     int transitions = 0;           // mode, gravity, speed, size changes from portals
     bool turned = false;           // an object changed the player's gravity
     bool turnedOnClick = false;    // ... an orb at the moment of the click
-    void add(EventKind k, int id) { if (count < 4) events[count++] = {k, id}; }
+    void add(EventKind k, int id) { if (count < (int)events.size()) events[count++] = {k, id}; }
 };
 
 struct Physics {

@@ -159,7 +159,7 @@ double rankOf(State const& s) { return rankOf(s.p1); }
 
 
 // Jumping, flipping and teleporting as a spider are only means to get somewhere.
-bool definesType(EventKind k) { return k == EventKind::Orb || k == EventKind::Pad || k == EventKind::Teleport || k == EventKind::Trigger; }
+bool definesType(EventKind k) { return k == EventKind::Orb || k == EventKind::Pad || k == EventKind::Teleport || k == EventKind::Trigger || k == EventKind::Portal; }
 
 bool flyingMode(Mode m) {
     return m == Mode::Ship || m == Mode::Ufo || m == Mode::Wave || m == Mode::Swing;
@@ -174,6 +174,7 @@ public:
         auto t0 = std::chrono::steady_clock::now();
         m_begun = t0;
         m_labels.push_back({});
+        findTwins();
         while (true) {
             while (!explore() && !stopped()) if (zoom(m_stuck)) rewind(m_from); else if (!refine()) break;
             if (stopped()) break;
@@ -192,7 +193,7 @@ public:
             if (!m_result.groups.empty() || stopped()) break;
             if (!m_strict && m_sim.clickCost > 0) { m_strict = true; rewind(0); }
             else if (zoom(m_lostAt)) rewind(m_from); else if (!refine()) break;
-            m_sets.clear(); m_setIds.clear(); m_flooded = m_words = 0; m_result.trap.clear(); m_result.unconfirmed = m_result.listed = 0; m_lostAt = 0; m_tried.clear(); m_skipped.clear();
+            m_sets.clear(); m_setIds.clear(); m_flooded = m_words = 0; m_result.trap.clear(); m_result.unconfirmed = m_result.listed = 0; m_lostAt = 0; m_tried.clear(); m_skipped.clear(); forget();
             for (size_t n = 0; n < m_nodes.size(); ++n) { m_nodes[n].alive = false; m_nodes[n].livesFor = 0; }
         }
         m_result.cancelled = stopped();
@@ -464,7 +465,7 @@ private:
                         if (held) for (int e = 0; e < info.count; ++e) o.hop |= info.events[e].kind == EventKind::Jump;
                         if (info.killer) o.killer = info.killer;
                         if (info.count && !m_sec.reached(s, -m_opt.quietDistance))
-                            for (int e = 0; e < info.count; ++e) if (definesType(info.events[e].kind) && o.count < (int)events[i].size()) events[i][o.count++] = info.events[e];
+                            for (int e = 0; e < info.count; ++e) if (definesType(info.events[e].kind) && o.count < (int)events[i].size()) events[i][o.count++] = canonical(info.events[e]);
                         goal = !s.dead() && m_sec.reached(s);
                     }
                     o.fate = s.dead() ? Outcome::Dies : goal ? Outcome::Arrives : Outcome::Lives;
@@ -597,23 +598,37 @@ private:
     std::vector<Link> m_links;
     int m_goalFrom = 0;               // the first layer from which the end is one input away
     // Every state was simulated from one of the layer before, so each one that finishes ends a line of states that is a
-    // play that works. By the labels along such a line, which say what type it is: the line with the fewest inputs.
+    // play that works. For every type: the line with the fewest inputs.
     struct Line { int node, input, inputs; };
+    // What a play has come past so far. The order does not count, nor does using the same object again right away.
+    struct Past {
+        uint64_t all = 0; uint32_t last[2] = {0, 0};
+        void use(std::vector<Event> const& events) {
+            for (Event const& e : events) {
+                const uint64_t id = mix((uint64_t)e.kind + 1, (uint64_t)(int64_t)e.id);
+                if (e.kind != EventKind::Route) { uint32_t& before = last[e.id < 0]; if (before == (uint32_t)id) continue; before = (uint32_t)id; }
+                all += id;
+            }
+        }
+    };
     std::unordered_map<uint64_t, Line> m_lines;
     void findLines() {
         m_lines.clear();
-        std::vector<uint64_t> type(m_nodes.size(), 0); std::vector<int> inputs(m_nodes.size(), 0);
+        std::vector<Past> past(m_nodes.size()); std::vector<int> inputs(m_nodes.size(), 0);
         for (int n = 0; n < (int)m_nodes.size(); ++n) {
             Node const& node = m_nodes[n];
             if (node.from >= 0) {
                 Node const& from = m_nodes[node.from];
                 const uint32_t label = from.label[node.via];
-                type[n] = label ? mix(type[node.from], label) : type[node.from];
+                past[n] = past[node.from];
+                if (label) past[n].use(m_labels[label]);
                 inputs[n] = inputs[node.from] + (node.via != from.p1.button);
             }
             for (int k = 0; k < 2; ++k) if (node.child[k] == kGoal) {
                 const Line line{n, k, inputs[n] + (k != node.p1.button)};
-                auto [it, added] = m_lines.try_emplace(node.label[k] ? mix(type[n], node.label[k]) : type[n], line);
+                Past whole = past[n];
+                if (node.label[k]) whole.use(m_labels[node.label[k]]);
+                auto [it, added] = m_lines.try_emplace(whole.all, line);
                 if (!added && line.inputs < it->second.inputs) it->second = line;
             }
         }
@@ -659,145 +674,312 @@ private:
     bool usable(int c) const { return c == kGoal || (c >= 0 && m_nodes[c].alive); }
 
     // ---- 3a. ways ----------------------------------------------------------------------------------
-    // Two plays are of the same type if one can be turned into the other bit by bit: at no time is there an
-    // obstacle between them, and they are always in the same situation (mode, size, speed, gravity, triggers).
-    // So the living states of a step are put together by situation and by the gap between obstacles they are
-    // in. Such a place usually goes on at the next step; whenever a play changes over to another one, that is
-    // part of its type.
-    uint64_t situationOf(int n) const {
-        auto of = [](Player const& p) {
-            const bool own = p.mode == Mode::Ball || p.mode == Mode::Spider || p.mode == Mode::Swing; // turns gravity by clicking
-            return (uint64_t)p.mode | (uint64_t)p.speed << 4 | (uint64_t)p.mini << 8 | (uint64_t)(p.flipped && !own) << 9 | (uint64_t)p.left << 10 | (uint64_t)p.sideways << 11;
-        };
+    // Two plays are of the same type if one can be turned into the other bit by bit: they pass every obstacle on the
+    // same side, and they use the same objects (`canonical`, `Stage::use`). When exactly a play gets to an object, or
+    // which of two objects side by side comes first, makes no difference.
+    //
+    // For the sides, the living states of a step are put together by the gap between obstacles they are in. Where such
+    // a place splits in two, a play that does not go on where most do gets an event that says past which obstacle.
+    // Coming together again needs none.
+    static constexpr float kHalfStep = 0.5f;
+    // What keeps states apart that no obstacle parts: they cannot be compared.
+    uint64_t worldOf(int n, Player const& p) const {
         Node const& node = m_nodes[n];
-        uint64_t h = of(node.p1) | (uint64_t)node.turns << 16;
-        if (node.second >= 0) h |= (of(m_seconds[node.second]) | 1ull << 12) << 24;
         uint32_t set = 0;
         for (int i = 0; i < m_acts[node.acts].count; ++i) set |= 1u << m_acts[node.acts].change[i] % 24;
-        return h | (uint64_t)set << 40;
+        return (uint64_t)node.turns | (uint64_t)p.left << 8 | (uint64_t)p.sideways << 9 | (uint64_t)set << 16;
     }
-    // Numbers the gaps between obstacles in which the players of `nodes` are.
-    void gapsOf(std::vector<int> const& nodes, bool second, Layer const& l, std::vector<int>& gap) {
-        auto player = [&](int n) -> Player const& { return second ? m_seconds[m_nodes[n].second] : m_nodes[n].p1; };
-        std::vector<int> order(nodes.size());
-        for (size_t i = 0; i < order.size(); ++i) order[i] = (int)i;
-        std::sort(order.begin(), order.end(), [&](int a, int b) { return player(nodes[a]).x < player(nodes[b]).x; });
-        int count = 0;
-        std::vector<std::pair<float, float>> walls; // height and distance of what is in the way
-        for (size_t i = 0; i < order.size();) {
+    // An empty space between the living states counts like an obstacle if three blocks in a row would fit in there without
+    // being in the way of anyone: staying down and jumping high are two ways even where nothing stands in between.
+    // Spiders are never in between, so with them it means nothing.
+    struct Hole { uint64_t world; float low, high, x, need; int block; }; // `block`: number of the blocks that fit, 0 for none
+    using Holes = std::vector<std::vector<Hole>>;   // by layer
+    static constexpr float kBlock = 30, kLong = 90;
+    static constexpr int kNoObject = 1 << 28;       // from here on, a wall is such a row
+    Holes holesOf(bool second) {
+        Holes holes(m_layers.size());
+        m_crew.run((int)m_layers.size(), 8, [&](int a, int b) {
+            struct At { uint64_t world; float y, x, half; bool leaps; };
+            std::vector<At> at;
+            for (int t = a; t < b; ++t) {
+                at.clear();
+                for (int n = m_layers[t].begin; n < m_layers[t].end; ++n) if (m_nodes[n].alive && (!second || m_nodes[n].second >= 0)) {
+                    Player const& p = second ? m_seconds[m_nodes[n].second] : m_nodes[n].p1;
+                    at.push_back({worldOf(n, p), p.y, p.x, p.half(), p.mode == Mode::Spider});
+                }
+                std::sort(at.begin(), at.end(), [](At const& a, At const& b) { return std::tie(a.world, a.y) < std::tie(b.world, b.y); });
+                for (size_t i = 1; i < at.size(); ++i) if (at[i].world == at[i - 1].world && !at[i].leaps && !at[i - 1].leaps)
+                    if (const float need = kBlock + at[i].half + at[i - 1].half; at[i].y - at[i - 1].y >= need) holes[t].push_back({at[i].world, at[i - 1].y, at[i].y, (at[i].x + at[i - 1].x) / 2, need, 0});
+            }
+        });
+        int blocks = 0;
+        std::vector<Hole*> along;
+        for (size_t t = 0; t < holes.size(); ++t) for (Hole& start : holes[t]) {
+            float low = start.low, high = start.high; bool fits = false;
+            along.assign(1, &start);
+            for (size_t u = t + 1; u < holes.size() && !fits; ++u) {
+                Hole* next = nullptr; float most = 0;
+                for (Hole& h : holes[u]) if (h.world == start.world)
+                    if (const float both = std::min(high, h.high) - std::max(low, h.low); both >= std::max(start.need, h.need) && both > most) { most = both; next = &h; }
+                if (!next) break;
+                along.push_back(next); low = std::max(low, next->low); high = std::min(high, next->high);
+                fits = std::fabs(next->x - start.x) >= start.need + kLong - kBlock;
+            }
+            if (!fits) continue;
+            int block = 0;
+            for (Hole* h : along) if (h->block) { block = h->block; break; }
+            if (!block) block = ++blocks;
+            for (Hole* h : along) if (!h->block) h->block = block;
+        }
+        return holes;
+    }
+
+    struct Gap { int id = 0, open = 0, wall = 0; };  // number of the gap, of the open stretch it is in, and the obstacle below it
+    // Finds the gaps between obstacles in which the players of `nodes` are. Returns how many there are.
+    int gapsOf(std::vector<int> const& nodes, bool second, Layer const& l, std::vector<Hole> const& holes, std::vector<Gap>& gaps) const {
+        struct At { float x, y; uint64_t world; int i; };
+        std::vector<At> order(nodes.size());
+        for (size_t i = 0; i < order.size(); ++i) {
+            Player const& p = second ? m_seconds[m_nodes[nodes[i]].second] : m_nodes[nodes[i]].p1;
+            order[i] = {p.x, p.y, worldOf(nodes[i], p), (int)i};
+        }
+        std::sort(order.begin(), order.end(), [](At const& a, At const& b) { return std::tie(a.world, a.x, a.i) < std::tie(b.world, b.x, b.i); });
+        struct Wall {
+            float y, from, to; int uid; float grade, x, w;
+            float at(float px) const { return y + grade * (std::clamp(px, x - w / 2, x + w / 2) - x); }
+            bool between(At const& a, At const& b) const { // in the way only if it is so for both
+                return std::min(a.x, b.x) >= from && std::max(a.x, b.x) <= to && a.y <= at(a.x) && b.y > at(b.x);
+            }
+        };
+        std::vector<Wall> walls;
+        int count = 0, open = 0;
+        for (size_t i = 0; i < order.size(); ++open) {
             size_t j = i + 1;
-            while (j < order.size() && player(nodes[order[j]]).x - player(nodes[order[j - 1]]).x < 20) ++j;
-            Player const& p = player(nodes[order[i]]);
-            const float to = player(nodes[order[j - 1]]).x, middle = (p.x + to) / 2;
-            const float reach = (to - p.x) / 2 + m_sim.physics.xSpeed[p.speed] * 60 / kTps * std::max(l.length, 1) / 2 + 0.5f;
+            while (j < order.size() && order[j].world == order[i].world && order[j].x - order[j - 1].x < 20) ++j;
+            const int first = nodes[order[i].i];
+            Player const& p = second ? m_seconds[m_nodes[first].second] : m_nodes[first].p1;
+            const float middle = (order[i].x + order[j - 1].x) / 2;
+            const float step = m_sim.physics.xSpeed[p.speed] * 60 / kTps * std::max(l.length, 1) / 2 + kHalfStep;
+            const float reach = (order[j - 1].x - order[i].x) / 2 + step;
             walls.clear();
-            m_sim.world->nearby(middle, reach, m_sec.startTick + l.tick, m_acts[m_nodes[nodes[order[i]]].acts], p.sideways, [&](Object const& o) {
+            m_sim.world->nearby(middle, reach, m_sec.startTick + l.tick, m_acts[m_nodes[first].acts], p.sideways, [&](Object const& o) {
                 const bool solid = o.kind == Kind::Solid && !o.oneWay, slope = o.kind == Kind::Slope;
                 if (!solid && !slope && o.kind != Kind::Hazard && o.kind != Kind::AnimatedHazard && o.kind != Kind::Forbidden) return;
-                const float wide = o.radius > 0 ? o.radius : o.oriented ? (o.w * std::fabs(o.cosine) + o.h * std::fabs(o.sine)) / 2 : o.w / 2;
+                if (o.kind == Kind::Forbidden && !(o.players & (second ? 2 : 1))) return;
+                const float wide = (o.radius > 0 ? o.radius : o.oriented ? (o.w * std::fabs(o.cosine) + o.h * std::fabs(o.sine)) / 2 : o.w / 2) + step;
                 if (std::fabs(o.x - middle) > wide + reach) return;
-                walls.push_back({slope ? o.y + (o.slopeCeiling ? .3f : -.3f) * o.h : o.y, 0.f});
+                Wall wall{o.y, o.x - wide, o.x + wide, o.uid, 0, o.x, o.w};
+                if (slope) { // the middle of what is solid there
+                    wall.grade = (o.slopeUp ? .5f : -.5f) * o.h / o.w;
+                    wall.y += (o.slopeCeiling ? .25f : -.25f) * o.h;
+                }
+                walls.push_back(wall);
             });
-            std::sort(walls.begin(), walls.end());
-            std::sort(order.begin() + i, order.begin() + j, [&](int a, int b) { return player(nodes[a]).y < player(nodes[b]).y; });
-            size_t w = 0; ++count;
+            std::sort(walls.begin(), walls.end(), [](Wall const& a, Wall const& b) { return std::tie(a.y, a.uid) < std::tie(b.y, b.uid); });
+            const bool level = order[j - 1].x - order[i].x < 1 && std::none_of(walls.begin(), walls.end(), [](Wall const& w) { return w.grade != 0; }); // then one pass over the walls will do
+            std::sort(order.begin() + i, order.begin() + j, [](At const& a, At const& b) { return std::tie(a.y, a.i) < std::tie(b.y, b.i); });
+            size_t w = 0; ++count; int below = 0;
             for (size_t k = i; k < j; ++k) {
-                const float y = player(nodes[order[k]]).y; const size_t before = w;
-                while (w < walls.size() && walls[w].first < y) ++w;
-                if (k > i && w != before) ++count;
-                gap[order[k]] = count;
+                for (w = level ? w : 0; w < walls.size() && (!level || walls[w].y < order[k].y); ++w)
+                    if (k > i && below >= 0 && walls[w].between(order[k - 1], order[k])) { ++count; below = -walls[w].uid - 1; }
+                if (k > i && below >= 0) for (Hole const& h : holes)
+                    if (h.block && h.world == order[k].world && h.low >= order[k - 1].y && h.high <= order[k].y) { ++count; below = kNoObject + h.block; break; }
+                if (below < 0) below = -below;
+                gaps[order[k].i] = {count - 1, open, below};
             }
             i = j;
         }
+        return count;
     }
 
+    std::vector<Gap> m_gaps[2];       // where the first and the second player of every living state are; id -1 for nowhere
+    void findGaps() {
+        const bool dual = std::any_of(m_layers.begin(), m_layers.end(), [&](Layer const& l) { return l.end > l.begin && m_nodes[l.begin].second >= 0; }) || !m_seconds.empty();
+        for (int q = 0; q < 2; ++q) {
+            m_gaps[q].assign(q && !dual ? 0 : m_nodes.size(), Gap{-1, -1, 0});
+            if (m_gaps[q].empty()) continue;
+            const Holes holes = holesOf(q);
+            m_crew.run((int)m_layers.size(), 4, [&](int a, int b) {
+                std::vector<int> nodes; std::vector<Gap> found;
+                for (int t = a; t < b; ++t) {
+                    Layer const& l = m_layers[t];
+                    nodes.clear();
+                    for (int n = l.begin; n < l.end; ++n) if (m_nodes[n].alive && (!q || m_nodes[n].second >= 0)) nodes.push_back(n);
+                    if (nodes.empty()) continue;
+                    found.resize(nodes.size());
+                    gapsOf(nodes, q, l, holes[t], found);
+                    for (size_t i = 0; i < nodes.size(); ++i) m_gaps[q][nodes[i]] = found[i];
+                }
+            });
+        }
+    }
+
+    // Orbs and pads that change next to nothing: whoever uses one is where one can be without it, too.
+    std::set<std::pair<EventKind, int>> m_idle;
+    bool defines(Event const& e) const {
+        if (!definesType(e.kind)) return false;
+        const Event c = canonical(e);
+        return !m_idle.count({c.kind, c.id});
+    }
+    void findIdle() {
+        struct Hit { int from, to; };
+        std::map<std::pair<EventKind, int>, std::vector<Hit>> hits;
+        for (int n = 0; n < (int)m_nodes.size(); ++n) if (m_nodes[n].alive) for (int k = 0; k < 2; ++k)
+            if (const int c = m_nodes[n].child[k]; c >= 0 && m_nodes[c].alive && m_nodes[n].label[k])
+                for (Event const& e : m_labels[m_nodes[n].label[k]]) if (e.kind == EventKind::Orb || e.kind == EventKind::Pad) hits[{e.kind, e.id}].push_back({n, c});
+        std::vector<std::pair<std::pair<EventKind, int>, std::vector<Hit>>> all(hits.begin(), hits.end());
+        std::vector<char> idle(all.size(), 0);
+        std::atomic<size_t> next{0};
+        m_crew.run((int)all.size(), 1, [&](int, int) { for (size_t i; (i = next++) < all.size();) idle[i] = changesNothing(all[i].first, all[i].second); });
+        for (size_t i = 0; i < all.size(); ++i) if (idle[i]) m_idle.insert(all[i].first);
+    }
+    // Follows the states after a use, and those that go on from the same places without it, for half a second.
+    template <class Hits> bool changesNothing(std::pair<EventKind, int> object, Hits const& hits) const {
+        constexpr float kMost = 0.2f, kNear = 5; // share of the states that may be elsewhere at any moment; what still is the same place
+        const bool second = object.second < 0;
+        struct Band { int gap, form; float low, high; };
+        std::vector<Band> bands;
+        std::vector<int> with, without, on;
+        auto isUse = [&](uint32_t label) { for (Event const& e : m_labels[label]) if (e.kind == object.first && e.id == object.second) return true; return false; };
+        auto unique = [](std::vector<int>& v) { std::sort(v.begin(), v.end()); v.erase(std::unique(v.begin(), v.end()), v.end()); };
+        auto player = [&](int n) -> Player const& { return second ? m_seconds[m_nodes[n].second] : m_nodes[n].p1; };
+        auto formOf = [](Player const& p) { return (int)p.mode | p.mini << 4 | (p.flipped && p.mode != Mode::Ball && p.mode != Mode::Spider && p.mode != Mode::Swing) << 5 | p.speed << 6; };
+        const int until = m_layers[m_layerOf[hits.back().from]].tick + kTps / 2;
+        size_t i = 0;
+        for (int t = m_layerOf[hits.front().from]; t + 1 < (int)m_layers.size() && m_layers[t].tick < until; ++t) {
+            on.clear();
+            for (int n : with) for (int c : m_nodes[n].child) if (c >= 0 && m_nodes[c].alive) on.push_back(c);
+            for (; i < hits.size() && m_layerOf[hits[i].from] == t; ++i) { on.push_back(hits[i].to); without.push_back(hits[i].from); }
+            unique(on); with.swap(on);
+            unique(without); on.clear();
+            for (int n : without) for (int k = 0; k < 2; ++k) if (const int c = m_nodes[n].child[k]; c >= 0 && m_nodes[c].alive && !isUse(m_nodes[n].label[k])) on.push_back(c);
+            unique(on); without.swap(on);
+            bands.clear();
+            auto bandOf = [&](int n) -> Band* { for (Band& b : bands) if (b.gap == m_gaps[second][n].id && b.form == formOf(player(n))) return &b; return nullptr; };
+            for (int n : without) if (m_gaps[second][n].id >= 0) {
+                const float y = player(n).y;
+                if (Band* b = bandOf(n)) { b->low = std::min(b->low, y); b->high = std::max(b->high, y); }
+                else bands.push_back({m_gaps[second][n].id, formOf(player(n)), y, y});
+            }
+            int all = 0, off = 0;
+            for (int n : with) if (m_gaps[second][n].id >= 0) {
+                const float y = player(n).y; Band const* b = bandOf(n);
+                ++all; off += !b || y < b->low - kNear || y > b->high + kNear;
+            }
+            if (off > kMost * all) return false;
+        }
+        return true;
+    }
+
+    static void sorted(std::vector<Event>& events) { std::sort(events.begin(), events.end(), [](Event const& a, Event const& b) { return std::tie(a.kind, a.id) < std::tie(b.kind, b.id); }); }
     void findRoutes() {
-        struct Place { int id = 0, next = -1, prev = -1; };
-        std::vector<int> place(m_nodes.size(), -1);
         const int layers = (int)m_layers.size();
-        std::vector<int> layerStart(layers + 1, 0); // first place of every layer
+        findGaps();
+        findIdle();
+        // Only what sets a play apart stays; the ways of an earlier try are gone.
+        std::vector<uint32_t> kept(m_labels.size());
+        for (uint32_t l = 0, all = (uint32_t)m_labels.size(); l < all; ++l) {
+            auto events = m_labels[l];
+            std::erase_if(events, [&](Event const& e) { return e.kind == EventKind::Route || m_idle.count({e.kind, e.id}); });
+            sorted(events);
+            kept[l] = labelOf(events);
+        }
+        struct Mark { int node, input; Event event; };
+        std::vector<std::vector<Mark>> marks(layers);
         m_crew.run(layers, 4, [&](int a, int b) {
-            std::vector<int> nodes, pairs, first, second;
+            std::map<std::tuple<int, int, int>, int> ways; // from a gap, to an open stretch, to a gap in it: how many
             for (int t = a; t < b; ++t) {
-                Layer const& l = m_layers[t];
-                nodes.clear(); pairs.clear();
-                for (int n = l.begin; n < l.end; ++n) if (m_nodes[n].alive) { nodes.push_back(n); if (m_nodes[n].second >= 0) pairs.push_back(n); }
-                first.assign(nodes.size(), 0); second.assign(pairs.size(), 0);
-                gapsOf(nodes, false, l, first);
-                if (!pairs.empty()) gapsOf(pairs, true, l, second);
-                std::map<std::tuple<uint64_t, int, int>, int> ids;
-                for (size_t i = 0, k = 0; i < nodes.size(); ++i) {
-                    const int other = m_nodes[nodes[i]].second >= 0 ? second[k++] : 0;
-                    place[nodes[i]] = ids.try_emplace({situationOf(nodes[i]), first[i], other}, (int)ids.size()).first->second;
-                }
-                layerStart[t + 1] = (int)ids.size();
-            }
-        });
-        for (int t = 0; t < layers; ++t) layerStart[t + 1] += layerStart[t];
-        std::vector<Place> places(layerStart[layers]);
-        m_crew.run(layers, 16, [&](int a, int b) {
-            for (int n = m_layers[a].begin; n < m_layers[b - 1].end; ++n) if (place[n] >= 0) place[n] += layerStart[m_layerOf[n]];
-        });
-        // Where most plays go on to and come from.
-        m_crew.run(layers, 16, [&](int a, int b) {
-            std::map<std::pair<int, int>, int> links;
-            std::unordered_map<int, int> next, prev;
-            for (int t = a; t < b; ++t) {
-                links.clear(); next.clear(); prev.clear();
-                std::pair<int, int> last{-1, -1}; int* count = nullptr; // the next one is mostly the same
-                for (int n = m_layers[t].begin; n < m_layers[t].end; ++n) if (place[n] >= 0)
-                    for (int c : m_nodes[n].child) if (c >= 0 && place[c] >= 0) {
-                        if (const std::pair<int, int> link{place[n], place[c]}; link != last) { last = link; count = &links[link]; }
+                for (int n = m_layers[t].begin; n < m_layers[t].end; ++n) for (uint32_t& l : m_nodes[n].label) l = kept[l];
+                for (int q = 0; q < 2 && t + 1 < layers; ++q) {
+                    auto const& gaps = m_gaps[q];
+                    if (gaps.empty()) continue;
+                    auto each = [&](auto&& f) {
+                        for (int n = m_layers[t].begin; n < m_layers[t].end; ++n) if (gaps[n].id >= 0)
+                            for (int k = 0; k < 2; ++k) if (const int c = m_nodes[n].child[k]; c >= 0 && gaps[c].id >= 0) f(n, k, c, gaps[n], gaps[c]);
+                    };
+                    ways.clear();
+                    bool splits = false;
+                    std::tuple<int, int, int> last{-1, -1, -1}; int* count = nullptr; // the next one is mostly the same
+                    each([&](int, int, int, Gap const& from, Gap const& to) {
+                        if (const std::tuple<int, int, int> way{from.id, to.open, to.id}; way != last) { last = way; count = &ways[way]; }
                         ++*count;
-                    }
-                for (auto const& [link, count] : links) { // in order, so the first of equal ones stays
-                    if (count > next[link.first]) { next[link.first] = count; places[link.first].next = link.second; }
-                    if (count > prev[link.second]) { prev[link.second] = count; places[link.second].prev = link.first; }
+                    });
+                    for (auto it = ways.begin(), before = it; it != ways.end(); before = it++)
+                        splits |= it != before && std::get<0>(it->first) == std::get<0>(before->first) && std::get<1>(it->first) == std::get<1>(before->first);
+                    if (!splits) continue;
+                    each([&](int n, int k, int c, Gap const& from, Gap const& to) {
+                        // The gaps this one could go on to, from below; the one most go to needs no event.
+                        auto it = ways.lower_bound({from.id, to.open, 0}); const auto lowest = it; auto most = it;
+                        for (; it != ways.end() && std::get<0>(it->first) == from.id && std::get<1>(it->first) == to.open; ++it) if (it->second > most->second) most = it;
+                        if (std::get<2>(most->first) == to.id || m_sec.reached(stateOf(c), -m_opt.quietDistance)) return;
+                        int id = to.wall * 2 + 1;
+                        if (std::get<2>(lowest->first) == to.id) id = wallAbove(t + 1, q, to) * 2; // under all of them
+                        marks[t].push_back({n, k, {EventKind::Route, q ? -id - 1 : id}});
+                    });
                 }
             }
         });
-        int ids = 0;
-        for (int p = 0; p < (int)places.size(); ++p) { // parents come first
-            const int from = places[p].prev;
-            places[p].id = from >= 0 && places[from].next == p ? places[from].id : ++ids;
+        for (auto const& list : marks) for (Mark const& m : list) {
+            auto events = m_labels[m_nodes[m.node].label[m.input]];
+            events.push_back(m.event);
+            sorted(events);
+            m_nodes[m.node].label[m.input] = labelOf(events);
         }
-        // Going over from one place to another at one obstacle is not the same as doing so at a later one.
-        struct Crossing { int layer, id; };
-        std::map<std::pair<int, int>, Crossing> crossings;
-        std::vector<std::vector<int>> over(layers); // the states from which one can go over
-        m_crew.run(layers, 16, [&](int a, int b) {
-            for (int t = a; t < b; ++t) for (int n = m_layers[t].begin; n < m_layers[t].end; ++n) if (place[n] >= 0)
-                for (int c : m_nodes[n].child) if (c >= 0 && place[c] >= 0 && places[place[c]].id != places[place[n]].id) { over[t].push_back(n); break; }
-        });
-        for (auto const& list : over) for (int n : list) {
-            for (int i = 0; i < 2; ++i) {
-                const int c = m_nodes[n].child[i];
-                if (c < 0 || place[c] < 0 || places[place[c]].id == places[place[n]].id) continue;
-                if (m_sec.reached(stateOf(c), -m_opt.quietDistance)) continue;
-                auto events = m_labels[m_nodes[n].label[i]];
-                const int to = places[place[c]].id;
-                auto [at, added] = crossings.try_emplace({places[place[n]].id, to}, Crossing{m_layerOf[n], to});
-                if (!added && m_layerOf[n] > at->second.layer + 1) at->second.id = ++ids;
-                at->second.layer = m_layerOf[n];
-                events.push_back({EventKind::Route, at->second.id});
-                m_nodes[n].label[i] = labelOf(events);
+        for (auto& gaps : m_gaps) gaps = {};
+    }
+    int wallAbove(int layer, int q, Gap const& gap) const {
+        for (int n = m_layers[layer].begin; n < m_layers[layer].end; ++n) if (m_gaps[q][n].id == gap.id + 1) return m_gaps[q][n].wall;
+        return 0;
+    }
+
+    // Objects next to each other that do the same are one: whoever gets to one could as well have got to the other.
+    std::unordered_map<int, int> m_twins;
+    void findTwins() {
+        std::map<std::tuple<int, int, int>, std::vector<Object const*>> firsts; // by kind and place
+        for (Object const& o : m_sim.world->objects) {
+            const bool portal = (o.kind >= Kind::GravityUp && o.kind <= Kind::Cube) || o.kind == Kind::Ball || o.kind == Kind::SizeNormal || o.kind == Kind::SizeMini || o.kind == Kind::Ufo
+                || o.kind == Kind::Wave || o.kind == Kind::Robot || o.kind == Kind::Spider || o.kind == Kind::Swing || o.kind == Kind::GravityToggle || o.kind == Kind::Speed || o.kind == Kind::Dual || o.kind == Kind::Solo;
+            if (!portal && ((!isOrb(o.kind) && !isPad(o.kind)) || o.hasExit || o.change >= 0)) continue;
+            constexpr float cell = 150, player = 30;
+            const int cx = (int)std::floor(o.x / cell), cy = (int)std::floor(o.y / cell);
+            Object const* twin = nullptr;
+            for (int dx = -1; dx <= 1 && !twin; ++dx) for (int dy = -1; dy <= 1 && !twin; ++dy) {
+                auto it = firsts.find({(int)o.kind, cx + dx, cy + dy});
+                if (it == firsts.end()) continue;
+                // More than half of the places that touch one touch the other. Portals may also be put together to a longer one.
+                const float most = portal ? 1.f : .5f;
+                for (Object const* f : it->second) {
+                    const float ox = std::fabs(f->x - o.x) / (o.w + player), oy = std::fabs(f->y - o.y) / (o.h + player);
+                    if (std::min(ox, oy) < .5f && std::max(ox, oy) < most && f->flipped == o.flipped && f->speed == o.speed
+                        && f->reverse == o.reverse && f->dashAngle == o.dashAngle && f->noBounds == o.noBounds) { twin = f; break; }
+                }
             }
+            if (twin) { auto it = m_twins.find(twin->uid); m_twins[o.uid] = it != m_twins.end() ? it->second : twin->uid; }
+            if (!twin || portal) firsts[{(int)o.kind, cx, cy}].push_back(&o);
+            if (o.kind == Kind::Speed) m_forBoth.insert(o.uid);
         }
+    }
+    std::unordered_set<int> m_forBoth; // what works for both players, whoever touches it
+    Event canonical(Event e) const {
+        const bool second = e.id < 0;
+        int uid = second ? -e.id - 1 : e.id;
+        const bool both = m_forBoth.count(uid);
+        if (auto it = m_twins.find(uid); it != m_twins.end()) uid = it->second;
+        return {e.kind, second && !both ? -uid - 1 : uid};
     }
 
     // ---- 3b. listing the types -------------------------------------------------------------------
     // All states a play can be in between two events, as a bitmap over the states. Children always come after
     // their parents, so one pass over the bitmap collects them. Different beginnings that lead to the same
     // states share one set: the sets form a graph without cycles whose paths are the types of play.
-    struct Arc { uint32_t label; int target; double cost; };   // target kGoal: the play ends here
-    struct Set {
-        std::vector<int> entry;       // states right after the event that opened this set
+    // Two events in either order are the same type, so both orders lead on to one set. Only one of them is an arc, which
+    // knows the other: `via` is the set between them if they come the other way round, `both` the label of both at once.
+    struct Arc { uint32_t label; int target; double cost; int via = -1; uint32_t both = 0; }; // target kGoal: the play ends here
+    struct Flood {
+        int id = 0;
         int first = 0, size = 0;      // word at which the bitmap starts; number of states
         std::vector<uint64_t> bits;
         std::vector<int> before;      // states in earlier words
-        std::vector<Arc> arcs;
-        bool expanded = false;
-        double types = 0, rest = 0;   // number of ways to go on, cost of the cheapest one
 
         bool has(int n) const { const int w = (n >> 6) - first; return w >= 0 && w < (int)bits.size() && bits[w] >> (n & 63) & 1; }
         int indexOf(int n) const { const int w = (n >> 6) - first; return before[w] + std::popcount(bits[w] & ((1ull << (n & 63)) - 1)); }
@@ -808,6 +990,15 @@ private:
             for (size_t w = bits.size(); w-- > 0;) for (uint64_t b = bits[w]; b;) { const int i = 63 - std::countl_zero(b); b ^= 1ull << i; f(((first + (int)w) << 6) + i); }
         }
     };
+    struct Set {
+        std::vector<int> entry;       // states right after the event that opened this set
+        std::shared_ptr<Flood> flood;
+        std::vector<Arc> found, arcs; // as they are, and with the order of events left out
+        bool expanded = false, merged = false;
+        double types = 0, rest = 0;   // number of ways to go on, cost of the cheapest one
+        int size() const { return flood ? flood->size : 0; }
+    };
+    int m_floods = 0;
     std::deque<Set> m_sets;
     std::unordered_map<uint64_t, int> m_setIds;
     size_t m_flooded = 0;             // states visited while building sets
@@ -828,11 +1019,14 @@ private:
     }
 
     void expand(int id) {
-        Set& s = m_sets[id];
-        s.expanded = true;
-        s.first = s.entry.front() >> 6;
+        Set& set = m_sets[id];
+        if (set.expanded) return;
+        set.expanded = true; set.flood = std::make_shared<Flood>();
+        Flood& s = *set.flood;
+        s.id = ++m_floods;
+        s.first = set.entry.front() >> 6;
         auto add = [&](int n) { const size_t w = (n >> 6) - s.first; if (w >= s.bits.size()) s.bits.resize(w + 1); s.bits[w] |= 1ull << (n & 63); };
-        for (int n : s.entry) add(n);
+        for (int n : set.entry) add(n);
         std::unordered_map<uint32_t, std::vector<std::pair<int, int>>> exits; // label -> (layer, state after)
         bool finishes = false;
         for (size_t w = 0; w < s.bits.size(); ++w) {
@@ -872,7 +1066,78 @@ private:
             }
         }
         std::sort(arcs.begin(), arcs.end(), [](Arc const& a, Arc const& b) { return std::tie(a.cost, a.label, a.target) < std::tie(b.cost, b.label, b.target); });
-        s.arcs = std::move(arcs);
+        set.found = std::move(arcs);
+    }
+    uint64_t keyOf(uint32_t label) const { return pastOf(m_labels[label]); }
+
+    // Expands a set and lets the orders of any two events that can follow it come together again.
+    void open(int id) {
+        expand(id);
+        Set& s = m_sets[id];
+        if (s.merged) return;
+        s.merged = true; s.arcs = s.found;
+        const int count = (int)s.arcs.size();
+        if (count < 2 || count > 64) return;
+        std::vector<std::vector<Arc>> next(count);
+        std::vector<char> changed(count, 0), gone(count, 0);
+        std::vector<uint64_t> keys(count);
+        for (int i = 0; i < count; ++i) {
+            keys[i] = keyOf(s.arcs[i].label);
+            if (s.arcs[i].label && s.arcs[i].target != kGoal) { expand(s.arcs[i].target); next[i] = m_sets[s.arcs[i].target].found; }
+        }
+        auto find = [&](int i, uint32_t label, bool goal) { for (int k = 0; k < (int)next[i].size(); ++k) if (next[i][k].label == label && (next[i][k].target == kGoal) == goal) return k; return -1; };
+        for (int i = 0; i < count; ++i) for (int j = i + 1; j < count; ++j) for (bool goal : {false, true}) {
+            const uint32_t a = s.arcs[i].label, b = s.arcs[j].label;
+            if (!a || !b || a == b) continue;
+            const int one = find(i, b, goal), other = find(j, a, goal);
+            if (one < 0 && other < 0) continue;
+            int both = -1;
+            for (int k = 0; k < count && both < 0; ++k) if (s.arcs[k].label && !gone[k] && (s.arcs[k].target == kGoal) == goal && keys[k] == keys[i] + keys[j]) both = k;
+            if ((one < 0 || other < 0) && both < 0) continue;
+            Arc& stays = one >= 0 ? next[i][one] : next[j][other];
+            changed[one >= 0 ? i : j] = 1;
+            if (!goal) {
+                std::vector<int> entry = m_sets[stays.target].entry;
+                auto with = [&](int set) { entry.insert(entry.end(), m_sets[set].entry.begin(), m_sets[set].entry.end()); };
+                if (one >= 0 && other >= 0) with(next[j][other].target);
+                if (both >= 0) with(s.arcs[both].target);
+                std::sort(entry.begin(), entry.end());
+                entry.erase(std::unique(entry.begin(), entry.end()), entry.end());
+                stays.target = setOf(std::move(entry));
+            }
+            if (both >= 0) { stays.both = s.arcs[both].label; gone[both] = 1; }
+            if (one >= 0 && other >= 0) { stays.via = j; next[j].erase(next[j].begin() + other); changed[j] = 1; }
+        }
+        // Both at once, or one after the other but never the other way round.
+        for (int both = 0; both < count; ++both) if (s.arcs[both].label && !gone[both]) for (int i = 0; i < count && !gone[both]; ++i) if (i != both) for (Arc& a : next[i]) {
+            const bool goal = s.arcs[both].target == kGoal;
+            if (!a.label || a.both || (a.target == kGoal) != goal || keys[i] + keyOf(a.label) != keys[both]) continue;
+            if (!goal) {
+                std::vector<int> entry; auto const &x = m_sets[a.target].entry, &y = m_sets[s.arcs[both].target].entry;
+                std::set_union(x.begin(), x.end(), y.begin(), y.end(), std::back_inserter(entry));
+                a.target = setOf(std::move(entry));
+            }
+            a.both = s.arcs[both].label; gone[both] = changed[i] = 1;
+            break;
+        }
+        for (int i = count - 1; i >= 0; --i) if (changed[i]) { // later ones first: `via` always is one of them
+            uint64_t h = mix(0x5e75, (uint64_t)s.arcs[i].target);
+            for (Arc& a : next[i]) {
+                if (a.via >= 0) a.via = s.arcs[a.via].target;
+                for (uint64_t v : {(uint64_t)a.label, (uint64_t)(uint32_t)a.target, (uint64_t)(uint32_t)a.via, (uint64_t)a.both}) h = mix(h, v);
+            }
+            auto [it, added] = m_setIds.try_emplace(h, (int)m_sets.size());
+            if (added) {
+                Set copy = m_sets[s.arcs[i].target];
+                copy.found = std::move(next[i]); copy.arcs.clear(); copy.merged = false;
+                m_sets.push_back(std::move(copy));
+            }
+            s.arcs[i].target = it->second;
+            if (m_sets[it->second].found.empty()) gone[i] = 1;
+        }
+        size_t kept = 0;
+        for (int i = 0; i < count; ++i) if (!gone[i]) s.arcs[kept++] = s.arcs[i];
+        s.arcs.resize(kept);
     }
 
     // Counts the types without listing them: every set is worked out once, however many plays pass through it.
@@ -884,19 +1149,32 @@ private:
         for (int turn = 0; !stack.empty(); ++turn) {
             auto& [id, next] = stack.back();
             if ((turn & 63) == 0 && stopped()) return;
-            if (!m_sets[id].expanded) {
+            if (!m_sets[id].merged) {
                 if (m_sets.size() > kMostSets || m_flooded > kMostStates || m_words > kMostWords) { m_result.counted = false; stack.pop_back(); continue; } // counts as one
-                expand(id);
+                open(id);
             }
             Set& s = m_sets[id];
             done.resize(m_sets.size());
             while (next < s.arcs.size() && (s.arcs[next].target == kGoal || done[s.arcs[next].target])) ++next;
             if (next < s.arcs.size()) { const int target = s.arcs[next++].target; stack.push_back({target, 0}); continue; }
-            double types = 0, rest = 1e18;
-            for (auto const& a : s.arcs) {
-                types += a.target == kGoal ? 1 : m_sets[a.target].types;
+            double types = 0, rest = 1e18, twice = 0, most = 1;
+            auto after = [&](int set, uint32_t label) { // types that go on from there with `label`
+                double all = 0;
+                if (set != kGoal) for (auto const& b : m_sets[set].arcs) if (b.label == label) all += b.target == kGoal ? 1 : m_sets[b.target].types;
+                return all;
+            };
+            for (size_t i = 0; i < s.arcs.size(); ++i) {
+                Arc const& a = s.arcs[i];
+                const double here = a.target == kGoal ? 1 : m_sets[a.target].types;
+                types += here; most = std::max(most, here);
                 rest = std::min(rest, a.cost + (a.target == kGoal ? 0 : m_sets[a.target].rest));
+                if (!a.label) continue;
+                // The same two events in the other order, or the same object twice, are no other type.
+                if (const double again = after(a.target, a.label); again > 0) twice += std::min(again, here - again);
+                for (size_t k = i + 1; k < s.arcs.size(); ++k) if (Arc const& b = s.arcs[k]; b.label && b.label != a.label)
+                    if (const double one = after(a.target, b.label); one > 0) twice += std::min(one, after(b.target, a.label));
             }
+            types = std::max(most, types - std::max(0., twice));
             s.types = types; s.rest = rest; done[id] = 1;
             stack.pop_back();
         }
@@ -908,8 +1186,11 @@ private:
         std::shared_ptr<Stage> parent;
         int set = 0;                  // kGoal: the play is over
         uint32_t label = 0;           // the event that led here
+        int via = -1; uint32_t both = 0; // of the arc that led here
         double cost = 0, bound = 0;   // so far, and of the best type that starts like this
+        Past past; bool late = false;
     };
+    static uint64_t pastOf(std::vector<Event> const& type) { Past p; p.use(type); return p.all; }
     using StagePtr = std::shared_ptr<Stage>;
     struct Worse { bool operator()(StagePtr const& a, StagePtr const& b) const { return a->bound > b->bound; } };
     std::priority_queue<StagePtr, std::vector<StagePtr>, Worse> m_open;
@@ -919,6 +1200,16 @@ private:
     struct Tried { int failed = 0; bool passed = false; };
     std::unordered_map<uint64_t, Tried> m_tried;
     std::vector<StagePtr> m_skipped;
+    std::unordered_set<uint64_t> m_starts, m_found;    // beginnings and types seen so far
+    std::vector<StagePtr> m_later;                    // beginnings that differ from another one in the order only
+    std::unordered_map<uint64_t, std::vector<StagePtr>> m_others; // the same for whole types
+    void forget() { m_starts.clear(); m_found.clear(); m_later.clear(); m_others.clear(); }
+    // True for a type that was not there yet.
+    bool isNew(StagePtr const& s) {
+        if (m_found.insert(s->past.all).second) return true;
+        if (auto& others = m_others[s->past.all]; others.size() < 3) others.push_back(s);
+        return false;
+    }
     static uint64_t stepOf(Stage const& s) { return mix(mix(s.parent->set, s.label), (uint64_t)s.set); }
     bool hopeless(Stage const& s) const {
         if (m_tried.empty() || !s.parent) return false;
@@ -943,42 +1234,91 @@ private:
     // Finds the next types with the least to do, best first.
     void listTypes(size_t count, std::vector<StagePtr>& found) {
         size_t since = 0;             // stages opened since the last type was found
-        while (!m_open.empty() && found.size() < count) {
+        while ((!m_open.empty() || !m_later.empty()) && found.size() < count) {
+            if (m_open.empty()) { m_later.back()->late = true; m_open.push(std::move(m_later.back())); m_later.pop_back(); }
             StagePtr s = m_open.top(); m_open.pop();
             if (hopeless(*s) || (s->set == kGoal && doomed(s.get()))) { m_skipped.push_back(s); continue; }
-            if (s->set == kGoal) { found.push_back(s); continue; }
+            if (s->set == kGoal) { if (isNew(s)) found.push_back(s); continue; }
+            if (!s->late && !m_starts.insert(s->past.all).second) { m_later.push_back(s); continue; }
             if (stopped()) return;
             if (m_words > 2 * kMostWords) break;
             // Long sections have so many equally good beginnings that the end would never come into sight:
             // from time to time one of them is taken straight to the end.
             for (const bool dive = ++since > 3000; ;) {
-                if (!m_sets[s->set].expanded) expand(s->set);
+                open(s->set);
                 StagePtr on;
                 for (auto const& a : m_sets[s->set].arcs) {
                     auto c = std::make_shared<Stage>();
-                    c->parent = s; c->set = a.target; c->label = a.label; c->cost = s->cost + a.cost;
+                    c->parent = s; c->set = a.target; c->label = a.label; c->via = a.via; c->both = a.both; c->cost = s->cost + a.cost;
                     c->bound = c->cost + (a.target == kGoal ? 0 : m_sets[a.target].rest);
+                    c->past = s->past; c->past.use(m_labels[a.label]);
                     if (hopeless(*c)) { m_skipped.push_back(c); continue; }
                     if (dive && (!on || c->bound < on->bound)) std::swap(c, on);
                     if (c) m_open.push(c);
                 }
                 if (!on || stopped()) break;
-                if (on->set == kGoal) { found.push_back(on); since = 2900; break; }
+                if (on->set == kGoal) { if (isNew(on)) found.push_back(on); since = 2900; break; }
                 s = on;
             }
             if (!found.empty() && elapsed() > m_opt.maxSeconds / 2) break;
         }
     }
 
+    // The stages that a play with these labels goes through, null if there are none.
+    StagePtr chainOf(std::vector<uint32_t> const& labels, StagePtr from = nullptr, size_t i = 0) {
+        if (!from) from = std::make_shared<Stage>();
+        if (i == labels.size()) return from->set == kGoal ? from : nullptr;
+        if (from->set == kGoal) return nullptr;
+        auto along = [&](StagePtr const& s, Arc const& a) {
+            auto next = std::make_shared<Stage>();
+            next->parent = s; next->set = a.target; next->label = a.label; next->via = a.via; next->both = a.both;
+            next->past = s->past; next->past.use(m_labels[a.label]);
+            return next;
+        };
+        open(from->set);
+        const auto arcs = m_sets[from->set].arcs;
+        for (Arc const& a : arcs) if (a.label == labels[i]) if (auto end = chainOf(labels, along(from, a), i + 1)) return end;
+        for (Arc const& a : arcs) if (a.target != kGoal && a.label != labels[i]) { // the other way round, or both at once
+            const bool turned = i + 1 < labels.size() && a.label == labels[i + 1];
+            open(a.target);
+            const auto after = m_sets[a.target].arcs;
+            for (Arc const& b : after) if ((turned && b.label == labels[i] && b.via >= 0) || (b.both && b.both == labels[i]))
+                if (auto end = chainOf(labels, along(along(from, a), b), i + (b.both == labels[i] ? 1 : 2))) return end;
+        }
+        return nullptr;
+    }
+    // The line of states with the fewest inputs that is of this type.
+    StagePtr lineOf(StagePtr const& type, std::vector<char>& buttons) {
+        auto it = m_lines.find(type->past.all);
+        if (it == m_lines.end()) return nullptr;
+        std::vector<uint32_t> labels{m_nodes[it->second.node].label[it->second.input]}; // the last one also says that the play is over
+        for (int at = it->second.node; m_nodes[at].from >= 0; at = m_nodes[at].from)
+            if (const uint32_t label = m_nodes[m_nodes[at].from].label[m_nodes[at].via]) labels.push_back(label);
+        std::reverse(labels.begin(), labels.end());
+        buttonsOf(it->second, buttons);
+        return chainOf(labels);
+    }
+    // How much there is to do in a play: every input counts one, and the more the tighter it is.
+    static double toil(Group const& g) {
+        constexpr double kNoise = 5; // steps
+        double all = 0; int tick = 0; bool held = false; size_t e = 0;
+        for (auto const& in : g.inputs) {
+            for (; e < g.events.size() && g.eventTicks[e] < in.tick; ++e) all += 2 * (held && g.eventTicks[e] > tick && g.events[e].kind == EventKind::Jump); // jumps made by holding on
+            all += 1 - std::log(std::max(1e-9, std::erf(in.window() / 2. / (kNoise * std::sqrt(2.)))));
+            held = in.press; tick = in.tick;
+        }
+        return all;
+    }
+
     // Works out a play for the next types.
     void listGroups(int count) {
-        struct Try { StagePtr type; Group group; bool known = false; int got = 0; };
+        struct Try { StagePtr type; Group group; bool known = false; int got = 0; StagePtr line; std::vector<char> buttons; };
         std::deque<Try> tries; bool enough = false, futile = false;
         size_t done = 0; int good = 0;
         // Returns how many of `todo` were worked out before `until`.
         auto solveAll = [&](std::vector<Try*> const& todo, double until, bool hard) {
             size_t largest = 1;       // states of the biggest type; every thread holds one type in memory
-            for (Try* t : todo) { size_t n = 0; for (Stage const* s = t->type->parent.get(); s; s = s->parent.get()) n += m_sets[s->set].size; largest = std::max(largest, n); }
+            for (Try* t : todo) { size_t n = 0; for (Stage const* s = t->type->parent.get(); s; s = s->parent.get()) n += m_sets[s->set].size(); largest = std::max(largest, n); }
             const size_t most = std::clamp<size_t>(30'000'000 / largest, 1, std::clamp(std::thread::hardware_concurrency(), 1u, 16u));
             std::atomic<size_t> next{0}, finished{0};
             auto one = [&] {
@@ -986,6 +1326,7 @@ private:
                 if (i >= todo.size() || stopped() || (elapsed() > until && (hard || finished > 0))) return false;
                 Try& t = *todo[i];
                 t.known = solve(t.type, t.group, nullptr, hard, &t.got);
+                if (Group other; t.line && works(t.buttons) && solve(t.line, other, &t.buttons) && (!t.known || !t.group.exact || toil(other) < toil(t.group))) { t.group = std::move(other); t.known = true; }
                 ++finished;
                 return true;
             };
@@ -998,12 +1339,13 @@ private:
         };
         // Types whose play got lost are made up for by others, for as long as everything up to there took.
         double until = std::max<double>(m_opt.maxSeconds, elapsed() + 1); // the first ones are worked out in any case
-        while (good < count && !m_open.empty() && !stopped() && elapsed() < until) {
+        while (good < count && !(m_open.empty() && m_later.empty()) && !stopped() && elapsed() < until) {
             std::vector<StagePtr> found;
             listTypes(std::clamp(count - good, 4, 16), found); // few at a time, to learn from them
             if (found.empty()) break;
             std::vector<Try*> todo;
-            for (auto& f : found) { tries.push_back({std::move(f), {}}); todo.push_back(&tries.back()); }
+            for (auto& f : found) { tries.emplace_back().type = std::move(f); todo.push_back(&tries.back()); }
+            for (Try* t : todo) t->line = lineOf(t->type, t->buttons);
             done += solveAll(todo, m_opt.maxSeconds, false);
             // Merging players who are tired with those who are not has lost too much: `run` tries again without that.
             if ((futile = !good && tries.size() >= 32 && !m_strict && m_sim.clickCost > 0)) break;
@@ -1019,14 +1361,18 @@ private:
             if (elapsed() < most) listTypes(count - good, found);
             std::vector<Try*> lost;
             for (auto& t : tries) if (t.known && !t.group.exact && (int)lost.size() < count) lost.push_back(&t);
-            for (auto& f : found) { tries.push_back({std::move(f), {}}); lost.push_back(&tries.back()); }
+            for (size_t i = 0, all = lost.size(); i < all; ++i) if (auto it = m_others.find(lost[i]->type->past.all); it != m_others.end())
+                for (auto& other : it->second) found.push_back(std::move(other));
+            for (auto& f : found) { tries.emplace_back().type = std::move(f); lost.push_back(&tries.back()); }
             if (!lost.empty()) solveAll(lost, most, true);
         }
-        for (auto& t : tries) {
-            if (t.known && t.group.exact && (int)m_result.groups.size() < count) m_result.groups.push_back(std::move(t.group)); else m_result.unconfirmed += t.known;
-        }
-        m_result.complete = m_open.empty() && !stopped() && done == tries.size();
-        m_result.listed += (int)tries.size();
+        std::unordered_set<uint64_t> shown;
+        for (auto& t : tries) if (t.known && t.group.exact && (int)m_result.groups.size() < count && shown.insert(t.type->past.all).second) m_result.groups.push_back(std::move(t.group));
+        for (auto& t : tries) m_result.unconfirmed += t.known && !t.group.exact && shown.insert(t.type->past.all).second;
+        m_result.complete = m_open.empty() && m_later.empty() && !stopped() && done == tries.size();
+        m_result.listed += (int)m_found.size();
+        if (m_result.complete) m_result.types = (double)m_found.size();
+        m_result.types = std::max(m_result.types, (double)m_result.groups.size());
     }
 
     // Every state was simulated from one of the layer before (only click pauses are merged), so the states that reach the end stand for plays
@@ -1042,18 +1388,8 @@ private:
                 if (const uint32_t label = m_nodes[m_nodes[at].from].label[m_nodes[at].via]) labels.push_back(label);
             std::reverse(labels.begin(), labels.end());
             if (!seen.insert(labels).second) continue;
-            // The same type as a chain of sets.
-            auto stage = std::make_shared<Stage>(); bool fits = true;
-            for (size_t i = 0; i < labels.size() && fits; ++i) {
-                if (!m_sets[stage->set].expanded) expand(stage->set);
-                fits = false;
-                for (auto const& a : m_sets[stage->set].arcs) if (a.label == labels[i] && (a.target == kGoal) == (i + 1 == labels.size())) {
-                    auto next = std::make_shared<Stage>();
-                    next->parent = stage; next->set = a.target; next->label = a.label;
-                    stage = next; fits = true; break;
-                }
-            }
-            if (!fits) continue;
+            const StagePtr stage = chainOf(labels); // the same type as a chain of sets
+            if (!stage) continue;
             buttons.clear();
             for (int at = n, input = k;; input = m_nodes[at].via, at = m_nodes[at].from) {
                 buttons.insert(buttons.end(), m_layers[m_layerOf[at]].length, (char)input);
@@ -1063,7 +1399,7 @@ private:
             if (!works(buttons)) continue;
             Group g;
             if (!solve(stage, g, &buttons)) continue;
-            const bool known = std::any_of(m_result.groups.begin(), m_result.groups.end(), [&](Group const& o) { return o.type == g.type; });
+            const bool known = std::any_of(m_result.groups.begin(), m_result.groups.end(), [&](Group const& o) { return pastOf(o.type) == pastOf(g.type); });
             if (known) continue;
             m_result.groups.push_back(std::move(g));
             if (m_result.unconfirmed) --m_result.unconfirmed;
@@ -1072,11 +1408,14 @@ private:
 
     // ---- 4. a comfortable play for one type -------------------------------------------------------
     struct Vertex { double value = 0; int node; int next[2] = {kDead, kDead}; int8_t aim = -1; uint8_t length = 1, button = 0, hops = 0; }; // the small ones are copies of what the node says
-    static constexpr int kAfter = 1 << 30;        // marks a `next` that belongs to the stage after
+    // From bit kPlace on, a `next` says through which exit it leaves the stage, starting from 1; 0 if it does not.
+    static constexpr int kPlace = 29, kPlaceMask = (1 << kPlace) - 1;
     // One stage of a type, worked out. It depends only on what comes after it, so types that end alike share it.
     struct Part {
         Set const* set = nullptr;
-        std::shared_ptr<Part const> after;
+        struct Exit { uint32_t label; std::shared_ptr<Part const> to; }; // null: the goal; without a label: just by getting there
+        std::vector<Exit> exits;
+        bool ends() const { return std::any_of(exits.begin(), exits.end(), [](Exit const& e) { return !e.to; }); }
         std::vector<Vertex> vertices;             // in the order of the set
         int from = 0; std::vector<double> top;    // from layer `from` on: the best value there, here or in what comes after
         double topAt(int layer) const { return layer < from ? 0 : layer - from < (int)top.size() ? top[layer - from] : 0; }
@@ -1086,6 +1425,7 @@ private:
     size_t m_shared = 0;                          // vertices in m_parts
     // Types are worked out on several threads; everything marked thread_local is scratch space for one type.
     inline static thread_local std::vector<PartPtr> m_stages;
+    inline static thread_local std::vector<std::array<int, 3>> m_leads; // the stage behind every exit
     // A vertex of the type: its stage and its place there. kDead and kGoal stand for themselves.
     using Id = int64_t;
     static Id idOf(int stage, int place) { return (Id)stage << 32 | (uint32_t)place; }
@@ -1093,15 +1433,9 @@ private:
     static Vertex const& vertex(Id v) { return m_stages[v >> 32]->vertices[(uint32_t)v]; }
     static Id nextOf(Id v, int input) {
         const int to = vertex(v).next[input];
-        return to < 0 ? to : to & kAfter ? idOf(stageOf(v) + 1, to ^ kAfter) : idOf(stageOf(v), to);
+        return to < 0 ? to : idOf(to >> kPlace ? m_leads[stageOf(v)][(to >> kPlace) - 1] : stageOf(v), to & kPlaceMask);
     }
 
-    bool traced(uint64_t type, std::vector<char>& buttons) const {
-        auto it = m_lines.find(type);
-        if (it == m_lines.end()) return false;
-        buttonsOf(it->second, buttons);
-        return works(buttons);
-    }
     // Plays `buttons` and cuts them off at the end of the section.
     bool works(std::vector<char>& buttons) const {
         State s = m_sec.start; size_t used = 0;
@@ -1116,34 +1450,49 @@ private:
         std::vector<StagePtr> chain;
         for (StagePtr s = last; s; s = s->parent) chain.push_back(s);
         std::reverse(chain.begin(), chain.end());
-        const bool endsOnEvent = last->label != 0;           // the last event also crosses the finish
-        const int stages = (int)chain.size() - 1;            // the goal opens no stage
-        uint64_t type = 0;
-        for (int i = 1; i <= stages; ++i) if (chain[i]->label) type = mix(type, chain[i]->label);
-        for (int i = 1; i <= stages; ++i)
+        const int steps = (int)chain.size() - 1;             // the goal opens no stage
+        for (int i = 1; i <= steps; ++i)
             if (chain[i]->label) for (auto const& e : m_labels[chain[i]->label]) g.type.push_back(e);
 
-        m_expected.assign(1, 0);
-        for (int i = 1; i < stages; ++i) {
-            int count = m_expected.back();
-            for (auto const& e : m_labels[chain[i]->label]) count += e.kind != EventKind::Route;
-            m_expected.push_back(count);
+        // The stages one after the other. Where two events can also come the other way round, the stage between them then
+        // stands next to the usual one.
+        struct Way { uint32_t label; int to; };              // to -1: the goal
+        struct Place { int set, step, expected; std::vector<Way> ways; };
+        std::vector<Place> places; std::vector<int> at(steps + 1, -1), beside(steps + 1, -1);
+        auto objects = [&](uint32_t label) { int n = 0; for (auto const& e : m_labels[label]) n += e.kind != EventKind::Route; return n; };
+        for (int i = 0, expected = 0; i < steps; ++i) {
+            if (i) expected += objects(chain[i]->label);
+            at[i] = (int)places.size(); places.push_back({chain[i]->set, i, expected, {}});
+            if (i && chain[i + 1]->via >= 0) { beside[i] = (int)places.size(); places.push_back({chain[i + 1]->via, i, expected - objects(chain[i]->label) + objects(chain[i + 1]->label), {}}); }
         }
-
-        m_stages.assign(stages, nullptr);
-        uint64_t id = endsOnEvent;
-        for (int stage = stages - 1; stage >= 0; --stage) {
-            id = mix(mix(id, chain[stage]->set), chain[stage + 1]->label);
-            const bool ends = stage == stages - 1;
-            m_stages[stage] = partOf(id, m_sets[chain[stage]->set], ends ? nullptr : m_stages[stage + 1], chain[stage + 1]->label, ends, endsOnEvent);
+        for (int i = 0; i < steps; ++i) {
+            places[at[i]].ways.push_back({chain[i + 1]->label, at[i + 1]});
+            if (beside[i] >= 0) places[beside[i]].ways.push_back({chain[i]->label, at[i + 1]});
+            if (i + 1 < steps && beside[i + 1] >= 0) places[at[i]].ways.push_back({chain[i + 2]->label, beside[i + 1]});
+            if (i + 1 < steps && chain[i + 2]->both) places[at[i]].ways.push_back({chain[i + 2]->both, at[i + 2]});
+        }
+        const int stages = (int)places.size();
+        m_expected.assign(stages, 0); m_stages.assign(stages, nullptr); m_leads.assign(stages, {-1, -1, -1});
+        std::vector<uint64_t> ids(stages);
+        for (int i = stages - 1; i >= 0; --i) {
+            Place const& p = places[i];
+            m_expected[i] = p.expected;
+            std::vector<Part::Exit> exits;
+            ids[i] = mix(0x57a6e, (uint64_t)m_sets[p.set].flood->id);
+            for (size_t k = 0; k < p.ways.size(); ++k) {
+                m_leads[i][k] = p.ways[k].to;
+                exits.push_back({p.ways[k].label, p.ways[k].to < 0 ? nullptr : m_stages[p.ways[k].to]});
+                ids[i] = mix(mix(ids[i], p.ways[k].label), p.ways[k].to < 0 ? 1 : ids[p.ways[k].to]);
+            }
+            m_stages[i] = partOf(ids[i], m_sets[p.set], std::move(exits));
         }
         if (m_stages[0]->vertices.empty() || m_stages[0]->vertices[0].value <= 0) return false;
         const Id start = 0;
 
         std::vector<char> buttons;
         if (known) buttons = *known;
-        g.exact = known || (!hard && (play(m_sec.start, start, buttons) || traced(type, buttons))) || (hard && (play(m_sec.start, start, buttons) || beam(m_sec.start, start, buttons, 40) || beam(m_sec.start, start, buttons, 400)));
-        if (got) *got = g.exact ? stages : m_reached;
+        g.exact = known || (!hard && play(m_sec.start, start, buttons)) || (hard && (play(m_sec.start, start, buttons) || beam(m_sec.start, start, buttons, 40) || beam(m_sec.start, start, buttons, 400)));
+        if (got) *got = g.exact ? steps : places[m_reached].step;
         if (!g.exact) {
             for (int seen = m_lostAt; seen < (int)buttons.size() && !m_lostAt.compare_exchange_weak(seen, (int)buttons.size());) {}
             return true;
@@ -1175,7 +1524,7 @@ private:
     }
     // `most`: no state that a click can lead to is worth more.
     static void evaluate(Part const& part, Vertex& x, double most) {
-        auto valueOf = [](Part const& p, int to) { return to == kGoal ? 1.0 : to < 0 ? 0.0 : to & kAfter ? p.after->vertices[to ^ kAfter].value : p.vertices[to].value; };
+        auto valueOf = [](Part const& p, int to) { return to == kGoal ? 1.0 : to < 0 ? 0.0 : to >> kPlace ? p.exits[(to >> kPlace) - 1].to->vertices[to & kPlaceMask].value : p.vertices[to].value; };
         const int b = x.button;
         // Jumping on while the button is held is as much to do as another click.
         const double keep = valueOf(part, x.next[b]) * (x.hops >> b & 1 ? kEffort * kEffort : 1);
@@ -1194,7 +1543,7 @@ private:
             if (aim + left < enough) { x.value = faded(keep); x.aim = -1; return; }
             int to = at->next[b];
             if (to < 0) { if (to == kGoal) for (; j <= 2 * kReach; ++j) aim += noise()[j]; break; }
-            if (to & kAfter) { p = p->after.get(); to ^= kAfter; }
+            if (to >> kPlace) { p = p->exits[(to >> kPlace) - 1].to.get(); to &= kPlaceMask; }
             at = &p->vertices[to];
         }
         aim *= kEffort; // the play shown should do nothing unnecessary, but not depend on a single step for that
@@ -1203,21 +1552,22 @@ private:
         x.aim = (int8_t)(keep >= aim ? -1 : bestAt);
     }
 
-    // Works out the stage that is in `set` and is left by `leaves`, or finds it among those worked out before.
-    PartPtr partOf(uint64_t id, Set const& set, PartPtr after, uint32_t leaves, bool ends, bool endsOnEvent) {
+    // Works out the stage that is in `set` and is left through `exits`, or finds it among those worked out before.
+    PartPtr partOf(uint64_t id, Set const& set, std::vector<Part::Exit>&& exits) {
+        Flood const& flood = *set.flood;
         {
             std::lock_guard lock(m_partsMutex);
             if (auto it = m_parts.find(id); it != m_parts.end()) return it->second;
         }
         auto made = std::make_shared<Part>();
         Part& part = *made;
-        part.set = &set; part.after = std::move(after); part.vertices.resize(set.size);
+        part.set = &set; part.exits = std::move(exits); part.vertices.resize(flood.size);
         part.from = m_layerOf[set.entry.front()];
         part.top.assign(m_layers.size() + 1 - part.from, 0);
-        for (size_t i = 0; i < part.top.size() && part.after; ++i) part.top[i] = part.after->topAt(part.from + (int)i);
+        for (auto const& e : part.exits) if (e.to) for (size_t i = 0; i < part.top.size(); ++i) part.top[i] = std::max(part.top[i], e.to->topAt(part.from + (int)i));
         int layer = -1; double most = 0;
-        int v = set.size;
-        set.eachBackwards([&](int n) {
+        int v = flood.size;
+        flood.eachBackwards([&](int n) {
             Vertex& x = part.vertices[--v];
             x.node = n;
             Link const& node = m_links[n];
@@ -1227,14 +1577,12 @@ private:
                 const int c = node.child[k];
                 if (c == kDead) continue;
                 int to = kDead; double value = 0;
-                if (!node.label[k]) {
-                    if (c == kGoal) { if (ends && !endsOnEvent) { to = kGoal; value = 1; } }
-                    else { to = set.indexOf(c); value = part.vertices[to].value; }
-                } else if (node.label[k] == leaves) {
-                    if (c == kGoal) { if (ends) { to = kGoal; value = 1; } }
-                    else if (!ends && std::binary_search(part.after->set->entry.begin(), part.after->set->entry.end(), c)) {
-                        to = part.after->set->indexOf(c); value = part.after->vertices[to].value; to |= kAfter;
-                    }
+                if (!node.label[k] && c != kGoal) { to = flood.indexOf(c); value = part.vertices[to].value; }
+                else for (size_t e = 0; e < part.exits.size(); ++e) if (auto const& exit = part.exits[e]; exit.label == node.label[k] && (c == kGoal) == !exit.to) {
+                    if (c == kGoal) { to = kGoal; value = 1; break; }
+                    if (!exit.to->set->flood->has(c)) continue;
+                    const int place = exit.to->set->flood->indexOf(c);
+                    if (const double there = exit.to->vertices[place].value; there > value) { value = there; to = place | (int)(e + 1) << kPlace; }
                 }
                 if (value > 0) { x.next[k] = to; open = true; } // never towards a state that is lost for this type
             }
@@ -1249,9 +1597,9 @@ private:
             top = std::max(top, x.value);
         });
         std::lock_guard lock(m_partsMutex);
-        if (m_shared + set.size > kMostShared) { m_parts.clear(); m_shared = 0; }
+        if (m_shared + flood.size > kMostShared) { m_parts.clear(); m_shared = 0; }
         auto [it, added] = m_parts.try_emplace(id, std::move(made));
-        if (added) m_shared += set.size;
+        if (added) m_shared += flood.size;
         return it->second;
     }
     static constexpr size_t kMostShared = 20'000'000;
@@ -1268,7 +1616,7 @@ private:
         if (at < 0 || m_layers[at].tick != tick) return -1;
         Layer const& l = m_layers[at];
         const double rank = rankOf(s);
-        Part const& part = *m_stages[stage];
+        Part const& part = *m_stages[stage]; Flood const& flood = *part.set->flood;
         Id best = -1; double bestScore = 1e9;
         // The best state up to `reach` cells away.
         auto find = [&](Layer::Range in, int64_t y, int64_t v, int reach, double penalty) {
@@ -1277,8 +1625,8 @@ private:
             for (; it != end && it->y <= y + reach; ++it) {
                 if (std::abs(it->v - v) > reach) continue;
                 const double score = penalty + std::fabs(it->rank - rank);
-                if (score >= bestScore || !part.set->has(it->node)) continue;
-                const int place = part.set->indexOf(it->node);
+                if (score >= bestScore || !flood.has(it->node)) continue;
+                const int place = flood.indexOf(it->node);
                 if (part.vertices[place].value > 0) { bestScore = score; best = idOf(stage, place); }
             }
         };
@@ -1352,8 +1700,7 @@ private:
             }
             const int stage = stageOf(next), tick = l.tick + l.length;
             Id real = lookup(s, tick, stage);
-            if (real < 0 && stage > 0) real = lookup(s, tick, stage - 1);
-            if (real < 0 && stage + 1 < (int)m_stages.size()) real = lookup(s, tick, stage + 1);
+            for (int d : {-1, 1, -2, 2}) if (real < 0 && stage + d >= 0 && stage + d < (int)m_stages.size()) real = lookup(s, tick, stage + d);
             at = real >= 0 ? real : next;
         }
         return true;
@@ -1418,7 +1765,7 @@ private:
                 n.history = (int)steps.size() - 1;
                 const int stage = stageOf(it.vertex);
                 if (m_sec.reached(n.s)) {
-                    if (stage < (int)m_stages.size() - 1) continue;
+                    if (!m_stages[stage]->ends()) continue;
                     trace(n.history); m_end = {n.s, -1, 0};
                     return true;
                 }
@@ -1478,7 +1825,7 @@ private:
             StepInfo info;
             m_sim.step(s, buttons[i], m_sec.startTick + (int)i, &info);
             int count = m_counts.back(); const bool quiet = m_sec.reached(s, -m_opt.quietDistance);
-            for (int e = 0; e < info.count; ++e) { g.events.push_back(info.events[e]); g.eventTicks.push_back((int)i); count += !quiet && definesType(info.events[e].kind); }
+            for (int e = 0; e < info.count; ++e) { g.events.push_back(info.events[e]); g.eventTicks.push_back((int)i); count += !quiet && defines(info.events[e]); }
             m_counts.push_back(count);
             point(s, info.transitions);
             m_states.push_back(s);
@@ -1492,7 +1839,10 @@ private:
         m_stageAt.resize(m_states.size());
         for (size_t i = from; i < m_states.size(); ++i) {
             if (const int at = layerAt((int)i); m_layers[at].tick == (int)i && lookup(m_states[i], (int)i, stage) < 0)
-                for (int up = stage + 1; up < std::min(stage + 4, (int)m_stages.size()); ++up) if (lookup(m_states[i], (int)i, up) >= 0) { stage = up; break; }
+                {
+                    for (int up = stage + 1; up < std::min(stage + 6, (int)m_stages.size()); ++up) if (lookup(m_states[i], (int)i, up) >= 0) { stage = up; break; }
+                    while (stage + 1 < (int)m_stages.size() && m_expected[stage] < m_counts[i]) ++stage; // out of sight for a while
+                }
             m_stageAt[i] = stage;
         }
     }
@@ -1518,7 +1868,7 @@ private:
                 const int from = (int)buttons.size();
                 std::vector<char> rest, more = buttons;
                 bool found = false;
-                for (int d : {0, 1, -1}) {
+                for (int d : {0, 1, -1, 2, -2}) {
                     const int stage = m_stageAt.back() + d; const Id v = stage < 0 || stage >= (int)m_stages.size() ? -1 : lookup(m_states.back(), from, stage);
                     if (v < 0) continue;
                     rest.clear();
@@ -1552,9 +1902,24 @@ private:
             measureOne(buttons, g, k);
             done.resize(k); done.push_back(g.inputs[k]);
             const InputTiming in = g.inputs[k];
-            const int middle = in.tick + (in.late - in.early) / 2;
-            if (std::min(in.tick, middle) < fixed || std::abs(middle - in.tick) < 3) continue;
-            auto moved = moveInput(buttons, in, middle, 0, kAhead, false);
+            int middle = in.tick + (in.late - in.early) / 2;
+            // To the middle of its window, or half the way, as long as that needs no other inputs later on.
+            std::vector<char> moved;
+            // Best with all others as they are, or together with the next one, so that a tap stays a tap.
+            const int length = k + 1 < g.inputs.size() ? g.inputs[k + 1].tick - in.tick : 0;
+            for (int tries = 0; tries < 6 && moved.empty(); ++tries) {
+                if (tries == 3) middle = (in.tick + middle) / 2;
+                const int from = std::min(in.tick, middle), by = middle - in.tick;
+                if (from < fixed || std::abs(by) < 3) break;
+                if (tries % 3 < 2) {
+                    const int next = tries % 3 * by; // of the next input
+                    if (length ? by >= length + next || (k + 2 < g.inputs.size() && g.inputs[k + 1].tick + next >= g.inputs[k + 2].tick) : next || middle >= (int)buttons.size()) continue;
+                    moved = withMoved(buttons, in, middle, next);
+                    if (!rejoins(moved, from, std::max(in.tick, middle) + (next ? length : 0), true)) moved.clear();
+                } else moved = moveInput(buttons, in, middle, 0, kAhead, false);
+                const int to = (int)std::min(moved.size(), buttons.size());
+                if (!moved.empty() && effort(moved, from, to) > effort(buttons, from, to)) moved.clear();
+            }
             if (moved.empty()) continue;
             std::vector<char> before = buttons;
             const size_t from = std::min(in.tick, middle);
@@ -1571,6 +1936,38 @@ private:
         if (!g.steps) g.steps = (int)buttons.size();
     }
 
+    // The play with one input moved, and the next one by `next` steps. All others are left as they are.
+    static std::vector<char> withMoved(std::vector<char> buttons, InputTiming const& in, int at, int next = 0) {
+        int turn = in.tick;
+        while (turn < (int)buttons.size() && (bool)buttons[turn] == in.press) ++turn;
+        for (int t = turn + std::min(next, 0); t < turn; ++t) buttons[t] = !in.press;
+        for (int t = turn; t < std::min(turn + next, (int)buttons.size()); ++t) buttons[t] = in.press;
+        for (int t = in.tick; t < at; ++t) buttons[t] = !in.press;
+        for (int t = at; t <= std::max(at, in.tick - 1); ++t) buttons[t] = in.press;
+        return buttons;
+    }
+    // Whether such a play, changed between two steps, comes back to where it was. `tired`: also within the click limit.
+    bool rejoins(std::vector<char> const& buttons, int from, int last, bool tired) const {
+        auto alike = [](Player const& a, Player const& b) {
+            return std::fabs(a.x - b.x) < 0.5f && std::fabs(a.y - b.y) < 0.5f && std::fabs(a.vy - b.vy) < 0.1 && a.mode == b.mode && a.flipped == b.flipped && a.mini == b.mini && a.speed == b.speed
+                && a.button == b.button && a.grounded == b.grounded && a.dashing == b.dashing;
+        };
+        int t = from, count = m_counts[t];
+        State s = m_states[t];
+        if (!tired) s.p1.strain = s.p1.wait = 0;
+        for (const int end = tired ? (int)buttons.size() : std::min<int>(last + kTps, (int)buttons.size()); t < end; ++t) {
+            State const& was = m_states[t];
+            if (t > last && alike(s.p1, was.p1) && s.dual == was.dual && (!s.dual || alike(s.p2, was.p2)) && s.acts.count == was.acts.count) {
+                if (count != m_counts[t]) return false;
+                if (!tired || (s.p1.strain <= was.p1.strain && s.p1.wait <= was.p1.wait)) return true;
+            }
+            StepInfo info; m_sim.step(s, buttons[t], m_sec.startTick + t, &info);
+            if (s.dead()) return false;
+            if (m_sec.reached(s)) return tired && t + 1 == end && count == m_counts.back();
+            if (!m_sec.reached(s, -m_opt.quietDistance)) for (int e = 0; e < info.count; ++e) count += defines(info.events[e]);
+        }
+        return tired && count == m_counts.back() && alike(s.p1, m_states.back().p1);
+    }
     // The same play with one input moved and everything after it planned again; empty if it fails. With `ahead`,
     // that many steps after the move are enough.
     // `mend`: also if that takes a wider search.
@@ -1581,7 +1978,7 @@ private:
         std::vector<char> out(buttons.begin(), buttons.begin() + t), rest;
         auto run = [&](bool b) {
             StepInfo info; m_sim.step(s, b, m_sec.startTick + t, &info); out.push_back(b); ++t;
-            if (!m_sec.reached(s, -m_opt.quietDistance)) for (int e = 0; e < info.count; ++e) count += definesType(info.events[e].kind);
+            if (!m_sec.reached(s, -m_opt.quietDistance)) for (int e = 0; e < info.count; ++e) count += defines(info.events[e]);
             return !s.dead() && !m_sec.reached(s);
         };
         while (t < to) if (!run(!in.press)) return {};
@@ -1621,6 +2018,7 @@ private:
             InputTiming& in = g.inputs[k];
             const int lo = k ? g.inputs[k - 1].tick + 1 : 0;
             auto works = [&](int at) {
+                if (rejoins(withMoved(buttons, in, at), std::min(at, in.tick), std::max(at, in.tick), false)) return true;
                 // State just before the earlier of the two timings, then hold until `at`.
                 int t = std::min(at, in.tick);
                 State s = m_states[t];
@@ -1638,7 +2036,7 @@ private:
                 }
                 auto joins = [&](State const& from, int at, bool close) {
                     const int around = stageAt[std::min<size_t>(at, stageAt.size() - 1)];
-                    for (int d : {0, 1, -1}) {
+                    for (int d : {0, 1, -1, 2, -2}) {
                         int stage = around + d;
                         if (stage < 0 || stage >= (int)m_stages.size()) continue;
                         const Id v = lookup(from, at, stage, close);
@@ -1677,7 +2075,7 @@ private:
                 do { m_sim.step(s, in.press, m_sec.startTick + t); ++t; if (s.dead() || m_sec.reached(s)) return false; }
                 while (t < m_layers.back().tick && m_layers[layerAt(t)].tick != t);
                 const int around = stageAt[std::min<size_t>(t, stageAt.size() - 1)];
-                for (int d : {0, 1, -1}) if (around + d >= 0 && around + d < (int)m_stages.size() && lookup(s, t, around + d, false) >= 0) return true;
+                for (int d : {0, 1, -1, 2, -2}) if (around + d >= 0 && around + d < (int)m_stages.size() && lookup(s, t, around + d, false) >= 0) return true;
                 return false;
             };
             auto reach = [&](int way, int most) {

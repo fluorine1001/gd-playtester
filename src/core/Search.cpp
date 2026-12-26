@@ -148,9 +148,9 @@ uint64_t otherwise(Player const& p, uint64_t h, int dx) {
         flags |= (uint64_t)p.robotReleased << 17 | (uint64_t)(p.robotReleased ? 0 : p.robotTime * 40) << 20;
     h = mix(h, flags);
     h = mix(h, (uint64_t)(int64_t)p.floor * 4096 + (p.grounded ? p.surface : 0));
-    int recent = 0; // order does not matter
-    for (int u : p.used) recent += u * 7919;
-    return mix(h, (uint64_t)recent);
+    uint32_t recent = 0; // order does not matter
+    for (int u : p.used) recent += (uint32_t)u * 7919;
+    return mix(h, (uint64_t)(int64_t)(int32_t)recent);
 }
 
 // Orders the states of one cell; the two extremes of every cell are kept.
@@ -1554,7 +1554,7 @@ private:
             const InputTiming in = g.inputs[k];
             const int middle = in.tick + (in.late - in.early) / 2;
             if (std::min(in.tick, middle) < fixed || std::abs(middle - in.tick) < 3) continue;
-            auto moved = moveInput(buttons, in, middle, 0, kAhead);
+            auto moved = moveInput(buttons, in, middle, 0, kAhead, false);
             if (moved.empty()) continue;
             std::vector<char> before = buttons;
             const size_t from = std::min(in.tick, middle);
@@ -1573,7 +1573,8 @@ private:
 
     // The same play with one input moved and everything after it planned again; empty if it fails. With `ahead`,
     // that many steps after the move are enough.
-    std::vector<char> moveInput(std::vector<char> const& buttons, InputTiming const& in, int to, int holdUntil = 0, int ahead = 1 << 29) {
+    // `mend`: also if that takes a wider search.
+    std::vector<char> moveInput(std::vector<char> const& buttons, InputTiming const& in, int to, int holdUntil = 0, int ahead = 1 << 29, bool mend = true) {
         int t = std::min(in.tick, to);
         State s = m_states[t];
         int count = m_counts[t];
@@ -1591,7 +1592,7 @@ private:
             const Id v = lookup(s, t, stage);
             if (v < 0) continue;
             rest.clear();
-            if (!play(s, v, rest, ahead)) continue;
+            if (!(mend ? play(s, v, rest, ahead) : follow(s, v, rest, ahead))) continue;
             out.insert(out.end(), rest.begin(), rest.end());
             return out;
         }

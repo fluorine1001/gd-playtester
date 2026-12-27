@@ -474,8 +474,7 @@ private:
             if (cur.begin == cur.end || cur.tick > 3 * expected + 60 * kTps) break;
             if ((int)m_nodes.size() > 2 * m_opt.maxNodes) { // a known way is followed to its end, with less around it
                 m_result.coarse = true;
-                if (m_guides.empty()) break;
-                fewer = std::min(fewer * 2, 1 << 12); room = std::max(room, (int)m_nodes.size() + m_opt.maxNodes / 8);
+                fewer = std::min(fewer * 2, 1 << 12); room = (int)m_nodes.size() + m_opt.maxNodes / 8;
             }
             Layer next; next.begin = cur.end; next.tick = cur.tick + cur.length;
             const int level = zoomAt(next.tick), most = std::max(16, std::min(usual << 2 * level, 4 * m_opt.maxLayer) / fewer);
@@ -591,6 +590,13 @@ private:
                 m_crew.run(total, 512, [&](int a, int b) { for (int i = a; i < b; ++i) if (outcomes[i].fate == Outcome::Lives) outcomes[i].key = stateKey(states[i], scale, next.tick); });
                 goto again;
             }
+            if (const int size = (int)fresh.size(); size > 4 * most) { // even the coarsest cells are too many: only some of them go on
+                const int each = (size + 4 * most - 1) / (4 * most);
+                for (Cell& c : cells) c.low = c.low % each ? kDead : c.low / each, c.high = c.high % each ? kDead : c.high / each;
+                for (int c = 0; c * each < size; ++c) fresh[c] = fresh[c * each];
+                fresh.resize((size + each - 1) / each);
+                m_result.coarse = true;
+            }
             pinned.clear();
             for (size_t g = 0; g < m_guides.size(); ++g) if (const int n = m_guideAt[t][g]; n >= 0) {
                 const int i = 2 * (n - cur.begin) + guideInput(g, cur.tick);
@@ -599,9 +605,14 @@ private:
                 fresh.push_back({i, outcomes[i].strain, outcomes[i].wait});
             }
             m_nodes.resize(next.begin + fresh.size()); m_layerOf.resize(m_nodes.size(), t + 1);
-            auto childOf = [&](Outcome const& o) { Cell const& c = cells[o.cell]; return o.rank - c.lowRank <= c.highRank - o.rank ? c.low : c.high; };
-            if (!m_strict) for (int i = 0; i < total; ++i) if (Outcome const& o = outcomes[i]; o.fate == Outcome::Lives) {
-                Fresh& f = fresh[childOf(o)];
+            auto childOf = [&](Outcome const& o) {
+                Cell const& c = cells[o.cell];
+                const bool low = o.rank - c.lowRank <= c.highRank - o.rank;
+                const int first = low ? c.low : c.high;
+                return first >= 0 ? first : low ? c.high : c.low;
+            };
+            if (!m_strict) for (int i = 0; i < total; ++i) if (Outcome const& o = outcomes[i]; o.fate == Outcome::Lives) if (const int c = childOf(o); c >= 0) {
+                Fresh& f = fresh[c];
                 f.strain = std::min(f.strain, o.strain); f.wait = std::min(f.wait, o.wait);
             }
             m_crew.run((int)fresh.size(), 256, [&](int a, int b) {
@@ -614,7 +625,7 @@ private:
                 }
             });
             m_crew.run(total / 2, 512, [&](int a, int b) {
-                for (int i = 2 * a; i < 2 * b; ++i) if (outcomes[i].fate == Outcome::Lives) m_nodes[cur.begin + i / 2].child[i & 1] = next.begin + childOf(outcomes[i]);
+                for (int i = 2 * a; i < 2 * b; ++i) if (outcomes[i].fate == Outcome::Lives) { const int c = childOf(outcomes[i]); m_nodes[cur.begin + i / 2].child[i & 1] = c >= 0 ? next.begin + c : kDead; }
             });
             for (auto [i, c] : pinned) m_nodes[cur.begin + i / 2].child[i & 1] = next.begin + c;
             if (!m_guides.empty()) {

@@ -45,7 +45,7 @@ struct SearchOptions {
     int maxGroups = 60;
     int maxLayer = 4000;        // states kept per step before merging gets coarser
     int minLayer = 250;         // the same for long sections, which share `maxNodes`
-    int maxNodes = 8'000'000;
+    int maxNodes = 4'000'000;
     long long maxWork = 40'000'000; // states tried in total, including the second looks at tight spots
     double maxSeconds = 0;      // time for the search; 0 = 30 seconds and as long as the section takes to play
     int flyingStep = 4;         // steps an input is held at least while searching ship/swing parts

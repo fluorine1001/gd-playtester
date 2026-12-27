@@ -115,6 +115,7 @@ public:
     bool sawsByMiddle = false;           // the level's "fix radius collision"
     bool clicksChange = false;           // filled in by build: there are such triggers
     std::vector<Change> changes;
+    bool restricted = false;             // filled in by build: there are areas the user has ruled out
     bool revisits = false;               // filled in by build: the player may come back to an object already used
     std::vector<Object> headBlocks;      // filled in by build, by x: they matter before any solid is looked at
     template <class F> void headsNear(float x, float half, F&& f) const {
@@ -301,6 +302,8 @@ public:
     void step(State& s, bool button, int tick, StepInfo* info = nullptr) const;
     // What comes before a step: clicks are counted, and the button may not get through. False if that ends the play.
     bool press(State& s, bool& button, int tick) const;
+    // An area the user has ruled out and that one of the players touches; 0 if there is none.
+    int forbidden(State const& s, int tick) const;
     // Floor and ceiling a portal at height y creates for a mode.
     static void corridor(Player& p, float portalY, bool noBounds, bool dual);
 

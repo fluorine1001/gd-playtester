@@ -42,6 +42,7 @@ void Prover::load(int play) {
     m_end = g.steps;
     m_plan.clear();
     for (size_t t = 1; t < g.path.size(); ++t) m_plan.push_back(g.path[t].button);
+    if (m_options.asTheyAre) return;
     plan(0, m_section.start);
     // Where others have died in the meantime, this one does not have to try.
     for (int k = 0; k < 6 && (int)m_planned.size() <= m_end; ++k) {
@@ -173,6 +174,16 @@ void Prover::follow(State& model, State const& seen) const {
 }
 
 bool Prover::button(int tick, State const& seen, uint8_t locks) {
+    if (m_options.asTheyAre) {
+        auto& r = m_results[m_now];
+        if (!tick) { m_flown.clear(); ++r.flights; r.flown = true; }
+        m_flown.push_back(seen);
+        if (tick < (int)m_plays[m_now].path.size()) {
+            auto const& p = m_plays[m_now].path[tick];
+            r.drift = std::max({r.drift, std::fabs(p.x - seen.p1.worldX()), std::fabs(p.y - seen.p1.worldY())});
+        }
+        return tick < (int)m_plan.size() && m_plan[tick];
+    }
     State model;
     const int now = m_section.startTick + tick;
     const bool other = (m_world.lockAt(now) & 3) != locks;
@@ -235,7 +246,7 @@ bool Prover::escape(int tick) {
 void Prover::died(State const& seen, Object const* killer) {
     auto& r = m_results[m_now];
     r.diedAt = (int)m_flown.size();
-    if (m_flown.empty()) { m_waits = false; return; }
+    if (m_flown.empty() || m_options.asTheyAre) { m_waits = false; return; }
     const State last = m_flown.back();
     // Does the simulation know that this kills?
     State s = last; StepInfo info;

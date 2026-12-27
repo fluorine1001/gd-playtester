@@ -35,9 +35,9 @@ static Level level(Mode mode) {
     return l;
 }
 
-struct Game { World world; Physics physics; double push = 0; };
+struct Real { World world; Physics physics; double push = 0; };
 
-static bool survives(Game const& game, Section const& section, Group const& g) {
+static bool survives(Real const& game, Section const& section, Group const& g) {
     Simulator sim(game.world); sim.physics = game.physics; sim.clickCost = 0;
     State s = section.start;
     for (int t = 0; t < g.steps; ++t) { if (!s.p1.grounded) s.p1.vy += game.push; sim.step(s, g.path[t + 1].button, section.startTick + t); if (s.dead()) return false; }
@@ -46,11 +46,12 @@ static bool survives(Game const& game, Section const& section, Group const& g) {
 
 struct Outcome { int plays = 0, before = 0, passed = 0, changed = 0, wrong = 0; };
 
-static Outcome run(Level const& l, Game const& game) {
+static Outcome run(Level const& l, Real const& game, bool asTheyAre = false) {
     Simulator plan(l.world), real(game.world);
     real.physics = game.physics; real.clickCost = 0;
     const auto found = findPlays(plan, l.section);
-    Prover prover(l.world, plan.physics, l.section, plan.clickCost, found.groups);
+    Prover::Options options; options.asTheyAre = asTheyAre;
+    Prover prover(l.world, plan.physics, l.section, plan.clickCost, found.groups, options);
     for (int flights = 0; prover.next() >= 0 && flights < 1000; ++flights) {
         State s = l.section.start;
         for (int t = 0;; ++t) {
@@ -82,17 +83,17 @@ int main() {
     int total = 0, before = 0, passed = 0;
     for (Mode mode : {Mode::Cube, Mode::Ship, Mode::Ufo, Mode::Wave, Mode::Ball}) {
         const Level l = level(mode);
-        struct Case { const char* name; std::function<void(Game&)> change; };
+        struct Case { const char* name; std::function<void(Real&)> change; };
         const Case cases[] = {
-            {"same", [](Game&) {}},
-            {"gravity", [](Game& g) { for (float& v : g.physics.gravity) v *= 1.01f; }},
-            {"jump", [](Game& g) { for (float& v : g.physics.jump) v *= 0.99f; }},
-            {"push", [](Game& g) { g.push = 0.004; }},
-            {"larger", [](Game& g) { for (auto& o : g.world.objects) if (o.kind == Kind::Hazard) { o.w += 4; o.h += 4; } }},
-            {"unseen", [](Game& g) { Object o; o.uid = 900; o.kind = Kind::Hazard; o.x = 640; o.y = 100; o.w = 10; o.h = 20; g.world.objects.push_back(o); }},
+            {"same", [](Real&) {}},
+            {"gravity", [](Real& g) { for (float& v : g.physics.gravity) v *= 1.01f; }},
+            {"jump", [](Real& g) { for (float& v : g.physics.jump) v *= 0.99f; }},
+            {"push", [](Real& g) { g.push = 0.004; }},
+            {"larger", [](Real& g) { for (auto& o : g.world.objects) if (o.kind == Kind::Hazard) { o.w += 4; o.h += 4; } }},
+            {"unseen", [](Real& g) { Object o; o.uid = 900; o.kind = Kind::Hazard; o.x = 640; o.y = 100; o.w = 10; o.h = 20; g.world.objects.push_back(o); }},
         };
         for (auto const& c : cases) {
-            Game game{l.world, {}, 0};
+            Real game{l.world, {}, 0};
             c.change(game); game.world.build();
             const Outcome o = run(l, game);
             printf("%-6s %-8s plays %2d, got through %2d, now %2d, changed %2d\n", modeName(mode), c.name, o.plays, o.before, o.passed, o.changed);
@@ -100,6 +101,8 @@ int main() {
             CHECK(!o.wrong, "%d plays count as working but die", o.wrong);
             CHECK(o.passed >= o.before, "working plays were lost");
             if (c.name == std::string("same")) CHECK(o.passed == o.plays && !o.changed, "plays that work were changed");
+            const Outcome once = run(l, game, true); // nothing is repaired, and nothing gets lost
+            CHECK(once.passed == o.before && !once.changed && !once.wrong, "flown differently from what was found");
             total += o.plays; before += o.before; passed += o.passed;
         }
     }

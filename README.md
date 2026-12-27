@@ -11,10 +11,10 @@ play through a part of a level, lets you watch each one, and rates how hard it i
    the start position object of the editor; Y counts from the ground.
 2. Type the end percentage, or pause there and press **Set here** next to *End*.
 3. **Analyze.** The game flies through the part once to record moving objects, and once more for every trigger
-   orb and touch trigger to see what it does. Then the search runs. At last every play found is flown in the game
-   itself, as fast as the computer allows. Where the game does something else than the simulation, the inputs are
-   put right; plays that do not get through are left out. Pausing and pressing **Stop** ends this early. (Mod
-   settings: *Try plays in the game*.)
+   orb and touch trigger to see what it does, and once with the button going up and down, to compare the physics
+   with. Then the search runs, and the game's own functions work out every step of it (see *The game's physics*). The
+   game stays paused meanwhile. At last every play found is flown once more like any other attempt; what does not get
+   through is left out. (Mod settings: *Search with the game's physics*, *Try plays in the game*.)
 4. Pick a type on the left. **Play** shows it in the game. Green ones got through in the game; **Check all**
    flies them all again at a speed one can watch.
 5. If there is no way through, the window says where every play ends, at which object, and whether it is only a
@@ -91,7 +91,9 @@ area closes them.
 
   The play shown for a type is the one with the least superfluous input, and every input is put in the middle of its
   timing window where that costs no other input.
-* **Prove** - flies the plays in the game. The simulated player follows the real one; when they come apart, the next
+* **Game** - the game's own physics in place of **Sim**, see below. The search threads hand in what they want to try.
+* **Prove** - flies the plays in the game. Plays found with the game's physics are only flown, not changed. For those
+  that the simulation has found: the simulated player follows the real one; when they come apart, the next
   second is looked at from there and the inputs lead back to the planned way, with the same orbs and portals. A death
   the simulation did not expect makes that place deadly for all plays, and the inputs before it change. If nothing gets
   through, the search runs once more with those places. The flights that went differently are saved in the report.
@@ -319,13 +321,30 @@ about ten times as likely as another. The window shows for each type how many pl
 Only types that the search has listed can take part. A wall that is drawn but not solid looks like a wall to players and
 not to the program: clear the box of a way through it.
 
+## The game's physics
+
+`src/mod/Physics.cpp` does not imitate the game: it calls it. For every step that the search tries, a real player is
+set to the state it goes on from, the game's own functions run in the order in which `GJBaseGameLayer::update` calls
+them (`handleButton`, `updateInternalActions`, `PlayerObject::update`, `checkCollisions`, `updateRotation` and so on),
+and the result is stored: whether the player lives, and every member of the player.
+
+* What happens to the level at each step (moved and switched objects, camera, time) does not depend on the play. It is
+  recorded in the scan and put back for the step in question.
+* Before the search, two recorded flights are flown again this way and compared with the recording step by step, bit for
+  bit. If more than one step in a hundred comes out differently, the search uses the simulation instead and the
+  window says so. The report file has the numbers.
+* While steps are only tried, everything else the game would do is held back: deaths, sounds, effects, items, triggers.
+* If the game closes during an analysis, the next one does without this.
+
 ## Limits
 
+* The way of the level is the recorded one: a trigger that goes off at another moment because a play is faster or
+  slower than the scan (another speed portal, for example) is still taken to go off when it did in the scan.
 * Not simulated: platformer mode, rotated gameplay or reversing set off by other triggers, triggers used
   more than once, more than 8 triggers in one play. The window names what it finds.
 * What a trigger orb or touch trigger does is recorded with the plain scan as background; triggers that depend on
   each other are combined by adding up their effects.
-* Slopes are approximate. Plays that the game disagrees with are repaired or left out.
+* In the simulation, slopes are approximate. Plays that the game disagrees with are repaired or left out.
 
 ## Build
 
@@ -345,4 +364,4 @@ Copy it to `Geometry Dash/geode/mods`.
 24 h precision: NaN GD (https://nandl.pages.dev). Physics values and rules were learned from
 camila314/gd-sim and eoq2/pathfinder, and the rules for slopes, turned boxes, dual, portals, teleports, saws
 and click timing from b1nt1n/PathWeaver (MIT License, Copyright (c) 2026 The gdsolver Authors); all written
-anew here. They are not yet verified in the game.
+anew here. That a player can be stored and put back exactly, and what belongs to it, was learned from PathWeaver, too.

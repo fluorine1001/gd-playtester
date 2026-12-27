@@ -213,6 +213,7 @@ void World::build() {
     static std::atomic<int> worlds{0};
     serial = ++worlds;
     tracks.resize(objects.size()); effects.resize(objects.size());
+    restricted = std::any_of(objects.begin(), objects.end(), [](Object const& o) { return o.kind == Kind::Forbidden; });
     revisits = vertical || std::any_of(objects.begin(), objects.end(), [](Object const& o) {
         return o.reverse || o.kind == Kind::Reverse || o.kind == Kind::Teleport || o.kind == Kind::TeleportOrb; });
     for (auto& o : objects) { o.byMiddle = sawsByMiddle; o.cosine = std::cos(o.angle); o.sine = std::sin(o.angle); }
@@ -408,6 +409,17 @@ void Simulator::step(State& s, bool button, int tick, StepInfo* out) const {
         info.transitions += second.transitions;
         if (s.p2.dead) info.killer = second.killer;
     }
+}
+
+int Simulator::forbidden(State const& s, int tick) const {
+    int found = 0;
+    if (world->restricted) for (int k = 0; k < (s.dual ? 2 : 1); ++k) {
+        Player const& p = k ? s.p2 : s.p1;
+        world->around(p.x, p.y, tick, s.acts, p.sideways, [&](Object const& o) {
+            if (o.kind == Kind::Forbidden && (o.players & (k + 1)) && boxHit(p.x, p.y, p.half(), o, p.turn)) found = o.uid;
+        });
+    }
+    return found;
 }
 
 void Simulator::turnAround(State& s, Player& p) {

@@ -33,32 +33,6 @@ gdp::Mode modeOf(PlayerObject* p) {
     return gdp::Mode::Cube;
 }
 
-gdp::Player readPlayer(PlayLayer* layer, PlayerObject* p, bool dual) {
-    gdp::Player out;
-    out.sideways = p->m_isSideways;
-    out.left = p->m_isGoingLeft;
-    out.x = out.sideways ? p->m_position.y : p->m_position.x;
-    out.y = out.anchor = out.sideways ? p->m_position.x : p->m_position.y;
-    out.vy = p->m_yVelocity;
-    out.mode = modeOf(p);
-    out.speed = (uint8_t)speedIndex(p->m_playerSpeed);
-    out.mini = p->m_vehicleSize != 1.f;
-    out.flipped = p->m_isUpsideDown;
-    out.grounded = p->m_isOnGround;
-#if GEODE_COMP_GD_VERSION >= 22090
-    out.rising = p->m_isRising;
-#else
-    out.rising = p->m_maybeIsBoosted; // the same field under its older name
-#endif
-    out.robotReleased = true;
-    if (out.sideways) out.floor = -1e9f;
-    if (dual || (out.mode != gdp::Mode::Cube && out.mode != gdp::Mode::Robot)) {
-        out.floor = std::max(out.sideways ? -1e9f : gdp::kGroundY, layer->getMinPortalY());
-        out.ceil = layer->getMaxPortalY();
-    }
-    return out;
-}
-
 // The edge pieces of 3D blocks: the game lists them as solid but lets the player through.
 bool isEdge3D(int id) {
     static constexpr std::pair<int, int> edges[] = {{506, 640}, {902, 902}, {943, 951}, {980, 988}, {1006, 1006}, {1024, 1032}, {1063, 1071}, {1529, 1529}, {1531, 1540}, {1552, 1560}};
@@ -222,6 +196,32 @@ std::vector<double> readOnsets(std::string const& path, double start, double len
 
 } // namespace
 
+gdp::Player readPlayer(GJBaseGameLayer* layer, PlayerObject* p, bool dual) {
+    gdp::Player out;
+    out.sideways = p->m_isSideways;
+    out.left = p->m_isGoingLeft;
+    out.x = out.sideways ? p->m_position.y : p->m_position.x;
+    out.y = out.anchor = out.sideways ? p->m_position.x : p->m_position.y;
+    out.vy = p->m_yVelocity;
+    out.mode = modeOf(p);
+    out.speed = (uint8_t)speedIndex(p->m_playerSpeed);
+    out.mini = p->m_vehicleSize != 1.f;
+    out.flipped = p->m_isUpsideDown;
+    out.grounded = p->m_isOnGround;
+#if GEODE_COMP_GD_VERSION >= 22090
+    out.rising = p->m_isRising;
+#else
+    out.rising = p->m_maybeIsBoosted; // the same field under its older name
+#endif
+    out.robotReleased = true;
+    if (out.sideways) out.floor = -1e9f;
+    if (dual || (out.mode != gdp::Mode::Cube && out.mode != gdp::Mode::Robot)) {
+        out.floor = std::max(out.sideways ? -1e9f : gdp::kGroundY, layer->getMinPortalY());
+        out.ceil = layer->getMaxPortalY();
+    }
+    return out;
+}
+
 Session& Session::get() { static Session s; return s; }
 
 int Session::stepsPerFrame() const {
@@ -270,8 +270,22 @@ float Session::percentAt(int tick) const {
 }
 
 void Session::joinWorker() {
-    if (m_job) m_job->cancel = true;
+    if (m_job) {
+        m_job->cancel = true;
+        if (m_job->game) m_job->game->close(); // the search may be waiting for it
+    }
     if (m_thread.joinable()) m_thread.join();
+    if (m_job) m_job->game.reset();
+    Recording::active = nullptr;
+    mark(false);
+}
+
+void Session::mark(bool on) {
+    if (on == m_marked) return;
+    m_marked = on;
+    const auto path = std::filesystem::path(Mod::get()->getSaveDir().string()) / "game-physics-in-use";
+    std::error_code ignored;
+    if (on) std::ofstream(path) << "1"; else std::filesystem::remove(path, ignored);
 }
 
 void Session::levelOpened() {
@@ -399,6 +413,12 @@ bool Session::analyze(PlayLayer* layer, std::string& error) {
     joinWorker();
     m_prover.reset(); m_flights.clear();
     m_job = std::make_shared<Job>();
+    if (Mod::get()->getSettingValue<bool>("game-physics")) {
+        std::error_code ignored;
+        if (std::filesystem::remove(std::filesystem::path(Mod::get()->getSaveDir().string()) / "game-physics-in-use", ignored))
+            m_job->checked = "not used: the game closed during the last analysis";
+        else { m_job->recording = std::make_shared<Recording>(); mark(true); }
+    } else m_job->checked = "switched off";
     groups.clear(); groupsChanged(); notes.clear(); message.clear(); selected = 0; showOverall = true; attempt.reset(); m_flown.clear(); m_shown = 0; m_percent.clear();
     m_run = -1; m_probed = false; m_turns.clear(); m_runs.clear();
     drawPaths(layer);
@@ -661,9 +681,12 @@ void Session::endRun(PlayLayer* layer) {
         m_job->screen = m_watch.finish();
         findTouches();
         for (auto& m : m_moving) world.tracks[m.index] = m.track;
-    } else compareRun();
+    } else if (m_run < (int)m_runs.size()) compareRun();
     for (auto& m : m_moving) { m.track = {}; m.seen = false; }
-    if (++m_run < (int)m_runs.size()) { restart(layer); return; }
+    // One more flight than there are triggers, with the button going up and down, to compare the physics with.
+    Recording::active = nullptr;
+    if (++m_run < (int)m_runs.size() + (m_job->recording ? 1 : 0)) { restart(layer); return; }
+    if (m_job->recording) { press(layer, false); m_job->recording->finish(); }
     // Triggers without an effect must not tell types of play apart.
     for (auto const& source : m_sources)
         if (world.objects[source.index].change < 0) world.objects[source.index].kind = Kind::Decoration;
@@ -686,12 +709,35 @@ void Session::beforeStep(PlayLayer* layer) {
                 collectObjects(layer);
                 if (!m_turns.empty() && !m_probed) { probeTurns(layer); restart(layer); return; }
                 m_watch.begin(layer);
+                if (m_job->recording) {
+                    std::vector<std::pair<GameObject*, int>> things;
+                    for (auto const& m : m_moving) things.push_back({m.object, m.index});
+                    m_job->recording->begin(layer, things);
+                    m_job->recording->startTrial(true);
+                    Recording::active = m_job->recording.get();
+                }
                 m_percent.clear(); m_flight.clear(); m_extra = 0;
                 auto& section = m_job->section;
                 section.endTurns = 0; m_passed = 0;
                 m_wasLeft = section.start.p1.left; m_wasSideways = section.start.p1.sideways;
             }
-        } else recordMoving();
+            else if (m_run >= (int)m_runs.size()) {
+                m_chance = 12345; m_until = 20; m_trialDown = false;
+                m_job->recording->startTrial(false);
+                Recording::active = m_job->recording.get();
+            }
+        } else if (m_run < (int)m_runs.size()) recordMoving();
+        if (m_run >= (int)m_runs.size()) {
+            if (m_tick >= m_length) { endRun(layer); return; }
+            if (m_tick >= m_until) {
+                m_chance = m_chance * 1664525u + 1013904223u;
+                m_trialDown = !m_trialDown; m_until = m_tick + 3 + (int)((m_chance >> 16) % 45);
+                m_change = true;
+            }
+            Recording::active->step(layer, m_tick, m_trialDown);
+            return;
+        }
+        if (Recording::active) Recording::active->step(layer, m_tick, false);
         if (m_run >= 0) {
             if (m_tick == m_sources[m_runs[m_run]].tick) fireSource(layer, m_sources[m_runs[m_run]]);
             if (m_tick >= m_length) endRun(layer);
@@ -774,6 +820,7 @@ void Session::afterCommands(PlayLayer* layer) {
         auto& all = m_job->world.locks;
         all.resize(m_tick + 1); all[m_tick] = locks(layer);
     }
+    if (phase == Phase::Scanning && m_run >= 0 && m_run >= (int)m_runs.size() && m_change) { m_change = false; press(layer, m_trialDown); }
     if (phase == Phase::Proving) { if (m_change || (freed && m_down)) press(layer, m_down); }
     else if (phase != Phase::Scanning && current()) {
         auto const& path = current()->play.path;
@@ -865,7 +912,7 @@ std::string Session::saveReport() {
     d.game = GEODE_GD_VERSION_STRING;
     d.from = m_startPercent; d.to = m_endPercent;
     d.world = m_job->world; d.physics = m_job->physics; d.section = m_job->section; d.clickCost = m_job->clickCost;
-    d.flown = m_flown; d.flights = m_flights; d.note = message;
+    d.flown = m_flown; d.flights = m_flights; d.note = message + (m_job->checked.empty() ? "" : " | game physics: " + m_job->checked);
     std::error_code ignored;
     std::filesystem::create_directories(reports(), ignored);
     const auto name = fmt::format("{}_{:.1f}-{:.1f}.txt", d.level, d.from, d.to);
@@ -892,14 +939,44 @@ void Session::startSearch() {
     job->clickCost = (int)std::ceil((double)gdp::kTps / Mod::get()->getSettingValue<int64_t>("max-cps"));
     job->share = Mod::get()->getSettingValue<bool>("try-plays") ? 0.7f : 1.f;
     phase = Phase::Searching;
-    work(true);
     finish(layer);
+    // Not in the middle of a step, and not before the game has been paused.
+    queueInMainThread([job] {
+        auto& s = Session::get();
+        if (s.m_job != job || s.phase != Phase::Searching) return;
+        s.takeOver();
+        s.work(true);
+    });
+}
+
+void Session::takeOver() {
+    auto layer = PlayLayer::get();
+    auto& job = *m_job;
+    if (!layer || !job.recording) return;
+    gdp::Simulator like(job.world);
+    like.physics = job.physics;
+    job.game = std::make_unique<Physics>(layer, like, job.world, job.recording);
+    job.exact = job.game->check();
+    job.checked = job.game->report();
+    if (job.game->wrong() > .01f) { job.game.reset(); mark(false); return; } // would be worse than the simulation
+    job.section.start.shot = job.recording->start;
+    job.options.maxSeconds = 300;
+}
+
+void Session::serve() {
+    m_serving = false;
+    auto layer = PlayLayer::get();
+    if (!layer || phase != Phase::Searching || !m_job || !m_job->game || m_job->done || m_job->cancel) return;
+    if (layer->m_isPaused) m_job->game->serveFor(std::chrono::milliseconds(28)); // some 30 pictures per second are left
+    m_serving = true;
+    queueInMainThread([] { Session::get().serve(); });
 }
 
 void Session::rateAll(Job& job, std::vector<int> const& which) {
     gdp::Simulator sim(job.world);
     sim.physics = job.physics;
     sim.clickCost = job.clickCost;
+    sim.game = job.game.get();
     std::atomic<size_t> next{0};
     auto rate = [&] {
         for (size_t k; !job.cancel && (k = next++) < which.size();) {
@@ -926,6 +1003,7 @@ void Session::work(bool search) {
             gdp::Simulator sim(job->world);
             sim.physics = job->physics;
             sim.clickCost = job->clickCost;
+            sim.game = job->game.get();
             job->result = gdp::findPlays(sim, job->section, job->options, [&](float f) { job->progress = f * 0.96f; }, &job->cancel);
             int steps = 0;
             for (auto const& g : plays) steps = std::max(steps, g.steps);
@@ -939,6 +1017,7 @@ void Session::work(bool search) {
         job->progress = 1.f;
         job->done = true;
     });
+    if (job->game && !m_serving) serve();
 }
 
 void Session::proved(PlayLayer* layer) {
@@ -962,7 +1041,7 @@ void Session::proved(PlayLayer* layer) {
         job.result.furthestTick = m_prover->result(farthest).diedAt;
     }
     // Nothing got through: with the places where the game kills, the search may still find other ways.
-    const bool more = plays.empty() && job.round++ < 1;
+    const bool more = plays.empty() && !job.game && job.round++ < 1;
     if (more) { job.world = m_prover->world(); job.share = std::max(job.share, .85f); }
     else {
         if (passed.empty()) passed.push_back(0); // tells that this has been done
@@ -983,11 +1062,20 @@ Session::News Session::update() {
     auto& r = m_job->result;
     if (m_job->passed.empty() && !r.groups.empty() && Mod::get()->getSettingValue<bool>("try-plays")) {
         complete = r.complete; coarse = r.coarse; seconds = r.seconds;
-        m_prover = std::make_unique<gdp::Prover>(m_job->world, m_job->physics, m_job->section, m_job->clickCost, r.groups);
+        gdp::Prover::Options options;
+        options.asTheyAre = m_job->game != nullptr;
+        m_prover = std::make_unique<gdp::Prover>(m_job->world, m_job->physics, m_job->section, m_job->clickCost, r.groups, options);
         phase = Phase::Proving;
         return News::Proving;
     }
     phase = Phase::Idle;
+    const bool exact = m_job->game && m_job->exact;
+    if (m_job->game) {
+        m_job->checked = fmt::format("{} steps, {:.2f} us each | {}", m_job->game->steps(), m_job->game->busy() * 1e6 / std::max(1ll, m_job->game->steps()), m_job->checked);
+        if (!exact) notes.push_back("a few steps exactly as in the game, see the report");
+        m_job->game.reset();
+    } else if (m_job->recording) notes.push_back("the game's own physics, see the report");
+    mark(false);
     complete = r.complete; coarse = r.coarse; seconds = r.seconds;
     auto const& passed = m_job->passed;
     int waiting = 0;
@@ -1009,12 +1097,13 @@ Session::News Session::update() {
         if (!r.attempt.path.empty()) attempt = RatedGroup{std::move(r.attempt), {}, {}};
     } else {
         message = fmt::format("{}{} types in {:.1f} s", groups.size(), complete ? "" : "+", seconds);
+        if (exact) message += ", with the game's own physics";
         if (!passed.empty()) {
             if (waiting) message += fmt::format(", {} not tried in the game", waiting);
             if (m_job->lost) message += fmt::format(". {} more died in the game", m_job->lost);
         }
     }
-    if (groups.empty() || !m_flights.empty()) saveReport();
+    if (groups.empty() || !m_flights.empty() || !m_job->checked.empty()) saveReport();
     if (auto layer = PlayLayer::get()) { drawPaths(layer); logMarks(layer); }
     return News::Finished;
 }
@@ -1191,6 +1280,8 @@ bool Session::searchAgain() {
     auto old = m_job;
     m_job = std::make_shared<Job>();
     m_job->world = old->world; m_job->physics = old->physics; m_job->section = old->section; m_job->screen = old->screen;
+    m_job->recording = old->recording; m_job->section.start.shot.reset();
+    if (m_job->recording) mark(true);
     m_job->rating = old->rating; m_job->song = old->song; m_job->songStart = old->songStart;
     groups.clear(); groupsChanged(); message.clear(); selected = 0; showOverall = true;
     startSearch();

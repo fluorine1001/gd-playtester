@@ -30,14 +30,17 @@ Shot::~Shot() {
 ShotPtr const& Game::live() { static const ShotPtr shot = std::make_shared<Shot>(); return shot; }
 
 void Game::single(State& s, bool button, int tick, bool keep, StepInfo& info) {
+    // The simulation only fills in what the game does not show: where it differs, the game is right.
+    State guess = s;
+    guess.p1.strain = guess.p1.wait = 0; guess.p1.dead = guess.p2.dead = false;
+    m_like.step(guess, button, tick);
+    if (guess.dead()) { guess = s; guess.p1.button = button; if (guess.dual) guess.p2.button = button; }
     Seen seen;
+    seen.p1 = guess.p1; seen.p2 = guess.p2;
     ShotPtr shot = advance(s, button, tick, keep, seen);
     ++m_steps;
-    // The simulation only fills in what cannot be seen: where it differs, the game is right.
     const State before = s;
-    s.p1.strain = s.p1.wait = 0; s.p1.dead = s.p2.dead = false;
-    m_like.step(s, button, tick);
-    if (s.dead()) { s = before; s.p1.button = button; if (s.dual) s.p2.button = button; }
+    s = std::move(guess);
     auto put = [](Player& p, Player const& g) {
         const auto used = p.used; const auto usedPos = p.usedPos;
         const Player was = p;
@@ -59,7 +62,9 @@ void Game::single(State& s, bool button, int tick, bool keep, StepInfo& info) {
         p.used[p.usedPos] = uid; p.usedPos = (uint8_t)((p.usedPos + 1) % p.used.size());
     };
     for (int i = 0; i < seen.count; ++i) {
-        const Event e = seen.events[i];
+        Event e = seen.events[i];
+        if (e.kind == EventKind::Jump || e.kind == EventKind::Flip) e.id = before.p1.surface; // where from, or where to
+        else if (e.kind == EventKind::SpiderJump) e.id = s.p1.surface;
         info.events[info.count++] = e;
         info.transitions += e.kind == EventKind::Portal;
         const int uid = e.id < 0 ? -e.id - 1 : e.id;
@@ -67,6 +72,7 @@ void Game::single(State& s, bool button, int tick, bool keep, StepInfo& info) {
         else if (e.kind == EventKind::Orb || e.kind == EventKind::Pad || e.kind == EventKind::Teleport) use(e.id < 0 ? s.p2 : s.p1, uid);
     }
     info.killer = seen.killer;
+    if (const int area = seen.dead ? 0 : m_like.forbidden(s, tick)) { seen.dead = true; info.killer = area; }
     if (seen.dead) s.p1.dead = true;
     s.shot = std::move(shot);
 }

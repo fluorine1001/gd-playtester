@@ -23,6 +23,7 @@ public:
         int ahead = kTps * 3 / 2;  // steps that are looked at after a difference
         int width = 500;           // states kept per layer while looking for a way back
         float noticed = 0.05f;     // units; smaller differences between game and simulation are rounding
+        bool asTheyAre = false;    // the plays come from the game's own physics (Game.hpp): they are only flown, once
     };
     struct Result {
         bool flown = false, passed = false, changed = false; // changed: other inputs than the search had found

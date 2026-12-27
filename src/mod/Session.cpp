@@ -281,7 +281,7 @@ void Session::levelOpened() {
     phase = Phase::Idle; m_waiting = false; selected = 0; m_startPercent = 0; m_endPercent = 100; m_tick = 0; complete = coarse = false;
 }
 void Session::levelClosed() { levelOpened(); }
-void Session::levelReset() { m_lost = false; m_tick = 0; m_extra = 0; m_waiting = false; }
+void Session::levelReset() { m_lost = m_locked = false; m_tick = 0; m_extra = 0; m_waiting = false; }
 
 bool Session::setStart(PlayLayer* layer, std::string& error) {
     if (layer->m_player1->m_isDead) { error = "The player is dead. Resume and try again."; return false; }
@@ -472,6 +472,7 @@ void Session::collectObjects(PlayLayer* layer) {
         if (!obj) continue;
         turns |= obj->m_objectID == 1917 || obj->m_objectID == 2900;
         songTriggers |= obj->m_objectID == 1934;
+        if (obj->m_objectID == 1932 && obj->m_positionX >= from && obj->m_positionX <= to) found.insert("player control triggers");
         if (auto effect = typeinfo_cast<EffectGameObject*>(obj)) turns |= effect->m_isReverse;
     }
     for (auto obj : CCArrayExt<GameObject*>(layer->m_objects)) {
@@ -738,7 +739,7 @@ void Session::beforeStep(PlayLayer* layer) {
         seen.p1 = readPlayer(layer, layer->m_player1, seen.dual);
         if (seen.dual) seen.p2 = readPlayer(layer, layer->m_player2, true);
         const bool was = m_down;
-        m_down = m_prover->button(m_tick, seen);
+        m_down = m_prover->button(m_tick, seen, locks(layer));
         if (m_tick == 0) m_flown.clear();
         m_flown.push_back({m_tick > 0 && was, seen.p1, seen.dual, seen.p2});
         m_change = m_tick == 0 || was != m_down;
@@ -767,15 +768,25 @@ void Session::beforeStep(PlayLayer* layer) {
 void Session::afterCommands(PlayLayer* layer) {
     if (!controlsGame() && !m_waiting) record(layer);
     if (!controlsGame() || m_waiting) return;
-    if (phase == Phase::Proving) { if (m_change) press(layer, m_down); }
+    const bool freed = m_locked && !(locks(layer) & 1); // the game has not heard of a button that is down
+    m_locked = locks(layer) & 1;
+    if (phase == Phase::Scanning && m_run < 0 && m_job) {
+        auto& all = m_job->world.locks;
+        all.resize(m_tick + 1); all[m_tick] = locks(layer);
+    }
+    if (phase == Phase::Proving) { if (m_change || (freed && m_down)) press(layer, m_down); }
     else if (phase != Phase::Scanning && current()) {
         auto const& path = current()->play.path;
         if (m_tick + 1 < (int)path.size()) {
             const bool now = path[m_tick + 1].button;
-            if (m_tick == 0 || now != path[m_tick].button) press(layer, now);
+            if (m_tick == 0 || now != path[m_tick].button || (freed && now)) press(layer, now);
         }
     }
     ++m_tick;
+}
+
+uint8_t Session::locks(PlayLayer* layer) {
+    return (layer->m_player1->m_controlsDisabled ? 1 : 0) | (layer->m_player2->m_controlsDisabled ? 2 : 0);
 }
 
 void Session::flightOver() {

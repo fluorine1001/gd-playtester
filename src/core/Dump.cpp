@@ -1,4 +1,5 @@
 #include "Dump.hpp"
+#include <algorithm>
 #include <sstream>
 
 namespace gdp {
@@ -38,6 +39,10 @@ void save(std::ostream& out, Dump const& d) {
     auto const& s = d.section;
     out << "section"; f(s.startTick); f(s.endX); f(s.endSideways); f(s.endLeft); f(s.endTurns); f(s.start.dual); f(d.world.vertical); f(d.world.sawsByMiddle); out << '\n';
     out << "player"; each(f, s.start.p1); out << "\nplayer"; each(f, s.start.p2); out << '\n';
+    for (size_t t = 0, n; t < d.world.locks.size(); t += n) { // from, length, who
+        for (n = 1; t + n < d.world.locks.size() && (d.world.locks[t + n] & 3) == (d.world.locks[t] & 3);) ++n;
+        if (d.world.locks[t] & 3) out << "lock " << t << ' ' << n << ' ' << (d.world.locks[t] & 3) << '\n';
+    }
     for (auto const& o : d.world.objects) { out << "object"; each(f, o); out << '\n'; }
     auto track = [&](Track const& t) { for (auto const& [tick, pose] : t.keys) { f(tick); each(f, pose); } out << '\n'; };
     for (size_t i = 0; i < d.world.tracks.size(); ++i) if (!d.world.tracks[i].keys.empty()) { out << "track " << i << ' ' << d.world.tracks[i].keys.size(); track(d.world.tracks[i]); }
@@ -71,6 +76,11 @@ bool load(std::istream& in, Dump& d) {
         else if (word == "physics") { for (int i = 0; i < 5; ++i) { f(d.physics.jump[i]); f(d.physics.gravity[i]); f(d.physics.xSpeed[i]); } f(d.clickCost); f(d.physics.hangs); }
         else if (word == "section") { auto& s = d.section; f(s.startTick); f(s.endX); f(s.endSideways); f(s.endLeft); f(s.endTurns); f(s.start.dual); f(d.world.vertical); f(d.world.sawsByMiddle); }
         else if (word == "player") each(f, players++ ? d.section.start.p2 : d.section.start.p1);
+        else if (word == "lock") {
+            size_t from = 0, length = 0; int who = 0; row >> from >> length >> who;
+            if (from + length > 1'000'000) return false;
+            d.world.locks.resize(std::max(d.world.locks.size(), from + length)); std::fill_n(d.world.locks.begin() + from, length, (uint8_t)who);
+        }
         else if (word == "object") { d.world.objects.emplace_back(); each(f, d.world.objects.back()); d.world.tracks.emplace_back(); d.world.effects.emplace_back(); }
         else if (word == "track") { size_t i = 0; row >> i; if (i >= d.world.tracks.size()) return false; track(d.world.tracks[i]); }
         else if (word == "change") { d.world.changes.emplace_back(); f(d.world.changes.back().settled); f(d.world.changes.back().onClick); }

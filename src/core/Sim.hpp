@@ -106,6 +106,11 @@ public:
         int settled = 0;                 // steps after which nothing moves any more
         int onClick = -1;                // the change that the next click brings about, for triggers that wait for one
     };
+    // Per step: the game does not listen to player 1 (1) or 2 (2), as in cutscenes. build() adds 4 where that has
+    // been so for a while; a press there counts as a failed play, before that it only does nothing.
+    std::vector<uint8_t> locks;
+    uint8_t lockAt(int tick) const { return tick >= 0 && tick < (int)locks.size() ? locks[tick] : 0; }
+    void spreadLocks();
     bool sawsByMiddle = false;           // the level's "fix radius collision"
     bool clicksChange = false;           // filled in by build: there are such triggers
     std::vector<Change> changes;

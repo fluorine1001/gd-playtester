@@ -95,6 +95,8 @@ area closes them.
   second is looked at from there and the inputs lead back to the planned way, with the same orbs and portals. A death
   the simulation did not expect makes that place deadly for all plays, and the inputs before it change. If nothing gets
   through, the search runs once more with those places. The flights that went differently are saved in the report.
+* **Locked controls** - where the level switches the controls off (Options trigger), the scan records it, and no play
+  clicks there.
 * **Click limit** - 15 clicks per second kept up; two or three may come faster, as in a double click. The limit is
   a setting.
 * **Difficulty**, **Gameplay** - see below.

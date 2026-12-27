@@ -1818,9 +1818,11 @@ private:
         }
         State s = m_states[from];
         for (size_t i = from; i < buttons.size(); ++i) {
-            if ((bool)buttons[i] != s.p1.button) {
-                g.inputs.push_back({(int)i, (bool)buttons[i], 0, 0, false});
-                g.clicks += buttons[i];
+            const uint8_t lock = m_sim.world->lockAt(m_sec.startTick + (int)i);
+            const bool down = buttons[i] && !((lock & 1) && (!s.dual || (lock & 2)));
+            if (down != s.p1.button) {
+                g.inputs.push_back({(int)i, down, 0, 0, false});
+                g.clicks += down;
             }
             StepInfo info;
             m_sim.step(s, buttons[i], m_sec.startTick + (int)i, &info);

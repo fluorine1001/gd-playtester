@@ -55,7 +55,7 @@ static Outcome run(Level const& l, Game const& game) {
         State s = l.section.start;
         for (int t = 0;; ++t) {
             if (prover.through(t)) { prover.passed(); break; }
-            const bool b = prover.button(t, s);
+            const bool b = prover.button(t, s, game.world.lockAt(l.section.startTick + t) & 3);
             if (!s.p1.grounded) s.p1.vy += game.push;
             StepInfo info; real.step(s, b, l.section.startTick + t, &info);
             if (!s.dead()) continue;
@@ -113,12 +113,48 @@ int main() {
         Simulator sim(w); State s; s.p1.x = 0; s.p1.y = 165; for (int t = 0; t < 120; ++t) sim.step(s, false, t);
         CHECK(s.p1.y < 110, "stands on something that is not there");
     }
+    { // clicks while the game does not listen do nothing, and plays do without them
+        Level l; l.section.start.p1.y = 105; l.section.start.p1.grounded = true; l.section.endX = 700;
+        Object o; o.uid = 1; o.kind = Kind::Hazard; o.x = 420; o.y = 103; o.w = 6; o.h = 12; l.world.objects.push_back(o);
+        l.world.locks.assign(150, 1); l.world.build(); // until shortly before the spike
+        Simulator sim(l.world); State s = l.section.start;
+        for (int t = 0; t < 40; ++t) sim.step(s, t > 5, t);
+        CHECK(s.p1.grounded && !s.dead() && !s.p1.button, "jumped without being allowed to");
+        const auto r = findPlays(sim, l.section);
+        CHECK(!r.groups.empty(), "no play");
+        for (auto const& g : r.groups) for (auto const& in : g.inputs) CHECK(!in.press || in.tick - in.early >= 150, "clicks too early");
+        World none = l.world; none.locks.clear(); // what the scan has missed shows in the first flight
+        Simulator free(none); Section sec = l.section;
+        const auto wrong = findPlays(free, sec);
+        Prover prover(none, free.physics, sec, free.clickCost, wrong.groups);
+        while (prover.next() >= 0) {
+            State now = sec.start;
+            for (int t = 0;; ++t) {
+                if (prover.through(t)) { prover.passed(); break; }
+                sim.step(now, prover.button(t, now, l.world.lockAt(t) & 3), t);
+                if (now.dead()) { prover.died(now, &l.world.objects[0]); break; }
+            }
+        }
+        for (size_t i = 0; i < wrong.groups.size(); ++i) CHECK(prover.result((int)i).passed, "not repaired");
+    }
+    { // a wave on a slope, as measured in the game (level 109585036)
+        World w; auto add = [&](Kind k, float x, float y, float ww, float h, bool up) { Object o; o.uid = (int)w.objects.size() + 1; o.kind = k; o.x = x; o.y = y; o.w = ww; o.h = h; o.slopeUp = up; w.objects.push_back(o); };
+        add(Kind::Slope, 852, 832.5f, 30, 30, true); add(Kind::Slope, 882, 832.5f, 30, 30, false); w.build();
+        Simulator sim(w); State s; s.p1.mode = Mode::Wave; s.p1.speed = 0; s.p1.x = 868.5995f; s.p1.y = 853.372f; s.p1.floor = 690; s.p1.ceil = 990;
+        sim.step(s, false, 0); CHECK(!s.dead(), "died a step too soon");
+        sim.step(s, false, 1); CHECK(s.dead(), "flies over the top of a slope that it touches");
+        w = {}; add(Kind::Solid, 15, 795, 30, 30, false); add(Kind::Slope, 39, 825, 30, 30, true); add(Kind::Solid, 75, 825, 42, 30, false); add(Kind::SlideBlock, 24, 833, 60, 60, false); w.build();
+        Simulator slide(w); s = {}; s.p1.mode = Mode::Wave; s.p1.speed = 0; s.p1.x = 11.5f; s.p1.y = 822.49f; s.p1.floor = 690; s.p1.ceil = 990;
+        for (int t = 0; t < 30; ++t) slide.step(s, false, t);
+        CHECK(!s.dead() && std::fabs(s.p1.y - (s.p1.x + 786 + 7.071f)) < .05f, "does not slide up: %.2f %.2f", s.p1.x, s.p1.y);
+    }
     { // reports keep the flights
         Dump d; d.game = "2.2091"; d.flown.push_back({true, {}});
         Flown f; f.button = true; f.player.y = 123; f.dual = true; f.other.y = 45;
+        d.world.locks = {0, 1, 1, 3, 0};
         d.flights = {{"play 1 died", {f, f}}, {"play 2 died", {}}};
         std::stringstream s; save(s, d); Dump e;
-        CHECK(load(s, e) && e.flown.size() == 1 && e.flights.size() == 2 && e.flights[0].steps.size() == 2 && e.flights[0].steps[1].other.y == 45 && e.flights[1].note == "play 2 died", "flights in a report");
+        CHECK(load(s, e) && e.flown.size() == 1 && e.flights.size() == 2 && e.flights[0].steps.size() == 2 && e.flights[0].steps[1].other.y == 45 && e.flights[1].note == "play 2 died" && e.world.lockAt(2) == 1 && e.world.lockAt(3) == 3 && !e.world.lockAt(0), "flights in a report");
     }
     puts(failures ? "FAILED" : "ok");
     return failures != 0;

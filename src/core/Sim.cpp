@@ -202,7 +202,13 @@ bool World::beside(int uid, float x, int tick, Activations const& acts, bool sid
     return std::fabs(o.x - x) <= extent(o) + kReach;
 }
 
+void World::spreadLocks() {
+    int since = 0;
+    for (auto& lock : locks) { since = lock & 3 ? since + 1 : 0; lock = (uint8_t)((lock & 3) | (since > kTps / 4 ? 4 : 0)); }
+}
+
 void World::build() {
+    spreadLocks();
     static std::atomic<int> worlds{0};
     serial = ++worlds;
     tracks.resize(objects.size()); effects.resize(objects.size());
@@ -342,6 +348,12 @@ void Simulator::step(State& s, bool button, int tick, StepInfo* out) const {
     StepInfo local; StepInfo& info = out ? *out : local;
     info = {};
     if (s.dead()) return;
+    const uint8_t lock = world->lockAt(tick);
+    const bool other = button && !(lock & 2);          // what the second player gets
+    if (button && (lock & 1) && (!s.dual || (lock & 2))) {
+        if (lock & 4) { s.p1.dead = true; return; }
+        button = false;
+    }
     if (button && !s.p1.button) {
         if (!rested(s.p1)) { s.p1.dead = true; return; }
         s.p1.strain = (uint8_t)(s.p1.strain + clickCost);
@@ -367,7 +379,7 @@ void Simulator::step(State& s, bool button, int tick, StepInfo* out) const {
         before = s.p2;
         const uint8_t now = s.p2.speed; // a change of speed counts from the next step on for both
         s.p2.speed = speed;
-        advance(s, s.p2, button, tick, second);
+        advance(s, s.p2, other, tick, second);
         s.p2.speed = now;
         collide(s, s.p2, tick, second);
         if (tilted) turnBox(s.p2, before, physics.xSpeed[s.p2.speed]);
@@ -713,7 +725,7 @@ void Simulator::collide(State& s, Player& p, int tick, StepInfo& info) const {
         if (p.mode == Mode::Wave && !slides) { if (!o.oneWay && boxHit(p.x, p.y, kWaveCore, o)) kill(o); return; }
         const float d = p.dir(), snap = isFlying(p.mode) ? 6.f : 10.f;
         const float top = o.y * d + o.h * .5f, bottom = o.y * d - o.h * .5f, y = p.y * d;
-        if (y - half >= top - snap && p.vy * d <= 0.01) { land((top + half) * d, o.surface); return; }
+        if (y - half >= top - snap && (p.vy * d <= 0.01 || (p.mode == Mode::Wave && p.onSlope))) { land((top + half) * d, o.surface); return; }
         if (o.oneWay) return;
         if ((isFlying(p.mode) || p.mode == Mode::Ball || headSafe) && y + half <= bottom + snap && p.vy * d >= 0) {
             p.y = (bottom - half) * d; p.vy = 0;
@@ -757,12 +769,14 @@ void Simulator::collide(State& s, Player& p, int tick, StepInfo& info) const {
             const float grade = (o.slopeUp ? 1.f : -1.f) * o.h / o.w, uphill = grade * p.ahead(), inv = std::sqrt(1 + grade * grade);
             const float side = o.slopeCeiling ? -1.f : 1.f;       // which way is out of the slope
             const float low = o.y - o.h * .5f, high = o.y + o.h * .5f, line = o.y + grade * (p.x - o.x);
-            if (o.slopeHazard || p.mode == Mode::Wave) {
-                if ((p.y - (o.y + grade * (std::clamp(p.x, o.x - o.w * .5f, o.x + o.w * .5f) - o.x))) * side > half * inv + 1.f && !o.slopeHazard) return;
-                // Deadly up to a line parallel to the surface, but no higher than the slope's own box.
+            if (o.slopeHazard || (p.mode == Mode::Wave && !slides)) {
+                if ((p.y - (o.y + grade * (std::clamp(p.x, o.x - o.w * .5f, o.x + o.w * .5f) - o.x))) * side > half * inv + 2.f && !o.slopeHazard) return;
+                // Deadly up to a line parallel to the surface, a little further out where that falls away from the
+                // player. A wave dies over the end of a slope as well, almost as far as its box reaches.
                 const float y = p.y * side, edge = o.y * side + o.h * .5f, inner = p.mode == Mode::Wave ? kWaveCore : kCore;
-                const float reach = line * side + half * inv;
-                if (y < std::min(reach, edge) && y > edge - o.h - inner) kill(o);
+                const bool wave = p.mode == Mode::Wave;
+                const float reach = line * side + half * inv + (wave && uphill * side < 0 ? 1.f : 0.f);
+                if (y < std::min(reach, wave ? edge + half - 1 : edge) && y > edge - o.h - inner) kill(o);
                 return;
             }
             // Coming from its upright side, the slope is a wall until the player's centre is past it.
@@ -781,7 +795,7 @@ void Simulator::collide(State& s, Player& p, int tick, StepInfo& info) const {
             const float gap = (p.y - seat) * side;                // < 0: inside
             const double along = uphill * physics.xSpeed[p.speed] / 0.9; // vy that follows the surface
             if (side == p.dir()) {
-                if (gap > 1.f || ((p.vy - along) * side > 0.01 && !wasOnSlope)) return; // not there or moving away
+                if (gap > 1.f || ((p.vy - along) * side > 0.01 && (!wasOnSlope || p.mode == Mode::Wave))) return; // not there or moving away
                 p.y = seat; p.vy = along; p.grounded = true; p.rising = false; p.surface = o.uid; p.onSlope = true;
                 p.slopeVy = (float)(along * p.dir()); p.slope = o.uid; p.slopeSide = (int8_t)side;
                 return;

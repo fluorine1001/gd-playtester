@@ -37,7 +37,8 @@ public:
     // The play to fly now, -1 when all are done. It stays the same until it has passed or was given up.
     int next();
     // The button for step `tick`, counted from the start of the part. `seen` is the player before that step.
-    bool button(int tick, State const& seen);
+    // `locks`: whom the game does not listen to now, as in World.
+    bool button(int tick, State const& seen, uint8_t locks);
     // Whether the play is over at this step.
     bool through(int tick) const { return tick >= m_end; }
     void passed();
@@ -65,8 +66,9 @@ private:
     Section m_section; Options m_options;
     std::vector<Group> m_plays; std::vector<Result> m_results;
     int m_now = -1, m_end = 0, m_points = 0, m_pause = 0;
+    float m_seenAt = 0;
     Buttons m_plan; std::vector<State> m_planned, m_flown;        // the state before every step
-    bool m_apart = false, m_new = false, m_waits = false;
+    bool m_apart = false, m_stale = false, m_new = false, m_waits = false;
 };
 
 } // namespace gdp

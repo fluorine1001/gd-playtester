@@ -172,9 +172,15 @@ void Prover::follow(State& model, State const& seen) const {
     if (model.dual) one(model.p2, seen.p2);
 }
 
-bool Prover::button(int tick, State const& seen) {
+bool Prover::button(int tick, State const& seen, uint8_t locks) {
     State model;
-    if (!tick) { m_flown.clear(); m_apart = false; m_pause = 0; model = m_section.start; ++m_results[m_now].flights; m_results[m_now].flown = true; }
+    const int now = m_section.startTick + tick;
+    const bool other = (m_world.lockAt(now) & 3) != locks;
+    if (other) {
+        if ((int)m_world.locks.size() <= now) m_world.locks.resize(now + 1);
+        m_world.locks[now] = locks; m_world.spreadLocks();
+    }
+    if (!tick) { m_flown.clear(); m_apart = m_stale = false; m_seenAt = 1e9f; m_pause = 0; model = m_section.start; ++m_results[m_now].flights; m_results[m_now].flown = true; }
     else {
         model = m_flown.back();
         m_free.step(model, m_plan[tick - 1], m_section.startTick + tick - 1);
@@ -186,7 +192,11 @@ bool Prover::button(int tick, State const& seen) {
         }
     }
     const State guess = model;
-    follow(model, seen);
+    // Now and then the game shows the player where it was a step ago, and in the right place again a step later.
+    m_stale = !m_stale && seen.p1.x == m_seenAt && model.p1.x != m_seenAt;
+    m_seenAt = seen.p1.x;
+    if (!m_stale) follow(model, seen);
+    m_apart |= other;
     m_apart |= model.p1.y != guess.p1.y || model.p1.x != guess.p1.x || model.p2.y != guess.p2.y || !sameKind(model.p1, guess.p1) || model.dual != guess.dual;
     m_flown.resize(tick); m_flown.push_back(model);
     if (tick < (int)m_plays[m_now].path.size()) {

@@ -128,6 +128,8 @@ private:
     std::thread m_thread;
     std::unique_ptr<gdp::Prover> m_prover;
     std::vector<gdp::Flight> m_flights;   // for the report
+    static uint8_t locks(PlayLayer* layer); // as in gdp::World
+    bool m_locked = false;
     bool m_down = false, m_change = false; // the button in the flight that is being tried
     void again(Phase during);             // restarts the flight after this frame, if that still goes on
     void flightOver();                    // on to the next one

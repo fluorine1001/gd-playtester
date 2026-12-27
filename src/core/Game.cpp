@@ -1,0 +1,189 @@
+#include "Game.hpp"
+#include <thread>
+
+namespace gdp {
+namespace {
+constexpr int kAhead = 8;             // steps flown at once for someone who asks for one after the other
+constexpr int kMostStored = 150'000;  // steps remembered, some 200 MB
+
+// Most answers take less time than putting a thread to sleep and waking it up.
+template <class Ready> bool soon(Ready const& ready) {
+    const auto until = std::chrono::steady_clock::now() + std::chrono::microseconds(60);
+    do { for (int i = 0; i < 8; ++i) { if (ready()) return true; std::this_thread::yield(); } } while (std::chrono::steady_clock::now() < until);
+    return ready();
+}
+}
+
+// Long chains must not be taken down by recursion.
+Shot::~Shot() {
+    std::vector<ShotPtr> rest;
+    auto take = [&](Shot const& s) {
+        for (auto& a : s.ahead) if (a && a->s.shot) { rest.push_back(std::move(a->s.shot)); }
+    };
+    take(*this);
+    while (!rest.empty()) {
+        ShotPtr s = std::move(rest.back()); rest.pop_back();
+        if (s.use_count() == 1) take(*s);
+    }
+}
+
+ShotPtr const& Game::live() { static const ShotPtr shot = std::make_shared<Shot>(); return shot; }
+
+void Game::single(State& s, bool button, int tick, bool keep, StepInfo& info) {
+    // The simulation only fills in what the game does not show: where it differs, the game is right.
+    State guess = s;
+    guess.p1.strain = guess.p1.wait = 0; guess.p1.dead = guess.p2.dead = false;
+    m_like.step(guess, button, tick);
+    if (guess.dead()) { guess = s; guess.p1.button = button; if (guess.dual) guess.p2.button = button; }
+    Seen seen;
+    seen.p1 = guess.p1; seen.p2 = guess.p2;
+    ShotPtr shot = advance(s, button, tick, keep, seen);
+    ++m_steps;
+    const State before = s;
+    s = std::move(guess);
+    auto put = [](Player& p, Player const& g) {
+        const auto used = p.used; const auto usedPos = p.usedPos;
+        const Player was = p;
+        p = g;
+        p.used = used; p.usedPos = usedPos; p.surface = was.surface; p.slope = was.slope; p.slopeSide = was.slopeSide; p.settling = was.settling;
+        p.strain = was.strain; p.wait = was.wait; p.stood = was.stood; p.whirls = was.whirls; p.anchor = was.anchor;
+        p.fresh = was.fresh && g.fresh; p.dead = false;
+    };
+    s.dual = seen.dual;
+    put(s.p1, seen.p1);
+    if (s.dual) put(s.p2, seen.p2);
+    s.turns = before.turns;
+    if (s.p1.left != before.p1.left || s.p1.sideways != before.p1.sideways) s.turns += s.turns < 255;
+    s.p1.strain = before.p1.strain; s.p1.wait = before.p1.wait;
+    s.acts = before.acts;
+    info = {};
+    auto use = [&](Player& p, int uid) {
+        if (std::find(p.used.begin(), p.used.end(), uid) != p.used.end()) return;
+        p.used[p.usedPos] = uid; p.usedPos = (uint8_t)((p.usedPos + 1) % p.used.size());
+    };
+    for (int i = 0; i < seen.count; ++i) {
+        Event e = seen.events[i];
+        if (e.kind == EventKind::Jump || e.kind == EventKind::Flip) e.id = before.p1.surface; // where from, or where to
+        else if (e.kind == EventKind::SpiderJump) e.id = s.p1.surface;
+        info.events[info.count++] = e;
+        info.transitions += e.kind == EventKind::Portal;
+        const int uid = e.id < 0 ? -e.id - 1 : e.id;
+        if (e.kind == EventKind::Trigger) { for (auto const& o : m_like.world->objects) if (o.uid == uid && o.change >= 0) s.acts.add(o.change, tick); }
+        else if (e.kind == EventKind::Orb || e.kind == EventKind::Pad || e.kind == EventKind::Teleport) use(e.id < 0 ? s.p2 : s.p1, uid);
+    }
+    info.killer = seen.killer;
+    if (const int area = seen.dead ? 0 : m_like.forbidden(s, tick)) { seen.dead = true; info.killer = area; }
+    if (seen.dead) s.p1.dead = true;
+    s.shot = std::move(shot);
+}
+
+bool Game::piece(Work& w) {
+    auto one = [&](size_t i, int k, bool keep) {
+        Try& t = w.tries[i];
+        StepInfo info;
+        single(*t.s, t.button, t.tick + k, keep, info);
+        if (!(*w.after)(i, k, info) || t.s->dead()) { w.ended[i] = 1; return false; }
+        return k + 1 < t.steps;
+    };
+    if (!moving()) {
+        for (int n = 0; n < 32 && w.next < w.count; ++n, ++w.next) {
+            Try const& t = w.tries[w.next];
+            // A try that is ended early is only of use for what it has shown, so only the last step has to last.
+            for (int k = 0; one(w.next, k, t.all || k + 1 == t.steps); ++k) {}
+        }
+        return w.next >= w.count;
+    }
+    // All of them one step on, then the next one: so everything that moves has to be moved only once.
+    for (int n = 0; n < 32;) {
+        if (w.next >= w.count) { w.next = 0; ++w.stage; if (!w.over) return true; w.over = 0; }
+        Try const& t = w.tries[w.next];
+        if (!w.ended[w.next] && w.stage < t.steps) { w.over += one(w.next, w.stage, true); ++n; }
+        ++w.next;
+    }
+    return false;
+}
+
+void Game::serve(std::chrono::steady_clock::time_point until) {
+    using Clock = std::chrono::steady_clock;
+    std::unique_lock lock(m_mutex);
+    while (!m_closed) {
+        if (m_works.empty()) {
+            lock.unlock();
+            soon([&] { return m_waiting > 0 || m_closed; });
+            lock.lock();
+            if (!m_asked.wait_until(lock, until, [&] { return !m_works.empty() || m_closed; }) || m_closed) break;
+        }
+        // What starts at the same step or soon after it.
+        auto after = [&](Work const* w) { const int d = w->tries[0].tick - m_at; return d >= 0 ? d : d + (1 << 28); };
+        Work* w = *std::min_element(m_works.begin(), m_works.end(), [&](Work const* a, Work const* b) { return after(a) < after(b); });
+        lock.unlock();
+        const auto begin = Clock::now();
+        m_at = w->tries[0].tick;
+        const bool done = piece(*w);
+        const auto now = Clock::now();
+        m_seconds += std::chrono::duration<double>(now - begin).count();
+        lock.lock();
+        if (done) { std::erase(m_works, w); --m_waiting; w->done = true; w->done.notify_one(); }
+        if (now >= until) break;
+    }
+}
+
+void Game::fly(Try* tries, size_t count, After const& after) {
+    if (!count) return;
+    Work w; w.tries = tries; w.count = count; w.after = &after; w.ended.assign(count, 0);
+    bool asked = false;
+    {
+        std::lock_guard lock(m_mutex);
+        if (!m_closed) { asked = true; m_works.push_back(&w); if (!m_waiting++) m_asked.notify_one(); }
+    }
+    if (asked) {
+        if (!soon([&] { return w.done.load(); })) w.done.wait(false);
+        std::lock_guard lock(m_mutex); // whoever has set it is through with `w`
+    }
+    if (m_closed) for (size_t i = 0; i < count; ++i) tries[i].s->p1.dead = true;
+}
+
+void Game::close() {
+    std::lock_guard lock(m_mutex);
+    m_closed = true;
+    for (Work* w : m_works) { w->done = true; w->done.notify_one(); }
+    m_works.clear(); m_waiting = 0;
+    m_asked.notify_all();
+}
+
+void Game::step(State& s, bool button, int tick, StepInfo& info) {
+    const uint8_t strain = s.p1.strain, wait = s.p1.wait;
+    auto known = [&] {
+        std::lock_guard lock(this->known(s.shot.get()));
+        auto const& a = s.shot->ahead[button];
+        if (!a) return false;
+        info = a->info;
+        State next = a->s; // `a` may belong to the shot that is given up here
+        s = std::move(next);
+        return true;
+    };
+    if (!known()) {
+        // Whoever holds or releases the button mostly does so for a while.
+        std::vector<Shot::Ahead> steps; steps.reserve(kAhead);
+        State t = s;
+        Try one{&t, button, tick, kAhead, true};
+        fly(&one, 1, [&](size_t, int, StepInfo const& i) { steps.emplace_back(t, i); return true; });
+        if (steps.empty()) { s.p1.dead = true; info = {}; return; } // closed
+        if (Shot::Ahead::count > kMostStored) {
+            ShotPtr first; { std::lock_guard lock(m_mutex); first = m_first.lock(); m_first.reset(); }
+            if (first) { std::lock_guard lock(this->known(first.get())); first->ahead[0].reset(); first->ahead[1].reset(); }
+        }
+        { std::lock_guard lock(m_mutex); if (m_first.expired()) m_first = s.shot; }
+        ShotPtr at = s.shot;
+        for (auto const& a : steps) {
+            std::lock_guard lock(this->known(at.get()));
+            if (!at->ahead[button]) at->ahead[button] = std::make_unique<Shot::Ahead>(a);
+            if (a.s.dead()) break;
+            at = a.s.shot;
+        }
+        info = steps[0].info; s = steps[0].s;
+    }
+    s.p1.strain = strain; s.p1.wait = wait;
+}
+
+} // namespace gdp

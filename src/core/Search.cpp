@@ -1,4 +1,5 @@
 #include "Search.hpp"
+#include "Game.hpp"
 #include <algorithm>
 #include <array>
 #include <bit>
@@ -278,6 +279,9 @@ private:
         if (m_nodes[n].second < 0) { m_nodes[n].second = (int)m_seconds.size(); m_seconds.push_back(s.p2); }
         else m_seconds[m_nodes[n].second] = s.p2;
     }
+    // With the game: the players behind the states of some layers, by step. Always there for the last layer.
+    static constexpr int kKept = 32;
+    std::map<int, std::vector<ShotPtr>> m_shots;
     int tickOf(int n) const { return m_layers[m_layerOf[n]].tick; }
 
     std::chrono::steady_clock::time_point m_begun;
@@ -370,6 +374,11 @@ private:
             if (keep) place[n] = 0;
         }
         m_lostBefore.resize(m_layers.size());
+        for (auto& [tick, shots] : m_shots) {
+            const int begin = m_layers[layerAt(tick)].begin; size_t to = 0;
+            for (size_t i = 0; i < shots.size(); ++i) if (place[begin + i] >= 0) { if (to != i) shots[to] = std::move(shots[i]); ++to; }
+            shots.resize(to);
+        }
         int next = 0;
         for (int n = 0; n < total; ++n) {
             if (place[n] < 0) { m_lostBefore[m_layerOf[n]] += m_nodes[n].livesFor >= kHorizon; continue; }
@@ -388,7 +397,12 @@ private:
     static constexpr uint32_t kHorizon = kTps * 35 / 100;
     // Forgets everything from the layer that contains `tick` on.
     void rewind(int tick) {
-        const int t = std::max(0, layerAt(tick));
+        int t = std::max(0, layerAt(tick));
+        if (m_sim.game) { // to where the game can go on from
+            auto it = std::prev(m_shots.upper_bound(m_layers[t].tick));
+            t = layerAt(it->first);
+            m_shots.erase(std::next(it), m_shots.end());
+        }
         m_layers.resize(t + 1);
         if ((int)m_lostBefore.size() > t + 1) m_lostBefore.resize(t + 1);
         m_nodes.shrink(m_layers[t].end); m_layerOf.resize(m_layers[t].end);
@@ -416,11 +430,14 @@ private:
             Layer first; first.end = 1; m_nodes[0].key = stateKey(m_sec.start, 1, 0);
             m_layers.push_back(first);
             m_layers[0].length = layerLength(first);
+            m_shots.clear();
+            if (m_sim.game) m_shots[0] = {m_sec.start.shot};
         }
         // What every state of the layer comes to with either input; worked out on all threads, then merged in order.
         // Only what the merging needs is kept together, the rest would only be in the way.
         struct Outcome { uint64_t key; double rank, progress; int killer; uint32_t cell; uint8_t strain, wait, count; bool hop; enum : uint8_t { Lives, Dies, Arrives } fate; };
         std::vector<Outcome> outcomes; std::vector<State> states; std::vector<std::array<Event, 8>> events;
+        std::vector<Game::Try> tries; std::vector<int> whose; std::vector<char> helds;
         std::vector<Cell> cells; std::vector<uint32_t> slots; // a hash table that is emptied quickly
         std::vector<uint64_t> cellKeys;
         struct Fresh { int from; uint8_t strain, wait; };     // a new state: the outcome it was, and the shortest click pause of those merged into it
@@ -448,32 +465,67 @@ private:
             scale = std::max(scale, finest);
             const int total = 2 * (cur.end - cur.begin);
             m_work += total / 2;
-            if ((int)outcomes.size() < total) { outcomes.resize(total); states.resize(total); events.resize(total); }
+            if ((int)outcomes.size() < total) { outcomes.resize(total); states.resize(total); events.resize(total); helds.resize(total); }
+            auto prepare = [&](int i) {
+                Outcome& o = outcomes[i];
+                loadState(cur.begin + i / 2, states[i]);
+                o.count = 0; o.killer = 0; o.hop = false; o.fate = Outcome::Dies;
+            };
+            // Notes what a step has led to; false if this is the end.
+            auto note = [&](int i, bool held, StepInfo const& info) {
+                Outcome& o = outcomes[i]; State const& s = states[i];
+                if (held) for (int e = 0; e < info.count; ++e) o.hop |= info.events[e].kind == EventKind::Jump;
+                if (info.killer) o.killer = info.killer;
+                if (info.count && !m_sec.reached(s, -m_opt.quietDistance))
+                    for (int e = 0; e < info.count; ++e) if (definesType(info.events[e].kind) && o.count < (int)events[i].size()) events[i][o.count++] = canonical(info.events[e]);
+                o.fate = s.dead() ? Outcome::Dies : m_sec.reached(s) ? Outcome::Arrives : Outcome::Lives;
+                return o.fate == Outcome::Lives;
+            };
+            auto conclude = [&](int i) {
+                Outcome& o = outcomes[i]; State const& s = states[i];
+                if (o.fate == Outcome::Dies) return;
+                o.progress = m_sec.progress(s);
+                if (o.fate == Outcome::Lives) { o.key = stateKey(s, scale, next.tick); o.rank = rankOf(s); o.strain = s.p1.strain; o.wait = s.p1.wait; }
+            };
             m_crew.run(total / 2, 64, [&](int a, int b) {
                 for (int n = cur.begin + a; n < cur.begin + b; ++n) { m_nodes[n].label[0] = m_nodes[n].label[1] = 0; m_nodes[n].hops = 0; }
                 for (int i = 2 * a; i < 2 * b; ++i) {
-                    Outcome& o = outcomes[i];
-                    const bool input = i & 1;
-                    State& s = states[i]; loadState(cur.begin + i / 2, s);
-                    o.count = 0; o.killer = 0; o.hop = false;
-                    bool goal = false;
-                    for (int k = 0; k < cur.length && !s.dead() && !goal; ++k) {
-                        if (input && !s.p1.button && !m_sim.rested(s.p1)) o.killer = -1;
+                    prepare(i);
+                    if (m_sim.game) continue;
+                    const bool input = i & 1; State& s = states[i];
+                    for (int k = 0; k < cur.length; ++k) {
+                        if (input && !s.p1.button && !m_sim.rested(s.p1)) outcomes[i].killer = -1;
                         StepInfo info;
                         const bool held = input && s.p1.button;
                         m_sim.step(s, input, m_sec.startTick + cur.tick + k, &info);
-                        if (held) for (int e = 0; e < info.count; ++e) o.hop |= info.events[e].kind == EventKind::Jump;
-                        if (info.killer) o.killer = info.killer;
-                        if (info.count && !m_sec.reached(s, -m_opt.quietDistance))
-                            for (int e = 0; e < info.count; ++e) if (definesType(info.events[e].kind) && o.count < (int)events[i].size()) events[i][o.count++] = canonical(info.events[e]);
-                        goal = !s.dead() && m_sec.reached(s);
+                        if (!note(i, held, info)) break;
                     }
-                    o.fate = s.dead() ? Outcome::Dies : goal ? Outcome::Arrives : Outcome::Lives;
-                    if (o.fate == Outcome::Dies) continue;
-                    o.progress = m_sec.progress(s);
-                    if (o.fate == Outcome::Lives) { o.key = stateKey(s, scale, next.tick); o.rank = rankOf(s); o.strain = s.p1.strain; o.wait = s.p1.wait; }
+                    conclude(i);
                 }
             });
+            if (m_sim.game) {
+                auto const& shots = m_shots.at(cur.tick);
+                tries.clear(); whose.clear();
+                for (int i = 0; i < total; ++i) {
+                    State& s = states[i]; bool button = i & 1;
+                    if (button && !s.p1.button && !m_sim.rested(s.p1)) outcomes[i].killer = -1;
+                    helds[i] = button && s.p1.button;
+                    s.shot = shots[i / 2];
+                    if (m_sim.press(s, button, m_sec.startTick + cur.tick)) { tries.push_back({&s, button, m_sec.startTick + cur.tick, cur.length}); whose.push_back(i); }
+                }
+                m_sim.game->fly(tries.data(), tries.size(), [&](size_t at, int k, StepInfo const& info) {
+                    const int i = whose[at]; State& s = states[i];
+                    if (!note(i, helds[i], info)) return false;
+                    if (k + 1 == cur.length) return true;
+                    bool button = i & 1;
+                    helds[i] = button && s.p1.button;
+                    if (!m_sim.press(s, button, m_sec.startTick + cur.tick + k + 1)) { outcomes[i].fate = Outcome::Dies; return false; }
+                    tries[at].button = button;
+                    return true;
+                });
+                if (m_sim.game->closed()) return false;
+                m_crew.run(total, 256, [&](int a, int b) { for (int i = a; i < b; ++i) conclude(i); });
+            }
             for (int i = 0; i < total; ++i) {
                 Outcome const& o = outcomes[i]; const int n = cur.begin + i / 2, input = i & 1;
                 if (o.fate == Outcome::Dies) { if (o.killer >= 0 && cur.tick >= bestTick - kTps / 4) m_deaths.push_back({cur.tick, o.killer}); continue; }
@@ -540,6 +592,13 @@ private:
             });
             for (int c = 0; c < (int)fresh.size(); ++c) if (State const& s = states[fresh[c].from]; s.dual || s.acts.count) setRest(next.begin + c, s);
             next.end = (int)m_nodes.size();
+            if (m_sim.game) {
+                auto& shots = m_shots[next.tick]; shots.resize(fresh.size());
+                for (size_t c = 0; c < fresh.size(); ++c) shots[c] = std::move(states[fresh[c].from].shot);
+                // Only now and then one is kept, to be able to come back.
+                if (cur.tick && cur.tick / kKept == m_layers[t - 1].tick / kKept) m_shots.erase(cur.tick);
+                for (int i = 0; i < total; ++i) states[i].shot.reset();
+            }
             next.length = layerLength(next);
             const int size = next.end - next.begin;
             m_layers.push_back(std::move(next));

@@ -4,6 +4,7 @@
 #include "../core/Overall.hpp"
 #include "../core/Prove.hpp"
 #include "../core/Route.hpp"
+#include "Physics.hpp"
 #include "Watch.hpp"
 #include <Geode/Geode.hpp>
 #include <atomic>
@@ -111,6 +112,10 @@ private:
         int lost = 0, round = 0;                // plays that did not get through there; searches so far
         float share = 1;                        // of the progress that the search takes up
         std::atomic<float> progress{0}; std::atomic<bool> cancel{false}, done{false};
+        std::shared_ptr<Recording> recording;   // of the level and the player, to go on from with the game's own physics
+        std::unique_ptr<Physics> game;          // nothing: the simulation has to do
+        bool exact = false;                     // it has shown to be the same
+        std::string checked;                    // how that came out
     };
     std::shared_ptr<Job> m_job;
     std::optional<StartAt> m_startAt, m_spareStart; // the second one is switched off
@@ -132,6 +137,11 @@ private:
     static uint8_t locks(PlayLayer* layer); // as in gdp::World
     bool m_locked = false;
     bool m_down = false, m_change = false; // the button in the flight that is being tried
+    void takeOver();                      // lets the game decide what works, if it can be used like that
+    void serve();                         // between frames: tries what the search asks for
+    void mark(bool on);                   // leaves a file while the game's functions are used, to notice a crash
+    bool m_marked = false, m_serving = false;
+    uint32_t m_chance = 0; int m_until = 0; bool m_trialDown = false; // presses of the flight that is only there to compare
     void again(Phase during);             // restarts the flight after this frame, if that still goes on
     void flightOver();                    // on to the next one
     void keepFlight(std::string note);

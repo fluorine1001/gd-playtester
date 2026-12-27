@@ -5,6 +5,7 @@
 #include <array>
 #include <cmath>
 #include <cstdint>
+#include <memory>
 #include <vector>
 
 namespace gdp {
@@ -114,6 +115,7 @@ public:
     bool sawsByMiddle = false;           // the level's "fix radius collision"
     bool clicksChange = false;           // filled in by build: there are such triggers
     std::vector<Change> changes;
+    bool restricted = false;             // filled in by build: there are areas the user has ruled out
     bool revisits = false;               // filled in by build: the player may come back to an object already used
     std::vector<Object> headBlocks;      // filled in by build, by x: they matter before any solid is looked at
     template <class F> void headsNear(float x, float half, F&& f) const {
@@ -252,11 +254,16 @@ struct Player {
     float dir() const { return flipped ? -1.f : 1.f; }
 };
 
+struct Shot; // see Game.hpp
+using ShotPtr = std::shared_ptr<Shot const>;
+class Game;
+
 struct State {
     Player p1, p2;
     bool dual = false;
     uint8_t turns = 0;             // how often the direction of movement has changed
     Activations acts;
+    ShotPtr shot;                  // the same player as the game keeps it, if the game does the steps
     bool dead() const { return p1.dead || (dual && p2.dead); }
 };
 
@@ -285,6 +292,7 @@ class Simulator {
 public:
     World const* world;
     Physics physics;
+    Game* game = nullptr;          // does the steps in place of the simulation, for states with a `shot`
     // Fastest clicking a player can keep up, as steps per click; 0 = no limit. Two or three clicks may
     // come faster than that, as in a double click. A click that comes too soon counts as a failed play.
     int clickCost = kTps / 15;
@@ -292,6 +300,10 @@ public:
     explicit Simulator(World const& w) : world(&w) {}
     // Advances one step with the button up or down during it. `tick` is the absolute step index.
     void step(State& s, bool button, int tick, StepInfo* info = nullptr) const;
+    // What comes before a step: clicks are counted, and the button may not get through. False if that ends the play.
+    bool press(State& s, bool& button, int tick) const;
+    // An area the user has ruled out and that one of the players touches; 0 if there is none.
+    int forbidden(State const& s, int tick) const;
     // Floor and ceiling a portal at height y creates for a mode.
     static void corridor(Player& p, float portalY, bool noBounds, bool dual);
 

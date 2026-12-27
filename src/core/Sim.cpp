@@ -1,4 +1,5 @@
 #include "Sim.hpp"
+#include "Game.hpp"
 #include <algorithm>
 #include <atomic>
 #include <cmath>
@@ -212,6 +213,7 @@ void World::build() {
     static std::atomic<int> worlds{0};
     serial = ++worlds;
     tracks.resize(objects.size()); effects.resize(objects.size());
+    restricted = std::any_of(objects.begin(), objects.end(), [](Object const& o) { return o.kind == Kind::Forbidden; });
     revisits = vertical || std::any_of(objects.begin(), objects.end(), [](Object const& o) {
         return o.reverse || o.kind == Kind::Reverse || o.kind == Kind::Teleport || o.kind == Kind::TeleportOrb; });
     for (auto& o : objects) { o.byMiddle = sawsByMiddle; o.cosine = std::cos(o.angle); o.sine = std::sin(o.angle); }
@@ -344,18 +346,14 @@ void Simulator::corridor(Player& p, float portalY, bool noBounds, bool dual) {
     p.ceil = p.floor + height;
 }
 
-void Simulator::step(State& s, bool button, int tick, StepInfo* out) const {
-    StepInfo local; StepInfo& info = out ? *out : local;
-    info = {};
-    if (s.dead()) return;
+bool Simulator::press(State& s, bool& button, int tick) const {
     const uint8_t lock = world->lockAt(tick);
-    const bool other = button && !(lock & 2);          // what the second player gets
     if (button && (lock & 1) && (!s.dual || (lock & 2))) {
-        if (lock & 4) { s.p1.dead = true; return; }
+        if (lock & 4) return false;
         button = false;
     }
     if (button && !s.p1.button) {
-        if (!rested(s.p1)) { s.p1.dead = true; return; }
+        if (!rested(s.p1)) return false;
         s.p1.strain = (uint8_t)(s.p1.strain + clickCost);
         s.p1.wait = (uint8_t)(clickCost / 3);
     }
@@ -364,6 +362,16 @@ void Simulator::step(State& s, bool button, int tick, StepInfo* out) const {
             if (const int then = world->changes[s.acts.change[k]].onClick; then >= 0 && !s.acts.has(then)) s.acts.add(then, tick);
     if (s.p1.strain > 0) --s.p1.strain;
     if (s.p1.wait > 0) --s.p1.wait;
+    return true;
+}
+
+void Simulator::step(State& s, bool button, int tick, StepInfo* out) const {
+    StepInfo local; StepInfo& info = out ? *out : local;
+    info = {};
+    if (s.dead()) return;
+    const bool other = button && !(world->lockAt(tick) & 2); // what the second player gets
+    if (!press(s, button, tick)) { s.p1.dead = true; return; }
+    if (game && s.shot) { game->step(s, button, tick, info); return; }
     const bool two = s.dual, tilted = world->tilted;
     Player before = s.p1;
     const Mode mode1 = s.p1.mode, mode2 = s.p2.mode;
@@ -401,6 +409,17 @@ void Simulator::step(State& s, bool button, int tick, StepInfo* out) const {
         info.transitions += second.transitions;
         if (s.p2.dead) info.killer = second.killer;
     }
+}
+
+int Simulator::forbidden(State const& s, int tick) const {
+    int found = 0;
+    if (world->restricted) for (int k = 0; k < (s.dual ? 2 : 1); ++k) {
+        Player const& p = k ? s.p2 : s.p1;
+        world->around(p.x, p.y, tick, s.acts, p.sideways, [&](Object const& o) {
+            if (o.kind == Kind::Forbidden && (o.players & (k + 1)) && boxHit(p.x, p.y, p.half(), o, p.turn)) found = o.uid;
+        });
+    }
+    return found;
 }
 
 void Simulator::turnAround(State& s, Player& p) {

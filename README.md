@@ -10,6 +10,8 @@ play through a part of a level, lets you watch each one, and rates how hard it i
    **Start pos** instead opens the level, where the start can be put anywhere with any gamemode, speed and so on, like
    the start position object of the editor; Y counts from the ground.
    The percentage can also be typed: the part then starts there in the state the player has at that moment.
+   All percentages are places in the whole level. After a start position or a practice checkpoint, *Start* shows where
+   that one is, not 0.
 2. Type the end percentage, or pause there and press **Set here** next to *End*.
 3. **Analyze.** The game flies through the part once to record moving objects, and once more for every trigger
    orb and touch trigger to see what it does, and once with the button going up and down, to compare the physics
@@ -21,6 +23,21 @@ play through a part of a level, lets you watch each one, and rates how hard it i
 5. If there is no way through, the window says where every play ends, at which object, and whether it is only a
    matter of clicking faster than the limit. **Watch furthest try** shows how far one gets. A report of the part
    is saved in the mod's folder `reports` (**Open report**); `tests/replay.cpp` repeats the search from it.
+
+## Keeping results
+
+The last result of a level stays until the next analysis is through or it is cleared: when the level is left, when the game
+is closed, and when the start, the end or the no-go areas are changed. An analysis that is stopped or fails leaves it in
+place. It is back as soon as **Playtest** is pressed. If another part has been set up meanwhile, the line at the bottom says which part the result
+is about; **Play** and **Check all** go there and set that part up again.
+
+**Save/Load** keeps results under a name, any number per level, lists them and clears the one that is shown. The files are in the mod's folder `results`.
+They hold the plays, their ratings and marks, how they went in the game, and the part. The overall rating is worked out again
+from them (`src/core/Saved.hpp`). The window says so when the level or its no-go areas have changed since.
+
+The game cannot keep practice checkpoints. A result that began at one is played from a start position with the same place, gamemode and speed once
+the level has been left, so what was moving or falling at that moment may be different. Results that begin at a **Start pos** or at the
+beginning of the level do not have this problem.
 
 ## Editing in the level
 

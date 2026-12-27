@@ -16,6 +16,7 @@ jobs:
       - run: g++ -std=c++20 -O2 -pthread -Wall -Wextra tests/overall.cpp src/core/*.cpp -o run-overall && ./run-overall
       - run: g++ -std=c++20 -O2 -pthread -Wall -Wextra tests/prove.cpp src/core/*.cpp -o run-prove && ./run-prove
       - run: g++ -std=c++20 -O2 -pthread -Wall -Wextra tests/native.cpp src/core/*.cpp -o run-native && ./run-native
+      - run: g++ -std=c++20 -O2 -pthread -Wall -Wextra tests/saved.cpp src/core/*.cpp -o run-saved && ./run-saved
   mod:
     name: mod (${{ matrix.gd }})
     runs-on: windows-latest

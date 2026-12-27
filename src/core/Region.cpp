@@ -778,9 +778,9 @@ public:
                     auto const* on = layer.lines(i);
                     Finger free; free.most.fill(255);
                     if (on && on->line.moves & 2) { // further along with every bit further on the line, so only from some point on
-                        State far = end; far.p1.x = m_sec.endX + 2 * (past + 1) * end.p1.ahead();
+                        State beyond = end; beyond.p1.x = m_sec.endX + 2 * (past + 1) * end.p1.ahead();
                         const float edge = m_sec.endX + past * end.p1.ahead() - on->line.at[1] + on->line.at[on->line.lead()];
-                        if (m_sec.reached(far, past)) out.push_back(end.p1.left ? Region{-1e9f, edge, free} : Region{edge, 1e9f, free});
+                        if (m_sec.reached(beyond, past)) out.push_back(end.p1.left ? Region{-1e9f, edge, free} : Region{edge, 1e9f, free});
                     } else if (m_sec.reached(end, past)) out.push_back({-1e9f, 1e9f, free});
                     if (out.empty() || out[0].lo > -1e8f || out[0].hi < 1e8f) for (int b = 0; b < 2; ++b) for (Piece const& p : layer.of(i, b)) back(p, b && layer.clicks[i], m_layers[t + 1], out);
                     best(out);

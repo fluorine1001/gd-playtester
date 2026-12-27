@@ -277,6 +277,12 @@ void ZoneEdit::press(Point at, float pixel, Keys keys) {
             return;
         }
         case Tool::Section: {
+            if (keys.ctrl) { // the whole part in one go: from here to where it is released
+                m_drag = Drag::Mark; m_hit = 0; m_grabbed = {};
+                placingEnd = false; putMark(at, keys.shift);
+                placingEnd = true;
+                return;
+            }
             // Markers can be dragged; a free place gets the one that is due.
             const bool start = onMark(at, false), end = onMark(at, true);
             const Point s = mark(false);
@@ -522,7 +528,7 @@ bool ZoneEdit::onMark(Point p, bool end) const {
     // The end is a line across the way.
     const int i = markIndex(true);
     const bool lying = i >= 0 && route[i].sideways;
-    return std::fabs(lying ? p.y - m.y : p.x - m.x) < reach && std::fabs(lying ? p.x - m.x : p.y - m.y) < kMarkReach + reach;
+    return std::fabs(lying ? p.y - m.y : p.x - m.x) < reach; // at any height
 }
 
 // Exactly where it is put. With `snap` it stands on top of something, otherwise at the edges of objects or in the grid.

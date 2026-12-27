@@ -56,7 +56,8 @@ mod when they are opened: places, sizes and names of the pictures, not the pictu
 
 ### Start and end
 
-Left click sets the start, right click the end, and both can be dragged, here and on the line at the bottom. I and O set
+Left click sets the start, right click the end; Ctrl + drag sets both in one go. Both can be dragged, here (the end at any
+height) and on the line at the bottom. I and O set
 them at the pointer in either mode. They stand exactly where they are put; only with Shift they snap to blocks and the
 grid. Percentages and coordinates can be typed.
 

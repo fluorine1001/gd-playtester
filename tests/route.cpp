@@ -113,6 +113,10 @@ int main() {
         e.endStep(); e.placingEnd = false; e.nudge(.1f, 0); CHECK(close(e.part.start->x, 41.049f * 30 + .1f, .04f), "arrow keys");
         e.press(e.mark(false), .1f, {}); const Point m = e.mark(false); e.drag({m.x + 7.77f, m.y}, {}); e.release(); CHECK(close(e.mark(false).x, m.x + 7.77f, 1e-3f), "dragged");
         e.press(e.mark(false), 1, kShift); e.drag({1501, 107}, kShift); e.release(); CHECK(e.mark(false).x == 1500 && e.mark(false).y == 105, "snaps with Shift: %f %f", e.mark(false).x, e.mark(false).y);
+        e.press({900, 120}, 1, {false, false, true}); for (float x : {910.f, 1000.f, 1200.5f}) e.drag({x, 130}, {}); e.release();
+        CHECK(e.part.start->x == 900 && e.part.end->x == 1200.5f && passesUntil(e.route, e.part) == 1, "both in one go");
+        e.press({1202, 700}, 1, {}); CHECK(e.placingEnd && !e.framing(), "the end at any height"); e.drag({1302, 700}, {}); e.release(); CHECK(close(e.part.end->x, 1300.5f, 1e-3f), "%f", e.part.end->x);
+        e.undo(); e.undo();
         // Switched off and on again, with everything that was chosen.
         auto hand = *e.part.start; hand.own = hand.mirror = hand.resetCamera = true; hand.order = 7; hand.channel = 2; e.setStart(hand); const Part was = e.part;
         e.switchStart(); CHECK(!e.part.start && e.part.from == 0 && e.part.spare == hand, "off"); e.switchStart(); CHECK(e.part == was, "on");

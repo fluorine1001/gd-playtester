@@ -817,6 +817,8 @@ void ZoneEditor::drawPart() {
         const bool lying = way(to).sideways;
         const float reach = gdp::kMarkReach, bold = active && m_edit.placingEnd ? 1.8f : 1.1f;
         m_marks->drawSegment(lying ? CCPoint{end.x - reach, end.y} : CCPoint{end.x, end.y - reach}, lying ? CCPoint{end.x + reach, end.y} : CCPoint{end.x, end.y + reach}, bold * pixel, gold);
+        // Can be taken hold of anywhere along the screen.
+        m_marks->drawSegment(lying ? CCPoint{low.x, end.y} : CCPoint{end.x, low.y}, lying ? CCPoint{high.x, end.y} : CCPoint{end.x, high.y}, .5f * pixel, {1, .8f, 0, .6f});
         // Which way the player goes past it.
         const float s = (way(to).left ? -7 : 7) * pixel;
         CCPoint arrow[] = {lying ? CCPoint{end.x, end.y + 2 * s} : CCPoint{end.x + 2 * s, end.y},
@@ -1148,7 +1150,7 @@ void ZoneEditor::buildHint() {
         "Rub areas away, or only the selected ones. Alt + wheel: size.",
         "Click between floor and ceiling to close the way there, or drag along it.",
         "Drag to look around.",
-        "Left click: start. Right click: end. Both can be dragged, also on the line below."};
+        "Left click: start. Right click: end. Ctrl + drag: from start to end in one go."};
     const auto size = CCDirector::get()->getWinSize();
     const Tool tool = m_edit.tool();
     const bool section = tool == Tool::Section, chosen = !section && !m_edit.selection.empty();
@@ -1315,7 +1317,7 @@ void ZoneEditor::buildHelp() {
     static const std::vector<Line> columns[] = {
         {{"Mouse", ""}, {"Right or middle drag", "move the view, with any tool"}, {"Drag beside everything", "move the view (Selection, Start and end)"}, {"Wheel", "zoom at the pointer"}, {"Shift / Alt + wheel", "sideways / up and down"},
          {"Click", "select; beside it: deselect"}, {"Right click", "select with any tool; again: the one behind"}, {"Shift + click", "add or take away"}, {"Shift or Ctrl + drag", "select in a frame"}, {"Hold Ctrl", "select while drawing"}, {"Double click", "points of an area"}, {"Alt + drag", "copy an area"},
-         {"Line below", "drag the flags or the view; Shift: finer"}, {"Start and end", ""}, {"Left / right click", "start / end"}, {"I / O", "start / end at the pointer, in both modes"}, {"Shift + I / O", "go there"}, {"Shift + drag", "snap to blocks"}, {"X", "disable the start"}},
+         {"Line below", "drag the flags or the view; Shift: finer"}, {"Start and end", ""}, {"Left / right click", "start / end"}, {"Ctrl + drag", "from start to end in one go"}, {"I / O", "start / end at the pointer, in both modes"}, {"Shift + I / O", "go there"}, {"Shift + drag", "snap to blocks"}, {"X", "disable the start"}},
         {{"Keys", ""}, {"Tab", "areas <-> start and end"}, {"V  A", "selection, points"}, {"M  L  P", "box, ellipse, pen"}, {"B  E  G", "brush, eraser, fill gap"}, {"Space, H", "move the view"}, {"Q  W", "previous, next area"}, {"F", "show the selection or the part"}, {"Home  End", "beginning, end of the level"},
          {"[  ]", "brush size, shrink and grow, or other pass"}, {"Arrows", "move by 1; Shift: 30, Alt: 0.1"}, {"X  K", "area on/off, lock"}, {"N", "snapping on/off"}, {"Ctrl + C  X  V  D", "copy, cut, paste at the pointer, duplicate"}, {"Ctrl + F", "paste in the same place"}, {"Ctrl + A,  + Shift", "select all, none"}, {"Ctrl + Z,  + Shift", "undo, redo"}, {"Delete", "area, point, or start / end"}, {"Esc", "deselect, then Selection, then close"}}};
     for (int c = 0; c < 2; ++c) {
@@ -1329,7 +1331,7 @@ void ZoneEditor::buildHelp() {
                 label->setColor({255, 220, 90});
                 text(does, "chatFont.fnt", .5f, {x + 98, y}, {0, .5f}, size.width / 2 - 118)->setZOrder(9);
             }
-            y -= 15.4f;
+            y -= 14.8f;
         }
     }
 }

@@ -143,6 +143,12 @@ void play::writeBlock(GJBaseGameLayer* layer, std::vector<uint64_t> const& block
     for (auto const& f : l.own) std::memcpy((char*)&layer->m_gameState + f.from, (char const*)(block.data() + 2 * l.playerWords) + f.at, f.size);
 }
 
+// How many steps something still lasts. They go on counting below zero, where nothing hangs on them any more.
+static bool counter(std::string_view name) {
+    static const std::set<std::string_view> all = {"m_reverseRelated", "m_stateBoostX", "m_stateBoostY", "m_stateFlipGravity", "m_stateForce", "m_stateScale", "m_stateOnGround", "m_stateNoStickX", "m_stateNoStickY"};
+    return all.contains(name);
+}
+
 uint64_t play::core(std::vector<uint64_t> const& block, bool height, bool along) {
     // By name, so that those that a version of the game does not have are passed over. The ones of slopes and dashes keep their
     // last values for ever and only count during one.
@@ -156,10 +162,10 @@ uint64_t play::core(std::vector<uint64_t> const& block, bool height, bool along)
     static const std::set<std::string_view> slopes = {"m_yVelocityBeforeSlope", "m_slopeStartTime", "m_slopeAngle", "m_slopeAngleRadians", "m_currentSlope", "m_currentSlope2", "m_slopeVelocity",
         "m_currentSlopeYVelocity", "m_maybeUpsideDownSlope", "m_isCurrentSlopeTop", "m_slopeFlipGravityRelated"};
     static const std::set<std::string_view> dashes = {"m_dashX", "m_dashY", "m_dashAngle", "m_dashStartTime", "m_dashRing"};
-    struct Part { int at, size; bool real, place = false; };
+    struct Part { int at, size; bool real, place = false, counts = false; };
     static const auto chosen = [](std::vector<Field> const& fields, std::set<std::string_view> const& names) {
         std::vector<Part> out;
-        for (auto const& f : fields) if (names.contains(f.name)) for (int k = 0; k < f.size; k += 8) out.push_back({f.at + k, std::min(8, f.size - k), f.real, std::string_view(f.name) == "m_position"});
+        for (auto const& f : fields) if (names.contains(f.name)) for (int k = 0; k < f.size; k += 8) out.push_back({f.at + k, std::min(8, f.size - k), f.real, std::string_view(f.name) == "m_position", counter(f.name)});
         return out;
     };
     auto const& l = layout();
@@ -169,7 +175,7 @@ uint64_t play::core(std::vector<uint64_t> const& block, bool height, bool along)
     static const int dual = [&] { for (auto const& f : l.own) if (std::string_view(f.name) == "m_isDualMode") return f.at; return -1; }();
     uint64_t h = 0;
     auto add = [&](char const* from, std::vector<Part> const& parts) {
-        for (auto const& p : parts) { uint64_t v = 0; std::memcpy(&v, from + p.at, p.size); if (p.place) v &= (height ? ~0ull : 0xFFFFFFFFull) & (along ? ~0ull : ~0xFFFFFFFFull); h ^= v + 0x9E3779B97F4A7C15ull + (h << 6) + (h >> 2); h = (h ^ h >> 32) * 0xff51afd7ed558ccdull; h ^= h >> 29; }
+        for (auto const& p : parts) { uint64_t v = 0; std::memcpy(&v, from + p.at, p.size); if (p.counts && !height && (int32_t)v <= 0) v = 0; if (p.place) v &= (height ? ~0ull : 0xFFFFFFFFull) & (along ? ~0ull : ~0xFFFFFFFFull); h ^= v + 0x9E3779B97F4A7C15ull + (h << 6) + (h >> 2); h = (h ^ h >> 32) * 0xff51afd7ed558ccdull; h ^= h >> 29; }
     };
     auto const base = (char const*)(block.data() + 2 * l.playerWords);
     add(base, own);
@@ -337,12 +343,10 @@ uint64_t Flight::exact() const {
 }
 
 uint64_t Flight::flat() const {
-    Flight f; f.core = still; f.led = led; f.extra = extra;
-    return f.alike();
+    return hash(still, true);
 }
 uint64_t Flight::loose() const {
-    Flight f; f.core = free; f.led = led; f.extra = extra;
-    return f.alike();
+    return hash(free, false); // what has been used stays behind
 }
 
 gdp::ShotPtr Physics::carried(gdp::State const& from, gdp::State const& a, gdp::State const& b, gdp::State const& first, gdp::State const& then, float y, int tick) const {
@@ -354,7 +358,7 @@ gdp::ShotPtr Physics::carried(gdp::State const& from, gdp::State const& a, gdp::
     if (waits(from.p1.x)) return nullptr;
     auto const& l = layout();
     struct Part { int at, size; };
-    struct Lists { std::vector<Part> points, places, time, rest; };
+    struct Lists { std::vector<Part> points, places, time, counters, rest; };
     static const Lists lists = [&] {
         Lists out;
 #define TEXT(name) TEXT_(name)
@@ -364,6 +368,7 @@ gdp::ShotPtr Physics::carried(gdp::State const& from, gdp::State const& a, gdp::
             if (n == "m_position" || n == "m_lastPosition" || n == TEXT(LAST_POSITION)) out.points.push_back({field.at, field.size});
             else if (n == "m_positionX" || n == "m_unmodifiedPositionX" || n == "m_totalTime" || n == "m_gravityMod" || n == "m_controlsDisabled") out.time.push_back({field.at, field.size});
             else if (n == "m_positionY" || n == "m_unmodifiedPositionY") out.places.push_back({field.at, field.size});
+            else if (counter(n) && field.size == 4) out.counters.push_back({field.at, field.size});
             else out.rest.push_back({field.at, field.size});
         }
 #undef TEXT
@@ -380,6 +385,11 @@ gdp::ShotPtr Physics::carried(gdp::State const& from, gdp::State const& a, gdp::
     Nodes n, na, nb, n2; std::memcpy(&n, at, sizeof n); std::memcpy(&na, pa, sizeof n); std::memcpy(&nb, pb, sizeof n); std::memcpy(&n2, p2, sizeof n);
     const float before = n.y;
     for (auto const& p : lists.rest) if (std::memcmp(pa + p.at, pb + p.at, p.size)) std::memcpy(at + p.at, pb + p.at, p.size);
+    for (auto const& p : lists.counters) {
+        int was, then, own; std::memcpy(&was, pa + p.at, 4); std::memcpy(&then, pb + p.at, 4); std::memcpy(&own, at + p.at, 4);
+        own = then <= was ? own + (then - was) : then; // one step less, or set anew
+        std::memcpy(at + p.at, &own, 4);
+    }
     for (auto const& p : lists.time) std::memcpy(at + p.at, p2 + p.at, p.size);
     // Heights: as far from where the player is, or was, as in the other step.
     for (auto const& p : lists.places) { const double v = y + (load(pb + p.at) - nb.y); std::memcpy(at + p.at, &v, 8); }
@@ -427,8 +437,9 @@ gdp::ShotPtr Physics::lifted(gdp::State const& s, float y) const {
     static_cast<Flight&>(*shot).level = f.level; static_cast<Flight&>(*shot).presses = f.presses;
     return shot;
 }
-uint64_t Flight::alike() const {
-    uint64_t h = core ^ led;
+uint64_t Flight::alike() const { return hash(core, true); }
+uint64_t Flight::hash(uint64_t h, bool used) const {
+    h ^= led;
     if (!extra) return h;
     auto add = [&](uint64_t v) { h ^= v + 0x9E3779B97F4A7C15ull + (h << 6) + (h >> 2); h = (h ^ h >> 32) * 0xff51afd7ed558ccdull; h ^= h >> 29; };
     for (int k = 0; k < 2; ++k) {
@@ -436,8 +447,8 @@ uint64_t Flight::alike() const {
         add(extra->touching[k].size()); for (auto o : extra->touching[k]) add((uint64_t)(uintptr_t)o);
         for (auto const& [id, on] : extra->forces[k]) add((uint64_t)(uint32_t)id << 1 | on);
     }
-    for (auto const& [o, who] : extra->spent) add((uint64_t)(uintptr_t)o ^ (uint64_t)who << 56);
-    for (auto o : extra->broken) add((uint64_t)(uintptr_t)o);
+    if (used) for (auto const& [o, who] : extra->spent) add((uint64_t)(uintptr_t)o ^ (uint64_t)who << 56);
+    if (used) for (auto o : extra->broken) add((uint64_t)(uintptr_t)o);
     for (double v : extra->led) add(std::bit_cast<uint64_t>(v));
     return h;
 }

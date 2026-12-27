@@ -29,6 +29,7 @@ struct Flight : gdp::Shot {
     uint64_t alike() const override;
     uint64_t flat() const override;
     uint64_t loose() const override;
+    uint64_t hash(uint64_t h, bool used) const;                      // `h` with what does not have a fixed size
     Flight() = default;
     Flight(Flight const& o) : gdp::Shot(), bits(o.bits), words(o.words), extra(o.extra), led(o.led), core(o.core), still(o.still), free(o.free), level(o.level), presses(o.presses) {}
     struct Extra {

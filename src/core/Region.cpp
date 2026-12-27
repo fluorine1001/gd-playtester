@@ -67,11 +67,11 @@ void edges(World const& world, Player const& p, int tick, Activations const& act
 
 // What a player of these heights can touch in the next step: 0 nothing, 1 only the ground or the ceiling, 2 objects.
 int touches(World const& world, Player const& p, int tick, Activations const& acts, float lo, float hi) {
-    const float half = p.half(), far = 5, high = std::fabs(p.vy) / 4 + 3;
+    const float half = p.half(), apart = 5, high = std::fabs(p.vy) / 4 + 3;
     bool met = false;
     auto see = [&](Object const& o) {
         if (met || o.kind == Kind::Decoration) return;
-        const float w = World::extent(o) + half + far, h = World::tall(o) + half + high;
+        const float w = World::extent(o) + half + apart, h = World::tall(o) + half + high;
         met = std::fabs(o.x - p.x) < w && o.y + h > lo && o.y - h < hi;
     };
     for (float y = lo; !met; y += 15) { world.around(p.x, std::min(y, hi), tick, acts, p.sideways, see); if (y >= hi) break; }

@@ -1,6 +1,7 @@
 #include "Region.hpp"
 #include "Game.hpp"
 #include <algorithm>
+#include <bit>
 #include <chrono>
 #include <cstdio>
 #include <span>
@@ -44,7 +45,22 @@ struct Finger {
 };
 struct Region { float lo, hi; Finger finger; };
 
+// Two players, or gameplay that is turned, need more than a height. What can be reached with one set of inputs is still a line: some
+// of the four coordinates move along with one number, the others are fixed to it. They are, in this order, across and along for the
+// first player, then for the second one. The number is the first that moves.
+using Places = std::array<float, 4>;
+Places placesOf(State const& s) { return {s.p1.y, s.p1.x, s.dual ? s.p2.y : 0, s.dual ? s.p2.x : 0}; }
+void put(State& s, Places const& at) { s.p1.y = at[0]; s.p1.x = at[1]; if (s.dual) { s.p2.y = at[2]; s.p2.x = at[3]; } }
+bool plain(State const& s) { return !s.dual && !s.p1.sideways; }
+struct Line {
+    uint8_t moves = 1; Places at{}; // one point of it
+    int lead() const { return std::countr_zero((unsigned)moves); }
+    Places to(float u) const { Places p = at; const float by = u - at[lead()]; for (int c = 0; c < 4; ++c) if (moves >> c & 1) p[c] = c == lead() ? u : at[c] + by; return p; }
+};
+constexpr int kLoose = 1 << 28; // a sample's next manner is not known before it is known on which line it is
+
 struct Manner {
+    bool lined = false; Line line;   // more than a height
     State state;                     // one of them; without a shot if it has not been needed yet, then it is put together from these
     ShotPtr origin; std::shared_ptr<Game::Trail const> since; State const* example = nullptr; std::shared_ptr<State const> now;
     uint64_t loose = 0, behind = 0;
@@ -53,7 +69,7 @@ struct Manner {
     bool clicks = false;             // the button is not down yet
 };
 
-struct Sample { float y, to; int next, info = 0; };
+struct Sample { float y, to; int next, info = 0, held = -1; }; // `held`: the state after it, if a height is not enough
 
 // Heights at which something may change for this player.
 void edges(World const& world, Player const& p, int tick, Activations const& acts, float lo, float hi, std::vector<float>& out) {
@@ -149,6 +165,9 @@ struct Map : Atlas, std::enable_shared_from_this<Map> {
         std::vector<uint64_t> keys; std::vector<Player> players; std::vector<int> acts; std::vector<uint8_t> turns; std::vector<char> clicks;
         std::vector<Piece> pieces; std::vector<uint32_t> first{0};   // of manner i with the button up or down: 2 * i + button
         std::vector<Region> wins; std::vector<uint32_t> firstWin{0};
+        struct Lined { Line line; bool dual; Player second; uint64_t loose; };
+        std::vector<Lined> lined; std::vector<int> lineOf;          // empty as long as heights are enough
+        Lined const* lines(size_t i) const { return i < lineOf.size() && lineOf[i] >= 0 ? &lined[lineOf[i]] : nullptr; }
         float x = 0;
         std::span<Piece const> of(size_t i, bool b) const { return {pieces.data() + first[2 * i + b], first[2 * i + b + 1] - first[2 * i + b]}; }
         std::span<Region const> winsOf(size_t i) const { return firstWin.size() > i + 1 ? std::span<Region const>{wins.data() + firstWin[i], firstWin[i + 1] - firstWin[i]} : std::span<Region const>{}; }
@@ -175,15 +194,16 @@ struct Map : Atlas, std::enable_shared_from_this<Map> {
         auto const& from = static_cast<At const&>(*s.shot);
         const size_t t = from.step; (void)tick;
         s.p1.button = button;
-        Piece const* p = t + 1 < layers.size() ? at(layers[t].of(from.manner, button), s.p1.y) : nullptr;
+        Piece const* p = t + 1 < layers.size() ? at(layers[t].of(from.manner, button), from.y) : nullptr;
         if (!p) { s.p1.dead = true; return; }
         info = infos[p->info];
-        const float y = p->fixed ? p->by : s.p1.y + p->by;
+        const float y = p->fixed ? p->by : from.y + p->by;
         Layer const& next = layers[t + 1];
-        if (p->to == kDead) { s.p1.y = y; if (next.x != 0) s.p1.x = next.x; s.p1.dead = true; return; }
+        if (p->to == kDead) { if (layers[t].lines(from.manner)) { s.p1.dead = true; return; } s.p1.y = y; if (next.x != 0) s.p1.x = next.x; s.p1.dead = true; return; }
         const uint8_t strain = s.p1.strain, wait = s.p1.wait;
         s.p1 = next.players[p->to]; s.p1.y = y; s.p1.strain = strain; s.p1.wait = wait;
         s.turns = next.turns[p->to]; s.acts = acts[next.acts[p->to]]; s.dual = false;
+        if (auto const* l = next.lines(p->to)) { s.dual = l->dual; s.p2 = l->second; s.p2.button = button; put(s, l->line.to(y)); }
         if (through && !inside(next.winsOf(p->to), y, s.p1).first) { s.p1.dead = true; info.killer = 0; }
         s.shot = std::make_shared<At>(from.map, (int)t + 1, p->to, y);
     }
@@ -220,8 +240,9 @@ class Search {
     std::unordered_map<uint64_t, First> m_first;
 
     struct End { float y; State state; int to; };
+    std::vector<State> m_held; std::unordered_map<uint64_t, int> m_kinds; // of this step, for lines
     struct Job { int from; bool button; Range at; std::vector<Sample> samples, more; int touch = 2; uint64_t key = 0; bool done = false; std::vector<End> ends; float by = 0; };
-    struct Ask { int from; bool button; float y; int to = kDead; float at = 0; Job* job = nullptr; int info = 0; };
+    struct Ask { int from; bool button; float y; int to = kDead; float at = 0; Job* job = nullptr; int info = 0, held = -1; };
     std::vector<Ask> m_asks;
 
     static uint64_t keyOf(State const& s, uint64_t loose, uint64_t behind, uint64_t course) {
@@ -235,6 +256,20 @@ class Search {
         uint64_t h = mix(bits(s.p1.x), (uint64_t)s.p1.speed | (uint64_t)s.turns << 8 | (uint64_t)(button != s.p1.button) << 16);
         for (int k = 0; k < s.acts.count; ++k) h = mix(h, (uint64_t)s.acts.change[k] << 32 | (uint32_t)s.acts.tick[k]);
         return h;
+    }
+    // On a line, without where it is.
+    static uint64_t kindOf(State const& s, int tick) {
+        State t = s; t.p1.x = 0;
+        if (s.dual) t.p1.floor += 3 * s.p2.floor, t.p1.ceil += 3 * s.p2.ceil;
+        return keyOf(t, s.shot->loose(), s.shot->behind(), s.shot->course(tick));
+    }
+    int settle(State const& s, uint8_t moves, int tick) {
+        Line l{moves, placesOf(s)};
+        uint64_t key = mix(kindOf(s, tick), moves);
+        for (int c = 0; c < 4; ++c) if (c != l.lead()) key = mix(key, (uint64_t)std::llround((moves >> c & 1 ? (double)l.at[c] - l.at[l.lead()] : l.at[c]) * (c & 1 ? 128 : 512)));
+        const auto [at, fresh] = place(key, tick);
+        if (fresh) { auto& m = m_next[at]; m.lined = true; m.line = l; m.clicks = !s.p1.button; m.origin = s.shot; m.state = s; }
+        return at;
     }
     std::pair<int, bool> place(uint64_t key, int tick) {
         auto [it, fresh] = m_known.try_emplace(key, (int)m_next.size());
@@ -263,6 +298,7 @@ class Search {
     }
     // This manner at a height, for the game.
     ShotPtr shotOf(Manner const& m, float y) const {
+        if (m.lined) return y == m.line.at[m.line.lead()] ? m.state.shot : m_sim.game->moved(m.state, m.line.to(y));
         if (!m.state.shot) return m_sim.game->made(*m.origin, *m.example, *m.now, y, m.since.get());
         return y == m.state.p1.y ? m.state.shot : m_sim.game->lifted(m.state, y);
     }
@@ -278,7 +314,8 @@ class Search {
                 Ask const& a = m_asks[first + i];
                 State const& from = m_now[a.from].state;
                 State& s = states[i];
-                s = from; s.p1.y = a.y; s.shot = shotOf(m_now[a.from], a.y);
+                s = from; if (m_now[a.from].lined) put(s, m_now[a.from].line.to(a.y)); else s.p1.y = a.y;
+                s.shot = shotOf(m_now[a.from], a.y);
                 if (!s.shot) { r.why = "something here depends on the height itself"; return false; }
                 shots[i] = s.shot;
                 bool button = a.button;
@@ -291,8 +328,12 @@ class Search {
                 Ask& a = m_asks[first + which[k]]; State& s = states[which[k]];
                 a.info = infoOf(infos[k]); a.at = s.p1.y;
                 if (s.dead()) continue;
-                if (s.dual || s.p1.sideways) { r.why = s.dual ? "two players" : "turned gameplay"; return false; }
                 s.p1.strain = s.p1.wait = 0;
+                if (m_now[a.from].lined || !plain(s)) {
+                    a.to = kLoose + m_kinds.try_emplace(kindOf(s, tick + 1), (int)m_kinds.size()).first->second;
+                    a.held = (int)m_held.size(); m_held.push_back(std::move(s));
+                    continue;
+                }
                 if (a.job && a.job->touch < 2) {
                     Manner const& m = m_now[a.from];
                     if (auto& first = m_first[along(m.state, a.button)]; !first.asked) {
@@ -310,38 +351,77 @@ class Search {
 
     static bool shifts(Sample const& a, Sample const& b) { return std::fabs((b.to - a.to) - (b.y - a.y)) <= 1e-3f; }
     static bool stays(Sample const& a, Sample const& b) { return std::fabs(b.to - a.to) <= 1e-3f; }
-    static bool alike(Sample const& a, Sample const& b) { return a.next == b.next && (a.next == kDead || (a.info == b.info && (shifts(a, b) || stays(a, b)))); }
+    // For each coordinate whether it can have moved along (1) or stayed (2); 0 if one has done neither.
+    using Kinds = std::array<uint8_t, 4>;
+    bool kinds(Sample const& a, Sample const& b, Kinds& out) const {
+        if (a.held < 0 || b.held < 0) { out = {(uint8_t)(shifts(a, b) | stays(a, b) << 1), 3, 3, 3}; return out[0]; }
+        const Places p = placesOf(m_held[a.held]), q = placesOf(m_held[b.held]);
+        for (int c = 0; c < 4; ++c) {
+            const float off = std::max(1e-3f, std::fabs(p[c]) * 2.5e-7f);
+            out[c] = (uint8_t)((std::fabs((q[c] - p[c]) - (b.y - a.y)) <= off) | (std::fabs(q[c] - p[c]) <= off) << 1);
+            if (!out[c]) return false;
+        }
+        return true;
+    }
+    bool alike(Sample const& a, Sample const& b) const { Kinds k; return a.next == b.next && (a.next == kDead || (a.info == b.info && kinds(a, b, k))); }
 
-
-    static std::vector<Piece> pieces(std::vector<Sample> const& s) {
+    std::vector<Piece> pieces(std::vector<Sample> const& s, int tick) {
         std::vector<Piece> out;
         for (size_t i = 0; i < s.size();) {
-            size_t end = i + 1; int kind = 0; // 1 moves along, 2 all to one height
+            size_t end = i + 1; Kinds kind{3, 3, 3, 3};
             for (; end < s.size() && alike(s[end - 1], s[end]); ++end) {
                 if (s[i].next == kDead) continue;
-                const bool a = shifts(s[i], s[end]), b = stays(s[i], s[end]);
-                if (!a && !b) break;
-                if (kind && !(kind == 1 ? a : b)) break;
-                if (a != b) kind = a ? 1 : 2;
+                Kinds now;
+                if (!kinds(s[i], s[end], now)) break;
+                bool same = true;
+                for (int c = 0; c < 4; ++c) same &= (now[c] &= kind[c]) != 0;
+                if (!same) break;
+                kind = now;
             }
             Sample const &a = s[i], &b = s[end - 1];
-            const bool fixed = kind == 2;
-            out.push_back({a.y, b.y, fixed ? (a.to + b.to) / 2 : a.next == kDead ? a.to - a.y : (float)(((double)a.to - a.y + b.to - b.y) / 2), a.next, a.info, fixed});
+            if (a.held >= 0) out.push_back(lined(a, b, kind, tick));
+            else {
+                const bool fixed = kind[0] == 2;
+                out.push_back({a.y, b.y, fixed ? (a.to + b.to) / 2 : a.next == kDead ? a.to - a.y : (float)(((double)a.to - a.y + b.to - b.y) / 2), a.next, a.info, fixed});
+            }
             const bool joined = end < s.size() && end - i > 1 && alike(s[end - 1], s[end]);
             i = joined ? end - 1 : end; // they meet in that height
         }
         return out;
     }
+    // Now it is known what moves along, and with it which line it is.
+    Piece lined(Sample const& a, Sample const& b, Kinds const& kind, int tick) {
+        State s = m_held[a.held];
+        uint8_t moves = 0;
+        for (int c = 0; c < 4; ++c) if (kind[c] == 1) moves |= (uint8_t)(1 << c);
+        const bool fixed = !moves; // or a single point, which can be seen as one of any line
+        if (fixed) moves = s.dual ? 5 : 1;
+        const int lead = std::countr_zero((unsigned)moves);
+        const float from = placesOf(s)[lead], to = placesOf(m_held[b.held])[lead];
+        const int next = plain(s) && moves == 1 ? settle(std::move(s), tick + 1) : settle(s, moves, tick + 1);
+        return {a.y, b.y, fixed ? (from + to) / 2 : (float)(((double)from - a.y + to - b.y) / 2), next, a.info, fixed};
+    }
 
+    // All of it is at the end.
+    bool there(Manner const& m) const {
+        if (!m.lined) return m_sec.reached(m.state, m_further);
+        State s = m.state;
+        for (float u : {m.at.front().lo, m.at.back().hi}) { put(s, m.line.to(u)); if (!m_sec.reached(s, m_further)) return false; }
+        return true;
+    }
     bool step(int tick) {
         World const& world = *m_sim.world;
         std::vector<Job> jobs; std::vector<Zone> parts;
-        m_first.clear();
+        m_first.clear(); m_held.clear(); m_kinds.clear();
         // Of each group that moves on alike, one is asked first; it answers for the time and the way along the level.
         for (int i = 0; i < (int)m_now.size(); ++i) {
             Manner& m = m_now[i];
             unite(m.at);
-            if (m_sec.reached(m.state, m_further)) continue; // there
+            if (there(m)) continue;
+            if (m.lined) {
+                for (Range all : m.at) for (int b = 0; b < 2; ++b) { Job j; j.from = i; j.button = b; j.at = all; jobs.push_back(std::move(j)); }
+                continue;
+            }
             const uint64_t loose = mix(m.loose, bits(m.state.p1.floor) | (uint64_t)bits(m.state.p1.ceil) << 32);
             for (Range all : m.at) { zones(world, m.state.p1, tick, m.state.acts, all, parts); for (auto const& [range, touch] : parts) {
                 for (int b = 0; b < 2; ++b) {
@@ -380,7 +460,7 @@ class Search {
         for (auto& j : jobs) {
             if (j.samples.empty()) continue;
             auto& to = m_now[j.from].pieces[j.button];
-            for (Piece const& p : piecesOf(j)) add(to, p);
+            for (Piece const& p : piecesOf(j, tick)) add(to, p);
         }
         if (Game::study && !check(jobs, tick)) return false;
         return true;
@@ -390,8 +470,8 @@ class Search {
         if (p.to >= 0) m_next[p.to].at.push_back(p.fixed ? Range{p.by, p.by} : Range{p.lo + p.by, p.hi + p.by});
     }
     static uint32_t bits(float f) { return std::bit_cast<uint32_t>(f); }
-    static std::vector<Piece> piecesOf(Job const& j) {
-        if (j.touch) return pieces(j.samples);
+    std::vector<Piece> piecesOf(Job const& j, int tick) {
+        if (j.touch) return pieces(j.samples, tick);
         Sample const& s = j.samples[0];
         return {{j.at.lo, j.at.hi, s.to - s.y, s.next, s.info, false}};
     }
@@ -399,7 +479,7 @@ class Search {
     void learn(Job const& j, int tick) {
         if (j.touch == 2 || m_table.contains(j.key)) return;
         Known k;
-        for (Piece const& p : piecesOf(j)) {
+        for (Piece const& p : piecesOf(j, tick)) {
             if (p.to == kDead) { k.parts.push_back({p, {}}); continue; }
             const auto end = std::find_if(j.ends.begin(), j.ends.end(), [&](auto const& e) { return e.to == p.to && e.y >= p.lo && e.y <= p.hi; });
             if (end == j.ends.end()) return;
@@ -452,9 +532,9 @@ class Search {
     bool ask(std::vector<Job>& jobs, int tick) {
         std::unordered_map<uint64_t, Edges> found;
         auto wide = [](Job const& j) { return j.at.hi - j.at.lo; };
-        for (auto& j : jobs) if (j.touch == 2 && !j.more.empty()) { auto& f = found[shape(m_now[j.from].state.p1, j.button)]; if (!f.first || wide(j) > wide(*f.first)) f.first = &j; }
+        for (auto& j : jobs) if (j.touch == 2 && !j.more.empty() && !m_now[j.from].lined) { auto& f = found[shape(m_now[j.from].state.p1, j.button)]; if (!f.first || wide(j) > wide(*f.first)) f.first = &j; }
         std::vector<std::pair<Job*, std::vector<Sample>>> held;
-        for (auto& j : jobs) if (j.touch == 2 && !j.more.empty() && found[shape(m_now[j.from].state.p1, j.button)].first != &j) held.push_back({&j, std::exchange(j.more, {})});
+        for (auto& j : jobs) if (j.touch == 2 && !j.more.empty() && !m_now[j.from].lined && found[shape(m_now[j.from].state.p1, j.button)].first != &j) held.push_back({&j, std::exchange(j.more, {})});
         if (!ask(jobs, tick, nullptr)) return false;
         if (held.empty()) return true;
         for (auto& [k, f] : found) {
@@ -464,6 +544,50 @@ class Search {
         }
         for (auto& [j, more] : held) j->more = std::move(more);
         return ask(jobs, tick, &found);
+    }
+    // Asks at these heights, and in between.
+    static void between(Job& j, std::vector<float> ys) {
+        ys.push_back(j.at.lo); ys.push_back(j.at.hi); std::sort(ys.begin(), ys.end());
+        if (ys.size() > 2) for (size_t n = ys.size(), i = 0; i + 1 < n; ++i) {
+            const float gap = ys[i + 1] - ys[i]; const int parts = std::min(20, (int)std::ceil(gap / 8));
+            for (int c = 1; c < std::max(parts, gap > .1f ? 2 : 1); ++c) ys.push_back(ys[i] + gap * c / std::max(parts, 2));
+        }
+        std::sort(ys.begin(), ys.end());
+        float before = j.at.lo;
+        for (float y : ys) if (y - before > kFine / 4 && j.at.hi - y > kFine / 4) { j.more.push_back({y, 0, 0}); before = y; }
+    }
+    // Where on its line something may change: at the edges of all objects that one of the players comes across.
+    std::vector<float> lineEdges(Job const& j, int tick) const {
+        Manner const& m = m_now[j.from];
+        std::vector<float> out, cuts;
+        for (int k = 0; k < (m.state.dual ? 2 : 1); ++k) {
+            Player const& p = k ? m.state.p2 : m.state.p1;
+            const int across = 2 * k, along = across + 1;
+            const bool up = m.line.moves >> across & 1, on = m.line.moves >> along & 1;
+            if (!up && !on) continue;
+            Places by{};
+            for (auto const& s : j.samples) if (s.held >= 0) { const Places from = m.line.to(s.y), to = placesOf(m_held[s.held]); for (int c = 0; c < 4; ++c) by[c] = to[c] - from[c]; break; }
+            auto add = [&](int c, float cut) {
+                for (float at : {cut, cut - by[c]}) for (float side : {-.03f, .03f})
+                    if (const float u = at - m.line.at[c] + m.line.at[m.line.lead()] + side; u > j.at.lo && u < j.at.hi) out.push_back(u);
+            };
+            const float half = p.half(), inner = p.mini ? 2.7f : 4.5f, move = std::fabs((float)p.vy) / 4 + 6;
+            std::vector<int> seen;
+            for (float u = j.at.lo; ; u += 15) {
+                const Places at = m.line.to(std::min(u, j.at.hi));
+                for (float off : {-move, 0.f, move}) m_sim.world->around(at[along], at[across] + off, tick, m.state.acts, p.sideways, [&](Object const& o) {
+                    if (o.kind == Kind::Decoration || std::find(seen.begin(), seen.end(), o.uid) != seen.end()) return;
+                    seen.push_back(o.uid);
+                    for (float r : {half, inner, half - 10}) {
+                        if (up) for (float s : {-1.f, 1.f}) add(across, o.y + s * (o.h / 2 + r));
+                        if (on) for (float s : {-1.f, 1.f}) add(along, o.x + s * (o.w / 2 + r));
+                    }
+                });
+                if (u >= j.at.hi) break;
+            }
+            if (up) for (float r : {half, half * 2, 15.f}) { add(across, p.floor + r); add(across, p.ceil - r); }
+        }
+        return out;
     }
     bool ask(std::vector<Job>& jobs, int tick, std::unordered_map<uint64_t, Edges>* found) {
         World const& world = *m_sim.world;
@@ -477,12 +601,14 @@ class Search {
             size_t k = 0; int seen = -1;
             for (auto& j : jobs) {
                 if (j.more.empty()) continue;
-                for (auto& s : j.more) { s.next = m_asks[k].to; s.to = m_asks[k].at; s.info = m_asks[k].info; ++k; }
+                for (auto& s : j.more) { s.next = m_asks[k].to; s.to = m_asks[k].at; s.info = m_asks[k].info; s.held = m_asks[k].held; ++k; }
                 j.samples.insert(j.samples.end(), j.more.begin(), j.more.end()); j.more.clear();
                 std::sort(j.samples.begin(), j.samples.end(), [](Sample const& a, Sample const& b) { return a.y < b.y; });
                 if (j.touch == 0) continue;
                 if (round == 0) {
                     Manner const& m = m_now[j.from];
+                    if (m.lined) { seen = -1; between(j, lineEdges(j, tick)); if (!j.more.empty()) continue; }
+                    else {
                     const float move = std::fabs(m.state.p1.vy) / 4 + 2;
                     if (seen != j.from) { edges(world, m.state.p1, tick, m.state.acts, m.at.front().lo - move, m.at.back().hi + move, cuts); std::sort(cuts.begin(), cuts.end()); seen = j.from; }
                     float by = 0; bool moved = false;
@@ -495,15 +621,9 @@ class Search {
                         if (at + side > j.at.lo && at + side < j.at.hi && !(known && at + by > known->lo && at + by < known->hi)) ys.push_back(at + side);
                     if (known) for (size_t e = 0; e < known->before.size(); ++e) for (float at : {known->before[e], known->after[e] - by}) for (float side : {-kFine, kFine})
                         if (at + side > j.at.lo && at + side < j.at.hi) ys.push_back(at + side);
-                    ys.push_back(j.at.lo); ys.push_back(j.at.hi); std::sort(ys.begin(), ys.end());
-                    if (ys.size() > 2) for (size_t n = ys.size(), i = 0; i + 1 < n; ++i) { // and in between
-                        const float gap = ys[i + 1] - ys[i]; const int parts = std::min(20, (int)std::ceil(gap / 8));
-                        for (int c = 1; c < std::max(parts, gap > .1f ? 2 : 1); ++c) ys.push_back(ys[i] + gap * c / std::max(parts, 2));
-                    }
-                    std::sort(ys.begin(), ys.end());
-                    float before = j.at.lo;
-                    for (float y : ys) if (y - before > kFine / 4 && j.at.hi - y > kFine / 4) { j.more.push_back({y, 0, 0}); before = y; }
+                    between(j, std::move(ys));
                     if (!j.more.empty()) continue;
+                    }
                 }
                 for (size_t i = 0; i + 1 < j.samples.size(); ++i) {
                     Sample const &a = j.samples[i], &b = j.samples[i + 1];
@@ -539,15 +659,25 @@ class Search {
             r.furthest = std::max(r.furthest, t);
             Stage& at = stages.back();
             auto const& layer = m_layers[t];
-            const auto it = std::find(layer.keys.begin(), layer.keys.end(), keyOf(at.s, tick));
+            // Which manners it can be, and where on them: one, or for lines all that come close enough.
+            std::vector<std::pair<size_t, float>> all;
+            if (plain(at.s)) { if (const auto it = std::find(layer.keys.begin(), layer.keys.end(), keyOf(at.s, tick)); it != layer.keys.end()) all.push_back({it - layer.keys.begin(), at.s.p1.y}); }
+            if (all.empty() && !layer.lineOf.empty()) {
+                const uint64_t kind = kindOf(at.s, tick); const Places p = placesOf(at.s);
+                for (size_t i = 0; i < layer.lineOf.size(); ++i) {
+                    auto const* l = layer.lines(i);
+                    if (!l || l->loose != kind) continue;
+                    const float u = p[l->line.lead()]; const Places q = l->line.to(u); bool close = true;
+                    for (int c = 0; c < 4; ++c) close &= std::fabs(p[c] - q[c]) < .02f;
+                    if (close) all.push_back({i, u});
+                }
+            }
             float best[2] = {-1, -1};
-            if (it != layer.keys.end()) for (int b = 0; b < 2; ++b) {
+            for (auto const& [i, y] : all) for (int b = 0; b < 2; ++b) {
                 if (at.tried >> b & 1) continue;
-                const size_t i = it - layer.keys.begin();
                 State s = at.s; bool button = b;
                 if (!m_sim.press(s, button, tick)) continue;
                 for (Piece const& p : layer.of(i, b)) {
-                    const float y = at.s.p1.y;
                     if (y < p.lo - kFine || y > p.hi + kFine) continue;
                     if (p.to == kDead) continue;
                     const auto [good, room] = inside(m_layers[t + 1].winsOf(p.to), p.fixed ? p.by : y + p.by, s.p1);
@@ -574,12 +704,11 @@ public:
         auto begin = Clock::now();
         auto took = [&] { const auto now = Clock::now(); const double s = std::chrono::duration<double>(now - begin).count(); begin = now; return s; };
         if (!m_sim.game) { r.why = "no game"; return r; }
-        if (m_sec.start.dual || m_sec.start.p1.sideways) { r.why = m_sec.start.dual ? "two players" : "turned gameplay"; return r; }
         if (m_sim.clickCost / 3 > 8) { r.why = "too few clicks per second"; return r; }
-        m_now.emplace_back(); m_now[0].state = m_sec.start; m_now[0].state.p1.strain = m_now[0].state.p1.wait = 0; m_now[0].clicks = !m_sec.start.p1.button;
-        m_now[0].at = {{m_sec.start.p1.y, m_sec.start.p1.y}};
-        m_now[0].origin = m_sec.start.shot; m_now[0].loose = m_sec.start.shot->loose(); m_now[0].behind = m_sec.start.shot->behind();
-        m_layers.emplace_back().keys.push_back(keyOf(m_now[0].state, m_sec.startTick));
+        State begins = m_sec.start; begins.p1.strain = begins.p1.wait = 0;
+        m_layers.emplace_back();
+        if (plain(begins)) settle(State(begins), m_sec.startTick); else settle(begins, begins.dual ? 5 : 1, m_sec.startTick);
+        m_now.swap(m_next); m_now[0].at = {{begins.p1.y, begins.p1.y}};
         infoOf({}); m_map->startTick = m_sec.startTick; m_map->clickCost = m_sim.clickCost;
         std::vector<double> lengths; double reachable = 0;
         const float whole = std::max(1.f, std::fabs(m_sec.endX - m_sec.start.p1.x));
@@ -590,6 +719,7 @@ public:
             if ((int)m_now.size() > kMostManners) r.why = "too many manners";
             auto& layer = m_layers[t];
             for (auto& m : m_now) {
+                if (m.lined) { layer.lineOf.resize(layer.players.size(), -1); layer.lineOf.push_back((int)layer.lined.size()); layer.lined.push_back({m.line, m.state.dual, m.state.p2, kindOf(m.state, m_sec.startTick + t)}); }
                 r.ranges += (long long)m.at.size(); layer.clicks.push_back(m.clicks);
                 layer.players.push_back(m.state.p1); layer.turns.push_back(m.state.turns); layer.acts.push_back(actsOf(m.state.acts)); layer.x = m.state.p1.x;
                 for (int b = 0; b < 2; ++b) { layer.pieces.insert(layer.pieces.end(), m.pieces[b].begin(), m.pieces[b].end()); layer.first.push_back((uint32_t)layer.pieces.size()); }
@@ -614,10 +744,17 @@ public:
                 for (size_t i = 0; i < layer.players.size(); ++i) {
                     out.clear();
                     State end; end.p1 = layer.players[i]; end.turns = layer.turns[i];
-                    if (m_sec.reached(end, r.further ? m_further : 0)) { Finger f; f.most.fill(255); out.push_back({-1e9f, 1e9f, f}); }
-                    else for (int b = 0; b < 2; ++b) for (Piece const& p : layer.of(i, b)) back(p, b && layer.clicks[i], m_layers[t + 1], out);
+                    const float past = r.further ? m_further : 0;
+                    auto const* on = layer.lines(i);
+                    Finger free; free.most.fill(255);
+                    if (on && on->line.moves & 2) { // further along with every bit further on the line, so only from some point on
+                        State far = end; far.p1.x = m_sec.endX + 2 * (past + 1) * end.p1.ahead();
+                        const float edge = m_sec.endX + past * end.p1.ahead() - on->line.at[1] + on->line.at[on->line.lead()];
+                        if (m_sec.reached(far, past)) out.push_back(end.p1.left ? Region{-1e9f, edge, free} : Region{edge, 1e9f, free});
+                    } else if (m_sec.reached(end, past)) out.push_back({-1e9f, 1e9f, free});
+                    if (out.empty() || out[0].lo > -1e8f || out[0].hi < 1e8f) for (int b = 0; b < 2; ++b) for (Piece const& p : layer.of(i, b)) back(p, b && layer.clicks[i], m_layers[t + 1], out);
                     best(out);
-                    if (out.empty() || out[0].lo > -1e8f) for (auto const& w : out) left += w.hi - w.lo;
+                    if (out.empty() || out[0].lo > -1e8f) for (auto const& w : out) if (w.lo > -1e8f && w.hi < 1e8f) left += w.hi - w.lo;
                     layer.wins.insert(layer.wins.end(), out.begin(), out.end()); layer.firstWin.push_back((uint32_t)layer.wins.size());
                 }
                 if (t < lengths.size() && lengths[t] > 0) r.trap[t] = (float)std::clamp(1 - left / lengths[t], 0., 1.);

@@ -219,7 +219,7 @@ protected:
     gdp::ShotPtr advance(gdp::State const& s, bool button, int tick, bool keep, Seen& seen) override;
     bool moving() const override { return m_moving; }
 public:
-    gdp::ShotPtr lifted(gdp::State const& s, float y) const override;
+    gdp::ShotPtr moved(gdp::State const& s, std::array<float, 4> const& to) const override;
     bool usual(gdp::State const& before, gdp::State const& after, int tick) const override;
     gdp::ShotPtr made(gdp::Shot const& origin, gdp::State const& example, gdp::State const& now, float y, Trail const* since) const override;
 protected:

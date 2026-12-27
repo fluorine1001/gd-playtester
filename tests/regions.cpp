@@ -25,6 +25,24 @@ int main() {
         CHECK(way.verdict != ReachResult::Verdict::Impossible || !all.through, "there is none");
         CHECK(!all.through || !all.buttons.empty(), "the way does not work");
     }
+    // Two players, and gameplay that is turned on the way: more than a height.
+    for (int kind = 0; kind < 2; ++kind) {
+        Section section; World world;
+        if (kind) {
+            int uid = 1;
+            auto add = [&](Kind k, float x, float y, float w, float h) -> Object& { Object o; o.uid = uid++; o.kind = k; o.x = x; o.y = y; o.w = w; o.h = h; world.objects.push_back(o); return world.objects.back(); };
+            section.start.p1.y = 105; section.start.p1.grounded = true;
+            add(Kind::Rotate, 300, 300, 30, 600).toSideways = true;
+            add(Kind::Solid, 240, 900, 30, 1400); add(Kind::Solid, 400, 900, 30, 1400);
+            section.endX = 700; section.endSideways = true; section.endTurns = 1;
+        } else { world = layout(Mode::Cube, section); section.start.dual = true; section.start.p2 = section.start.p1; }
+        world.build();
+        Simulator plan(world); Other other{world, {}, 0}; other.world.build();
+        Fake game(plan, other); plan.game = &game; section.start.shot = Fake::keep(section.start);
+        const auto all = regions(plan, section);
+        printf("%s: %s\n", kind ? "turned" : "two players", all.text().substr(0, 420).c_str());
+        CHECK(all.complete && all.through && !all.buttons.empty(), "no way");
+    }
     puts(failures ? "FAILED" : "ok");
     return failures != 0;
 }

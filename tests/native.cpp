@@ -26,7 +26,8 @@ static void go(Other const& game, Simulator const& real, State& s, bool b, int t
 class Fake : public Game {
     struct Kept : Shot {
         State s;
-        uint64_t loose() const override { Kept k; k.s = s; k.s.shot.reset(); k.s.p1.x = k.s.p1.y = 0; k.s.p1.turn = k.s.p1.anchor = 0; k.s.p1.used = {}; k.s.p1.usedPos = 0; return k.exact(); }
+        uint64_t loose() const override { Kept k; k.s = s; k.s.shot.reset(); k.s.p1.x = k.s.p1.y = 0; k.s.p1.turn = k.s.p1.anchor = 0; k.s.p1.used = {}; k.s.p1.usedPos = 0;
+            if (s.dual) { k.s.p2.x = k.s.p2.y = k.s.p2.turn = k.s.p2.anchor = 0; } else k.s.p2 = {}; return k.exact(); }
         uint64_t behind() const override { uint64_t h = s.p1.usedPos; for (int u : s.p1.used) h = h * 1000003 + (uint64_t)u; return h; }
         uint64_t exact() const override {
             uint64_t h = 7; auto add = [&](auto const& v) { uint64_t x = 0; std::memcpy(&x, &v, sizeof v); h = (h ^ x) * 0x9E3779B97F4A7C15ull; h ^= h >> 31; };
@@ -46,7 +47,11 @@ public:
     }
     ~Fake() { close(); m_thread.join(); }
     static ShotPtr keep(State const& s) { auto k = std::make_shared<Kept>(); k->s = s; k->s.shot.reset(); return k; }
-    ShotPtr lifted(State const& s, float y) const override { auto k = std::make_shared<Kept>(); k->s = static_cast<Kept const&>(*s.shot).s; k->s.p1.y = y; return k; }
+    ShotPtr moved(State const& s, std::array<float, 4> const& to) const override {
+        auto k = std::make_shared<Kept>(); k->s = static_cast<Kept const&>(*s.shot).s; k->s.p1.y = to[0]; k->s.p1.x = to[1];
+        if (s.dual) { k->s.p2.y = to[2]; k->s.p2.x = to[3]; }
+        return k;
+    }
     static State const& of(State const& s) { return static_cast<Kept const&>(*s.shot).s; }
     bool usual(State const& before, State const& after, int) const override { return of(before).p1.used == of(after).p1.used; } // some of it is forgotten on the way
     ShotPtr made(Shot const& origin, State const& example, State const& now, float y, Trail const*) const override {

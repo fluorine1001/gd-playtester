@@ -412,9 +412,9 @@ gdp::ShotPtr Physics::made(gdp::Shot const& origin, gdp::State const& example, g
 }
 
 // The same player at another height: where it is and was, and nothing it remembers of the level.
-gdp::ShotPtr Physics::lifted(gdp::State const& s, float y) const {
+gdp::ShotPtr Physics::moved(gdp::State const& s, std::array<float, 4> const& to) const {
     auto const& f = static_cast<Flight const&>(*s.shot);
-    if (s.dual || s.p1.sideways || (f.extra && (!f.extra->led.empty() || !f.extra->past[0].empty()))) return nullptr;
+    if (f.extra && (!f.extra->led.empty() || !f.extra->past[0].empty() || !f.extra->past[1].empty())) return nullptr;
     std::vector<uint64_t> block;
     unpack(f, common(), block);
     static const auto of = [](std::vector<std::string_view> const& names) {
@@ -424,15 +424,24 @@ gdp::ShotPtr Physics::lifted(gdp::State const& s, float y) const {
     };
 #define TEXT(name) TEXT_(name)
 #define TEXT_(name) #name
-    static const auto points = of({"m_position", "m_lastPosition", TEXT(LAST_POSITION)}), heights = of({"m_positionY", "m_unmodifiedPositionY"});
+    static const auto points = of({"m_position", "m_lastPosition", TEXT(LAST_POSITION)}), across = of({"m_positionX", "m_unmodifiedPositionX"}), heights = of({"m_positionY", "m_unmodifiedPositionY"});
 #undef TEXT
 #undef TEXT_
-    auto const at = (char*)block.data();
-    Nodes n; std::memcpy(&n, at, sizeof n);
-    const double by = (double)y - n.y;
-    n.y = y; std::memcpy(at, &n, sizeof n);
-    for (int i : points) { float v; std::memcpy(&v, at + i + 4, 4); v = (float)(v + by); std::memcpy(at + i + 4, &v, 4); }
-    for (int i : heights) { double v; std::memcpy(&v, at + i, 8); v += by; std::memcpy(at + i, &v, 8); }
+    for (int k = 0; k < (s.dual ? 2 : 1); ++k) {
+        gdp::Player const& p = k ? s.p2 : s.p1;
+        const float x = p.sideways ? to[2 * k] : to[2 * k + 1], y = p.sideways ? to[2 * k + 1] : to[2 * k]; // in the level
+        auto const at = (char*)(block.data() + k * layout().playerWords);
+        Nodes n; std::memcpy(&n, at, sizeof n);
+        auto move = [&](float& now, float there, int part, std::vector<int> const& exact) {
+            const double by = (double)there - now;
+            if (by == 0) return;
+            now = there;
+            for (int i : points) { float v; std::memcpy(&v, at + i + part, 4); v = (float)(v + by); std::memcpy(at + i + part, &v, 4); }
+            for (int i : exact) { double v; std::memcpy(&v, at + i, 8); v += by; std::memcpy(at + i, &v, 8); }
+        };
+        move(n.x, x, 0, across); move(n.y, y, 4, heights);
+        std::memcpy(at, &n, sizeof n);
+    }
     auto shot = std::const_pointer_cast<gdp::Shot>(pack(block, common(), f.extra));
     static_cast<Flight&>(*shot).level = f.level; static_cast<Flight&>(*shot).presses = f.presses;
     return shot;

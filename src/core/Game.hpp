@@ -75,7 +75,9 @@ public:
     void close();
     bool closed() const { return m_closed; }
     // The same play at another height; none if more hangs on the height than where the player is. For any thread.
-    virtual ShotPtr lifted(State const& s, float y) const { (void)s; (void)y; return nullptr; }
+    ShotPtr lifted(State const& s, float y) const { return moved(s, {y, s.p1.x, s.p2.y, s.p2.x}); }
+    // The same with both players put somewhere: `to` is across and along for the first, then for the second.
+    virtual ShotPtr moved(State const& s, std::array<float, 4> const& to) const { (void)s; (void)to; return nullptr; }
     // Whether a step has done nothing but move the player, so that others can take it over.
     virtual bool usual(State const& before, State const& after, int tick) const { (void)before; (void)after; (void)tick; return false; }
     // A play that has made such steps since `origin`, put together: as `example` at the height `y`, as far along and as late as `now`,

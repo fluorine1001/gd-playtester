@@ -253,7 +253,8 @@ float Session::progress() const {
 std::string Session::searching() const {
     if (phase != Phase::Searching || !m_job || !m_job->options.live) return "";
     auto const& live = *m_job->options.live;
-    if (live.found) return "Sorting the ways into types";
+    if (live.enough) return "Finishing";
+    if (live.found) return fmt::format("A way was found in {:.1f} s, looking for other types", live.took.load());
     return fmt::format("Looking for a way: up to {:.1f}%, {} states", percentAt(live.farthest), live.states.load());
 }
 
@@ -495,6 +496,7 @@ bool Session::analyze(PlayLayer* layer, std::string& error) {
     m_job->plain->keep = true;
     Mark::off = false;
     groups.clear(); groupsChanged(); notes.clear(); message.clear(); selected = 0; showOverall = true; attempt.reset(); m_flown.clear(); m_shown = 0; m_percent.clear();
+    complete = coarse = false; seconds = 0; m_before.clear();
     m_run = -1; m_probed = false; m_turns.clear(); m_runs.clear();
     drawPaths(layer);
     begin(layer, Phase::Scanning);
@@ -521,6 +523,8 @@ void Session::checkAll(PlayLayer* layer) {
 }
 
 void Session::stop() {
+    // Once there is a way, stopping only means that no more are looked for. A second time ends it at once.
+    if (phase == Phase::Searching && m_job && !m_job->done && m_job->options.live && m_job->options.live->found && !m_job->options.live->enough) { m_job->options.live->enough = true; return; }
     if (phase == Phase::Searching) {
         joinWorker(); phase = Phase::Idle; message = "Stopped.";
         if (auto layer = PlayLayer::get()) { release(layer); bringBack(layer, "Stopped."); }
@@ -1101,6 +1105,7 @@ void Session::takeOff(PlayLayer* layer) {
 }
 
 void Session::startOver() {
+    if (m_job->game) m_before = m_job->game->summary();
     joinWorker();
     Mark::off = true;
     m_job->cancel = false; m_job->result = {}; m_job->plain->marks.clear();

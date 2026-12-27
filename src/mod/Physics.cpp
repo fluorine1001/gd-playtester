@@ -1049,7 +1049,11 @@ void Physics::step(int tick, bool button) {
         if (!p->m_isLocked && (p == l->m_player1 || game.m_isDualMode)) p->m_position = p->getPosition();
     });
     // The beginning of the next step, up to where the buttons are handled.
-    for (int k = 0; k < 2; ++k) { auto p = playerOf(l, k); p->m_totalTime = next.time[k]; p->m_gravityMod = next.gravity[k]; p->m_controlsDisabled = next.locked[k]; }
+    for (int k = 0; k < 2; ++k) { auto p = playerOf(l, k); p->m_totalTime = next.time[k]; p->m_gravityMod = next.gravity[k];
+        // Lets go of the button, or takes it up again if it is still held.
+        if (p->m_controlsDisabled != next.locked[k]) { if (next.locked[k]) p->disablePlayerControls(); else p->enablePlayerControls(); }
+        p->m_controlsDisabled = next.locked[k];
+    }
     if (game.m_timeModRelated != 0) {
         const float speed = game.m_timeModRelated; const bool quiet = game.m_timeModRelated2;
         game.m_timeModRelated = 0; game.m_timeModRelated2 = false;

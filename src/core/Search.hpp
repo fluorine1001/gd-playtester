@@ -38,6 +38,8 @@ struct SearchLive {
     std::atomic<long long> states{0};  // tried so far by the search for one way
     std::atomic<int> farthest{0};      // step it has come to
     std::atomic<bool> found{false};    // there is a way; now all others are sorted into types
+    std::atomic<float> took{0};        // seconds until then
+    std::atomic<bool> enough{false};   // set from outside: what there is will do
 };
 struct SearchOptions {
     std::shared_ptr<SearchLive> live;

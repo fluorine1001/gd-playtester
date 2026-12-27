@@ -202,7 +202,8 @@ public:
             m_sets.clear(); m_setIds.clear(); m_flooded = m_words = 0; m_result.trap.clear(); m_result.unconfirmed = m_result.listed = 0; m_lostAt = 0; m_tried.clear(); m_skipped.clear(); forget();
             for (size_t n = 0; n < m_nodes.size(); ++n) { m_nodes[n].alive = false; m_nodes[n].livesFor = 0; }
         }
-        m_result.cancelled = stopped();
+        m_result.cancelled = cancelled();
+        if (stopped()) m_result.complete = false;
         m_result.nodes = (int)m_nodes.size();
         m_result.seconds = std::chrono::duration<double>(std::chrono::steady_clock::now() - t0).count();
         return m_result;
@@ -292,7 +293,8 @@ private:
 
     std::chrono::steady_clock::time_point m_begun;
     double elapsed() const { return std::chrono::duration<double>(std::chrono::steady_clock::now() - m_begun).count(); }
-    bool stopped() const { return m_cancel && m_cancel->load(std::memory_order_relaxed); }
+    bool cancelled() const { return m_cancel && m_cancel->load(std::memory_order_relaxed); }
+    bool stopped() const { return cancelled() || (m_opt.live && m_opt.live->enough); }
     void report(float f) { if (m_progress) m_progress(f); }
 
     uint32_t labelOf(std::vector<Event> const& events) { return labelOf(events.data(), (int)events.size()); }
@@ -2227,6 +2229,40 @@ static Group plainly(std::vector<char> const& buttons, Simulator const& sim, Sec
     return g;
 }
 
+// How far every input can move without the play ending within a quarter of a second after it, all others left as they are.
+static void measure(Group& g, std::vector<char> const& buttons, Simulator const& sim, Section const& section, std::atomic<bool> const* cancel) {
+    constexpr int kFar = 24, kAfter = kTps / 4;
+    std::vector<State> kept; // the last ones before the input
+    State s = section.start; int at = 0;
+    for (size_t i = 0; i < g.inputs.size() && !(cancel && *cancel); ++i) {
+        InputTiming& in = g.inputs[i];
+        const int next = i + 1 < g.inputs.size() ? g.inputs[i + 1].tick : (int)buttons.size();
+        const int most = i ? std::min(kFar, in.tick - g.inputs[i - 1].tick - 1) : std::min(kFar, in.tick);
+        const int first = in.tick - most;
+        while (at < first) { sim.step(s, buttons[at], section.startTick + at); ++at; }
+        kept.assign(1, s);
+        for (State t = s; at + (int)kept.size() - 1 < std::min(next, in.tick + kFar);) { // with the input put off
+            const int now = at + (int)kept.size() - 1;
+            sim.step(t, now < in.tick ? (bool)buttons[now] : !in.press, section.startTick + now);
+            if (t.dead() || section.reached(t)) break;
+            kept.push_back(t);
+        }
+        auto works = [&](int to) {
+            if (to < first || to - first >= (int)kept.size() || to >= next) return false;
+            State t = kept[to - first];
+            for (int now = to; now < std::min((int)buttons.size(), in.tick + kAfter); ++now) {
+                sim.step(t, now < next ? in.press : (bool)buttons[now], section.startTick + now);
+                if (section.reached(t)) return true;
+                if (t.dead()) return false;
+            }
+            return true;
+        };
+        while (in.early < most && works(in.tick - in.early - 1)) ++in.early;
+        while (in.late < kFar && works(in.tick + in.late + 1)) ++in.late;
+        in.free = in.early + in.late >= 2 * kFar - 2;
+    }
+}
+
 SearchResult findPlays(Simulator const& sim, Section const& section, SearchOptions const& options,
                        Progress const& progress, std::atomic<bool> const* cancel) {
     float shown = 0, from = 0, share = 1;
@@ -2252,17 +2288,18 @@ SearchResult findPlays(Simulator const& sim, Section const& section, SearchOptio
         return none;
     }
     // Then everything around it, sorted into types.
-    if (options.live) options.live->found = true;
+    if (options.live) { options.live->states = way.states; options.live->took = (float)way.seconds; options.live->found = true; }
     from = shown; share = 1 - from;
     Section s = section;
     const float beyond = way.further ? options.beyondEnd : 0;
     s.endX += s.endLeft ? -beyond : beyond;
     SearchOptions all = options; all.beyondEnd = beyond; all.quietDistance = options.quietDistance + beyond;
+    if (sim.game) all.maxNodes = std::min(all.maxNodes, 2'000'000); // a step of the game takes some 20 us, and there is only one game
     if (all.maxSeconds <= 0) all.maxSeconds = std::min(180.f, 30 + std::fabs(section.endX - section.start.p1.x) / (60 * sim.physics.xSpeed[section.start.p1.speed]));
     Finder finder(sim, s, all, tell, cancel);
     finder.guide(way.buttons);
     SearchResult result = std::move(finder.run(options.maxGroups));
-    if (result.groups.empty()) { result.groups.push_back(plainly(way.buttons, sim, section)); result.groups[0].exact = true; result.types = std::max(result.types, 1.); result.complete = false; }
+    if (result.groups.empty()) { result.groups.push_back(plainly(way.buttons, sim, section)); measure(result.groups[0], way.buttons, sim, section, cancel); result.groups[0].exact = true; result.coarse = true; result.types = std::max(result.types, 1.); result.complete = false; }
     result.reachable = true; result.seconds += way.seconds;
     return result;
 }

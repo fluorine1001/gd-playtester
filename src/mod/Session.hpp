@@ -96,7 +96,7 @@ public:
     void showProgress(PlayLayer* layer);  // on the screen while the level is scanned and plays are tried
     std::string provingText() const;
     std::string searching() const;       // how far the search has come, in words
-    std::string physics() const { return m_job ? m_job->checked : ""; } // how the comparison with the game came out
+    std::string physics() const { return m_job ? m_job->checked + (m_before.empty() ? "" : " | before it was started over: " + m_before) : ""; } // how the comparison with the game came out
     float percentAt(int tick) const;
 
     Phase phase = Phase::Idle;
@@ -195,6 +195,7 @@ private:
     int m_run = -1, m_length = 0;         // -1: the plain scan; its number of steps
     struct Turn { bool sideways, left, flipped; float keep, add; };
     std::map<int, Turn> m_turns;          // by unique id: what a gameplay rotation does to the player
+    std::string m_before;                 // about the game physics of the search that was given up
     bool m_probed = false;
     bool m_wasLeft = false, m_wasSideways = false;
     std::vector<float> m_percent;         // level percentage at every step of the section

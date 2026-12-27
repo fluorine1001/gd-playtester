@@ -97,6 +97,7 @@ struct SearchResult {
     Group attempt;                   // if there is no way: a play up to the furthest point
     bool tooFast = false;            // there is no way because of the click limit only
     double seconds = 0;
+    std::string course;              // of a long section: what took how long, for the report
 };
 
 using Progress = std::function<void(float fraction)>;

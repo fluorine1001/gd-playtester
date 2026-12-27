@@ -1118,7 +1118,7 @@ bool Session::update() {
     phase = Phase::Idle;
     bool exact = false, cut = false;
     if (m_job->game) {
-        m_job->checked = m_job->game->summary();
+        m_job->checked = m_job->game->summary() + (r.course.empty() ? "" : " | " + r.course);
         exact = m_job->game->exact(); cut = m_job->game->cut();
         if (!exact) notes.push_back("a few steps exactly as in the game, see the report");
         if (cut) notes.push_back("some ways past triggers, there are too many");

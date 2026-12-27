@@ -73,6 +73,10 @@ class $modify(PlaytesterPlay, PlayLayer) {
         if (Session::get().controlsGame() || Session::get().waiting()) return; // a scan or replay is not a completion
         PlayLayer::levelComplete();
     }
+    void storeCheckpoint(CheckpointObject* checkpoint) { // the game does so by itself in practice mode, and the next flight would begin there
+        if (Session::get().controlsGame()) return;
+        PlayLayer::storeCheckpoint(checkpoint);
+    }
     CheckpointObject* markCheckpoint() {
         if (Session::get().controlsGame()) return getLastCheckpoint();
         return PlayLayer::markCheckpoint();

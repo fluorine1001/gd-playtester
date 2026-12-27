@@ -2290,7 +2290,16 @@ class Alongside {
     std::vector<InputTiming> m_known;                                 // of the inputs of the way, as far as they have been measured
     struct Other { int at; std::vector<char> buttons; std::vector<InputTiming> inputs; State end; bool done = false; };
     std::vector<Other> m_others;
+    struct Tail { int at; State from; std::vector<char> buttons; }; // a way from there to the end
+    mutable std::vector<Tail> m_tails; mutable int m_reused = 0;
     SearchResult m_result;
+    double m_spent[4] = {}; long long m_steps[4] = {}; // on the windows, going on from their plays, leading the others on, timings
+    template <class F> auto during(int what, F&& f) {
+        const auto begin = std::chrono::steady_clock::now(); const long long steps = m_sim.game ? m_sim.game->steps() : 0;
+        struct End { std::function<void()> f; ~End() { f(); } } end{[&] {
+            m_spent[what] += std::chrono::duration<double>(std::chrono::steady_clock::now() - begin).count(); if (m_sim.game) m_steps[what] += m_sim.game->steps() - steps; }};
+        return f();
+    }
 
     bool stopped() const { return (m_cancel && *m_cancel) || (m_opt.live && m_opt.live->enough); }
     static std::vector<char> buttonsOf(Group const& g) { std::vector<char> b; for (size_t i = 1; i < g.path.size() && (int)i <= g.steps; ++i) b.push_back(g.path[i].button); return b; }
@@ -2315,6 +2324,12 @@ class Alongside {
             std::vector<char> rest(m_way.begin() + at, m_way.end());
             if (replay(s, at, rest, states) && m_sec.reached(states.back())) return rest;
         }
+        // What has worked from a place like this one often works from here.
+        std::vector<std::pair<double, Tail const*>> near;
+        for (auto const& t : m_tails) if (t.at == at) if (const double d = apart(s, t.from); d < 1) near.push_back({d, &t});
+        std::sort(near.begin(), near.end());
+        for (size_t i = 0; i < std::min<size_t>(near.size(), 6) && !stopped(); ++i)
+            if (replay(s, at, near[i].second->buttons, states) && m_sec.reached(states.back())) { ++m_reused; return near[i].second->buttons; }
         Section from = m_sec; from.start = s; from.startTick = m_sec.startTick + at;
         const Along along{&m_states, &m_way, at};
         ReachOptions o; o.along = &along; o.tries = tries; o.levels = levels; o.memory = size_t(400) << 20;
@@ -2328,7 +2343,20 @@ class Alongside {
             const ReachResult t = reach(tireless, from, o, m_opt.live ? &m_opt.live->enough : m_cancel);
             gone = t.verdict == ReachResult::Verdict::Impossible; left = t.left;
         }
-        return r.verdict == ReachResult::Verdict::Found ? r.buttons : std::vector<char>{};
+        if (r.verdict != ReachResult::Verdict::Found) return {};
+        m_tails.push_back({at, s, r.buttons});
+        return r.buttons;
+    }
+    // How far two states are from each other, more than 1 if one says nothing about the other.
+    static double apart(State const& a, State const& b) {
+        if (a.dual != b.dual || a.turns != b.turns) return 2;
+        double most = 0;
+        for (auto [p, q] : {std::pair{&a.p1, &b.p1}, std::pair{&a.p2, &b.p2}}) {
+            if (p->mode != q->mode || p->flipped != q->flipped || p->mini != q->mini || p->speed != q->speed) return 2;
+            most = std::max({most, std::fabs(p->y - q->y) / 6., std::fabs(p->vy - q->vy) / 1.5, std::fabs(p->x - q->x) / 6.});
+            if (!a.dual) break;
+        }
+        return most;
     }
     // The step at which one play does something else than the other one; -1 if they are the same.
     static int parts(Group const& a, Group const& b) {
@@ -2373,7 +2401,7 @@ public:
             if (m_opt.live) m_opt.live->types = 1 + (int)m_others.size();
             if (at + kWindow >= (int)m_way.size()) break;
         }
-        m_result.groups.push_back(whole(m_way, {}));
+        m_result.groups.push_back(during(3, [&] { return whole(m_way, {}); }));
         // A little effort for each at first, and more for the ones that are left. When all are settled that easily, once more
         // and finer for those that have not been proven to end.
         int left = (int)m_others.size(), unproven = 0;
@@ -2402,6 +2430,10 @@ public:
         m_result.cancelled = m_cancel && *m_cancel;
         m_result.furthestTick = m_result.ticks = (int)m_way.size(); m_result.furthestX = m_states.back().p1.x;
         m_result.seconds = std::chrono::duration<double>(std::chrono::steady_clock::now() - begin).count();
+        char text[400];
+        std::snprintf(text, sizeof text, "windows %.1f s %lld steps, going on %.1f s %lld, %zu others %.1f s %lld (%d with a known end), timings %.1f s %lld",
+            m_spent[0], m_steps[0], m_spent[1], m_steps[1], m_others.size(), m_spent[2], m_steps[2], m_reused, m_spent[3], m_steps[3]);
+        m_result.course = text;
         return std::move(m_result);
     }
 
@@ -2409,11 +2441,11 @@ private:
     // 1: led to the end, or it cannot be; 0: it cannot, but only as far as `levels` tell; -1: open.
     int settle(Other const& o, long long tries, int levels) {
         bool gone = false; long long untried = 0;
-        const auto rest = lead(o.end, o.at + (int)o.buttons.size(), tries, gone, untried, levels);
+        const auto rest = during(2, [&] { return lead(o.end, o.at + (int)o.buttons.size(), tries, gone, untried, levels); });
         if (rest.empty()) return !gone ? -1 : untried ? 0 : 1;
         std::vector<char> buttons(m_way.begin(), m_way.begin() + o.at);
         buttons.insert(buttons.end(), o.buttons.begin(), o.buttons.end()); buttons.insert(buttons.end(), rest.begin(), rest.end());
-        Group g = whole(buttons, o.inputs);
+        Group g = during(3, [&] { return whole(buttons, o.inputs); });
         const bool known = std::any_of(m_result.groups.begin(), m_result.groups.end(), [&](Group const& other) { return parts(g, other) < 0; });
         if (!known && (int)m_result.groups.size() < std::max(m_opt.maxGroups, 500)) m_result.groups.push_back(std::move(g)); // they are as many as there are places, not combinations
         return 1;
@@ -2448,8 +2480,8 @@ private:
         }
         Finder finder(m_sim, w, o, progress, m_cancel);
         finder.guide({m_way.begin() + at, m_way.begin() + to});
-        SearchResult r = std::move(finder.run(o.maxGroups));
-        for (auto& g : r.groups) simplify(g, w, r.groups);
+        SearchResult r = during(0, [&] { return std::move(finder.run(o.maxGroups)); });
+        during(0, [&] { for (auto& g : r.groups) simplify(g, w, r.groups); });
         const int committed = last ? to - at : kStride;
         m_result.nodes += r.nodes; m_result.coarse |= r.coarse || !r.complete;
         m_result.trap.resize(at); for (int t = 0; t < committed && t < (int)r.trap.size(); ++t) m_result.trap.push_back(r.trap[t]);
@@ -2462,7 +2494,7 @@ private:
             if (!replay(m_states[at], at, buttons, flown[i])) { flown[i].clear(); continue; }
             if (best >= 0) continue;
             bool gone = false; long long untried = 0;
-            const auto rest = lead(flown[i].back(), at + (int)buttons.size(), 20'000, gone, untried);
+            const auto rest = during(1, [&] { return lead(flown[i].back(), at + (int)buttons.size(), 20'000, gone, untried); });
             if (rest.empty()) continue;
             best = i;
             m_way.resize(at); m_way.insert(m_way.end(), buttons.begin(), buttons.end()); m_way.insert(m_way.end(), rest.begin(), rest.end());
@@ -2519,6 +2551,8 @@ SearchResult findPlays(Simulator const& sim, Section const& section, SearchOptio
     if ((int)way.buttons.size() > all.whole) {
         SearchResult result = Alongside(sim, s, all, cancel, way.buttons).run(tell);
         result.seconds += way.seconds;
+        char text[80]; std::snprintf(text, sizeof text, "first way %.1f s, ", way.seconds);
+        result.course = text + result.course;
         return result;
     }
     Finder finder(sim, s, all, tell, cancel);

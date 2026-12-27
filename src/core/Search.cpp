@@ -1,6 +1,7 @@
 #include "Search.hpp"
 #include "Game.hpp"
 #include "Reach.hpp"
+#include "Region.hpp"
 #include <algorithm>
 #include <limits>
 #include <array>
@@ -2518,6 +2519,12 @@ private:
 SearchResult findPlays(Simulator const& sim, Section const& section, SearchOptions const& options,
                        Progress const& progress, std::atomic<bool> const* cancel) {
     if (options.every > 0) { SearchResult counted; counted.course = every(sim, section, options.every, cancel).text(); counted.attempt = plainly({0}, sim, section); return counted; }
+    if (options.regions) {
+        const Regions all = regions(sim, section, cancel, progress);
+        SearchResult r; r.course = all.text(); r.reachable = all.through; r.attempt = plainly(all.buttons.empty() ? std::vector<char>{0} : all.buttons, sim, section);
+        if (!all.buttons.empty()) { r.groups.push_back(plainly(all.buttons, sim, section)); r.groups[0].exact = true; }
+        return r;
+    }
     float shown = 0, from = 0, share = 1;
     const Progress tell = [&](float f) { if (float at = from + share * f; progress && at > shown) progress(shown = at); }; // never goes back
     // First of all one way, by a search that misses none (Reach.hpp). It alone decides whether there is a way.

@@ -30,6 +30,8 @@ struct Shot {
     // The same without what the game only remembers of the way here, such as when the last jump was or at which angle the icon
     // is. Two plays alike in this hardly ever go on differently; whether they can is never taken for granted, they are only tried last.
     virtual uint64_t alike() const { return exact(); }
+    // The same again without the height, for plays that only differ in it (Region.hpp).
+    virtual uint64_t flat() const { return alike(); }
     struct Ahead;
     mutable std::unique_ptr<Ahead> ahead[2];
 };
@@ -60,6 +62,8 @@ public:
     static inline thread_local int ahead = 1;              // how many steps the button is going to stay like that; flown at once
     void close();
     bool closed() const { return m_closed; }
+    // The same play at another height; none if more hangs on the height than where the player is. For any thread.
+    virtual ShotPtr lifted(State const& s, float y) const { (void)s; (void)y; return nullptr; }
 
     // For the thread of the game: works until `until`, and waits for more to do as long as there is time.
     void serve(std::chrono::steady_clock::time_point until);

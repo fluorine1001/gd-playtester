@@ -27,8 +27,9 @@ struct Flight : gdp::Shot {
     uint64_t course(int tick) const override;
     uint64_t exact() const override;
     uint64_t alike() const override;
+    uint64_t flat() const override;
     Flight() = default;
-    Flight(Flight const& o) : gdp::Shot(), bits(o.bits), words(o.words), extra(o.extra), led(o.led), core(o.core), level(o.level), presses(o.presses) {}
+    Flight(Flight const& o) : gdp::Shot(), bits(o.bits), words(o.words), extra(o.extra), led(o.led), core(o.core), still(o.still), level(o.level), presses(o.presses) {}
     struct Extra {
         std::vector<int> touched[2], used[2];                        // orbs, by unique id
         std::vector<std::pair<int, bool>> forces[2];
@@ -44,6 +45,7 @@ struct Flight : gdp::Shot {
     std::vector<uint64_t> bits, words;                               // which words differ, and what they are
     std::shared_ptr<Extra const> extra; uint64_t led = 0;            // and roughly where the things are that it takes along
     uint64_t core = 0;                                               // of what decides how the play goes on, see `alike`
+    uint64_t still = 0;                                              // the same without the height
     std::shared_ptr<Recording const> level;                          // how the level goes on from here
     std::shared_ptr<Press const> presses;                            // since the start
 };
@@ -52,7 +54,7 @@ struct Flight : gdp::Shot {
 namespace play {
 void readBlock(GJBaseGameLayer* layer, std::vector<uint64_t>& block, bool down);
 void writeBlock(GJBaseGameLayer* layer, std::vector<uint64_t> const& block);
-uint64_t core(std::vector<uint64_t> const& block);                   // hash of the members that decide how the play goes on
+uint64_t core(std::vector<uint64_t> const& block, bool height = true);                   // hash of the members that decide how the play goes on
 void readExtra(GJBaseGameLayer* layer, Flight::Extra& e);            // what is touched; not what has been used up
 void writeExtra(GJBaseGameLayer* layer, Flight::Extra const& e);
 void keep(GJBaseGameLayer* layer);                                   // objects the players point to stay, however the game counts them
@@ -214,6 +216,9 @@ public:
 protected:
     gdp::ShotPtr advance(gdp::State const& s, bool button, int tick, bool keep, Seen& seen) override;
     bool moving() const override { return m_moving; }
+public:
+    gdp::ShotPtr lifted(gdp::State const& s, float y) const override;
+protected:
     bool ready(gdp::State const& s, bool button, int tick) override;
 
 private:
@@ -266,6 +271,6 @@ private:
         std::vector<uint64_t> block; Flight::Extra extra; std::unique_ptr<GJGameState> state;
         std::vector<char> spent; std::vector<std::pair<GameObject*, int>> gone; std::vector<unsigned> held; cocos2d::CCPoint ground[2]; bool performance, visible[2]; gdp::Mode mode[2]; bool mini[2];
     } m_before;
-    std::string m_report; int m_wrong = 0, m_compared = 0, m_cut = 0, m_flights = 0, m_marked = 0, m_longer = 0, m_repeated = 0, m_unlike = 0, m_worlds = 0; bool m_faulty = false; long long m_flownSteps = 0; double m_loadTime = 0, m_placeTime = 0, m_playerTime = 0, m_storeTime = 0, m_placed = 0; int m_timed = 0; bool m_timing = false; double m_checkTime = 0, m_flightTime = 0;
+    std::string m_report; int m_wrong = 0, m_compared = 0, m_cut = 0, m_flights = 0, m_marked = 0, m_longer = 0, m_repeated = 0, m_unlike = 0, m_worlds = 0; bool m_faulty = false; long long m_flownSteps = 0; double m_loadTime = 0, m_placeTime = 0, m_playerTime = 0, m_storeTime = 0, m_placed = 0, m_parts[4] = {}; int m_timed = 0; bool m_timing = false; double m_checkTime = 0, m_flightTime = 0;
     std::map<std::string, int> m_others;
 };

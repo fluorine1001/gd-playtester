@@ -1,0 +1,365 @@
+#include "Region.hpp"
+#include "Game.hpp"
+#include <algorithm>
+#include <chrono>
+#include <cstdio>
+#include <unordered_map>
+
+namespace gdp {
+namespace {
+
+constexpr int kDead = -1, kThere = -2;
+constexpr float kFine = 2e-4f;       // how exactly an edge is known
+constexpr float kPad = 0.01f;        // around a single height, for rounding
+constexpr float kJoin = 2;           // ranges closer than this are looked at as one
+constexpr int kMostManners = 100'000; // at one step, until it is known how many the game has
+constexpr size_t kMostSamples = 240; // for one range of heights
+
+uint64_t mix(uint64_t h, uint64_t v) { h ^= v + 0x9E3779B97F4A7C15ull + (h << 6) + (h >> 2); h = (h ^ h >> 32) * 0xff51afd7ed558ccdull; return h ^ h >> 29; }
+
+struct Range { float lo, hi; };
+// A range of heights that goes on alike: to manner `to`, `by` further up, or all of it to the height `by`.
+struct Piece { float lo, hi, by; int to; bool fixed; };
+
+// By how long the finger still has to wait (0 to 7 steps): one more than the most strain that still gets through; 0 for none.
+struct Finger {
+    std::array<uint8_t, 8> most{};
+    bool operator==(Finger const&) const = default;
+    bool any() const { return std::any_of(most.begin(), most.end(), [](uint8_t m) { return m; }); }
+    void join(Finger const& o) { for (size_t i = 0; i < most.size(); ++i) most[i] = std::max(most[i], o.most[i]); }
+    Finger rests() const {
+        Finger f;
+        for (size_t w = 0; w < most.size(); ++w) { const int m = most[w ? w - 1 : 0]; f.most[w] = (uint8_t)(m ? std::min(m + 1, 255) : 0); }
+        return f;
+    }
+    Finger clicks(int cost) const {
+        Finger f;
+        if (cost <= 0) { f.most.fill(most[0]); return f; }
+        const int m = most[std::max(cost / 3 - 1, 0)] - cost + 1;
+        f.most[0] = (uint8_t)std::clamp(m, 0, 2 * cost + 1);
+        return f;
+    }
+};
+struct Region { float lo, hi; Finger finger; };
+
+struct Manner {
+    State state;                     // one of them
+    std::vector<Range> at;
+    std::vector<Piece> pieces[2];
+    bool clicks = false;             // the button is not down yet
+};
+
+struct Sample { float y, to; int next; };
+
+// Heights at which something may change for this player.
+void edges(World const& world, Player const& p, int tick, Activations const& acts, float lo, float hi, std::vector<float>& out) {
+    out.clear();
+    const float half = p.half(), small = p.mini ? 2.7f : 4.5f;
+    int last[64]; size_t n = 0;
+    auto see = [&](Object const& o) {
+        for (size_t i = 0; i < std::min<size_t>(n, 64); ++i) if (last[i] == o.uid) return;
+        last[n++ % 64] = o.uid;
+        for (float r : {half, small, half - 10}) { out.push_back(o.y + o.h / 2 + r); out.push_back(o.y - o.h / 2 - r); }
+    };
+    for (float y = lo; ; y += 15) { world.around(p.x, std::min(y, hi), tick, acts, p.sideways, see); if (y >= hi) break; }
+    out.push_back(p.floor + half); out.push_back(p.ceil - half);
+}
+
+void unite(std::vector<Range>& all) {
+    std::sort(all.begin(), all.end(), [](Range a, Range b) { return a.lo < b.lo; });
+    size_t n = 0;
+    for (Range r : all) {
+        if (r.hi - r.lo < 2 * kPad) { const float m = (r.lo + r.hi) / 2; r = {m - kPad, m + kPad}; }
+        if (n && r.lo - all[n - 1].hi < kJoin) all[n - 1].hi = std::max(all[n - 1].hi, r.hi); else all[n++] = r;
+    }
+    all.resize(n);
+}
+
+// One layer over another: at each height the best of all.
+void settle(std::vector<Region>& all) {
+    if (all.size() < 2) return;
+    std::vector<float> cuts;
+    for (auto const& r : all) { cuts.push_back(r.lo); cuts.push_back(r.hi); }
+    std::sort(cuts.begin(), cuts.end()); cuts.erase(std::unique(cuts.begin(), cuts.end()), cuts.end());
+    std::sort(all.begin(), all.end(), [](Region const& a, Region const& b) { return a.lo < b.lo; });
+    std::vector<Region> out; std::vector<Region const*> open; size_t next = 0;
+    for (size_t i = 0; i + 1 < cuts.size() || (i < cuts.size() && cuts.size() == 1); ++i) {
+        const float a = cuts[i], b = cuts.size() == 1 ? a : cuts[i + 1];
+        while (next < all.size() && all[next].lo <= a) open.push_back(&all[next++]);
+        std::erase_if(open, [&](Region const* r) { return r->hi < b; });
+        Finger f; for (auto r : open) f.join(r->finger);
+        if (!f.any()) continue;
+        if (!out.empty() && out.back().hi == a && out.back().finger == f) out.back().hi = b; else out.push_back({a, b, f});
+    }
+    all = std::move(out);
+}
+
+class Search {
+    using Clock = std::chrono::steady_clock;
+    Simulator const& m_sim; Section const& m_sec; std::atomic<bool> const* m_cancel; std::function<void(float)> const& m_progress;
+    struct Layer { std::vector<uint64_t> keys; std::vector<std::vector<Piece>> pieces[2]; std::vector<char> clicks; std::vector<std::vector<Region>> wins; };
+    std::vector<Layer> m_layers;
+    std::vector<Manner> m_now, m_next; std::unordered_map<uint64_t, int> m_known;
+    Regions r;
+
+    struct Ask { int from; bool button; float y; int to = kDead; float at = 0; };
+    std::vector<Ask> m_asks;
+
+    static uint64_t keyOf(State const& s, int tick) {
+        uint64_t h = mix(std::bit_cast<uint32_t>(s.p1.x), (uint64_t)s.p1.button | (uint64_t)s.turns << 8);
+        for (int k = 0; k < s.acts.count; ++k) h = mix(h, (uint64_t)s.acts.change[k] << 32 | (uint32_t)s.acts.tick[k]);
+        return mix(mix(h, s.shot->flat()), s.shot->course(tick));
+    }
+    bool stopped() const { return m_cancel && *m_cancel; }
+
+    // Every question goes to the game, many at once.
+    bool ask(int tick) {
+        constexpr int kMany = 256;
+        State states[kMany]; Game::Try tries[kMany]; int which[kMany];
+        for (size_t first = 0; first < m_asks.size() && !stopped(); first += kMany) {
+            const int count = (int)std::min<size_t>(kMany, m_asks.size() - first); int n = 0;
+            for (int i = 0; i < count; ++i) {
+                Ask const& a = m_asks[first + i];
+                State const& from = m_now[a.from].state;
+                State& s = states[i];
+                s = from;
+                if (a.y != from.p1.y) {
+                    s.shot = m_sim.game->lifted(from, a.y);
+                    if (!s.shot) { r.why = "something here depends on the height itself"; return false; }
+                    s.p1.y = a.y;
+                }
+                bool button = a.button;
+                if (!m_sim.press(s, button, tick)) continue;
+                which[n] = i; tries[n++] = {&s, button, tick, 1, true};
+            }
+            m_sim.game->fly(tries, n, [](size_t, int, StepInfo const&) { return true; });
+            r.asked += n;
+            for (int k = 0; k < n; ++k) {
+                Ask& a = m_asks[first + which[k]]; State& s = states[which[k]];
+                if (s.dead()) continue;
+                if (m_sec.reached(s)) { a.to = kThere; a.at = s.p1.y; continue; }
+                if (s.dual || s.p1.sideways) { r.why = s.dual ? "two players" : "turned gameplay"; return false; }
+                s.p1.strain = s.p1.wait = 0;
+                a.at = s.p1.y;
+                const uint64_t key = keyOf(s, tick + 1);
+                auto [it, fresh] = m_known.try_emplace(key, (int)m_next.size());
+                a.to = it->second;
+                if (fresh) { m_layers[tick + 1 - m_sec.startTick].keys.push_back(key); auto& m = m_next.emplace_back(); m.clicks = !s.p1.button; m.state = std::move(s); }
+            }
+        }
+        return !stopped();
+    }
+
+    static bool shifts(Sample const& a, Sample const& b) { return std::fabs((b.to - a.to) - (b.y - a.y)) <= 1e-3f; }
+    static bool stays(Sample const& a, Sample const& b) { return std::fabs(b.to - a.to) <= 1e-3f; }
+    static bool alike(Sample const& a, Sample const& b) { return a.next == b.next && (a.next == kDead || a.next == kThere || shifts(a, b) || stays(a, b)); }
+
+    struct Job { int from; bool button; Range at; std::vector<Sample> samples, more; };
+
+    static std::vector<Piece> pieces(std::vector<Sample> const& s) {
+        std::vector<Piece> out;
+        for (size_t i = 0; i < s.size();) {
+            if (s[i].next == kDead) { ++i; continue; }
+            size_t end = i + 1; int kind = 0; // 1 moves along, 2 all to one height
+            for (; end < s.size() && alike(s[end - 1], s[end]); ++end) {
+                if (s[i].next == kThere) continue;
+                const bool a = shifts(s[i], s[end]), b = stays(s[i], s[end]);
+                if (!a && !b) break;
+                if (kind && !(kind == 1 ? a : b)) break;
+                if (a != b) kind = a ? 1 : 2;
+            }
+            Sample const &a = s[i], &b = s[end - 1];
+            const bool fixed = kind == 2;
+            out.push_back({a.y, b.y, fixed ? (a.to + b.to) / 2 : (float)(((double)a.to - a.y + b.to - b.y) / 2), a.next, fixed});
+            const bool joined = end < s.size() && end - i > 1 && alike(s[end - 1], s[end]);
+            i = joined ? end - 1 : end; // they meet in that height
+        }
+        return out;
+    }
+
+    bool step(int tick) {
+        World const& world = *m_sim.world;
+        std::vector<Job> jobs; std::vector<float> cuts;
+        for (int i = 0; i < (int)m_now.size(); ++i) {
+            Manner const& m = m_now[i];
+            unite(m_now[i].at);
+            const float lo = m.at.front().lo, hi = m.at.back().hi, move = std::fabs(m.state.p1.vy) / 4 + 2;
+            edges(world, m.state.p1, tick, m.state.acts, lo - move, hi + move, cuts);
+            for (Range range : m.at) for (int b = 0; b < 2; ++b) {
+                Job j{i, (bool)b, range, {}, {}};
+                j.more = {{range.lo, 0, 0}, {range.hi, 0, 0}};
+                jobs.push_back(std::move(j));
+            }
+            (void)cuts;
+        }
+        // The ends first. They tell how far a step goes, and with it where the edges of objects are met.
+        for (int round = 0; ; ++round) {
+            m_asks.clear();
+            for (auto const& j : jobs) for (auto const& s : j.more) m_asks.push_back({j.from, j.button, s.y});
+            if (m_asks.empty()) break;
+            if (!ask(tick)) return false;
+            size_t k = 0; int seen = -1;
+            for (auto& j : jobs) {
+                if (j.more.empty()) continue;
+                for (auto& s : j.more) { s.next = m_asks[k].to; s.to = m_asks[k].at; ++k; }
+                j.samples.insert(j.samples.end(), j.more.begin(), j.more.end()); j.more.clear();
+                std::sort(j.samples.begin(), j.samples.end(), [](Sample const& a, Sample const& b) { return a.y < b.y; });
+                if (round == 0) {
+                    Manner const& m = m_now[j.from];
+                    const float move = std::fabs(m.state.p1.vy) / 4 + 2;
+                    if (seen != j.from) { edges(world, m.state.p1, tick, m.state.acts, m.at.front().lo - move, m.at.back().hi + move, cuts); std::sort(cuts.begin(), cuts.end()); seen = j.from; }
+                    float by = 0; bool moved = false;
+                    for (auto const& s : j.samples) if (s.next >= 0 && !moved) { by = s.to - s.y; moved = true; }
+                    if (!moved) by = (float)(m.state.p1.vy * 0.9 * m.state.p1.dir() / 4); // only where to look
+                    std::vector<float> ys;
+                    for (float c : cuts) for (float at : {c, c - by}) for (float side : {-.03f, .03f}) if (at + side > j.at.lo && at + side < j.at.hi) ys.push_back(at + side);
+                    ys.push_back(j.at.lo); ys.push_back(j.at.hi); std::sort(ys.begin(), ys.end());
+                    if (ys.size() > 2) for (size_t n = ys.size(), i = 0; i + 1 < n; ++i) { // and in between
+                        const float gap = ys[i + 1] - ys[i]; const int parts = std::min(20, (int)std::ceil(gap / 8));
+                        for (int c = 1; c < std::max(parts, gap > .1f ? 2 : 1); ++c) ys.push_back(ys[i] + gap * c / std::max(parts, 2));
+                    }
+                    std::sort(ys.begin(), ys.end());
+                    float before = j.at.lo;
+                    for (float y : ys) if (y - before > .01f && j.at.hi - y > .01f) { j.more.push_back({y, 0, 0}); before = y; }
+                    if (!j.more.empty()) continue;
+                }
+                for (size_t i = 0; i + 1 < j.samples.size(); ++i) {
+                    Sample const &a = j.samples[i], &b = j.samples[i + 1];
+                    if (alike(a, b) || b.y - a.y <= kFine) continue;
+                    if (j.samples.size() + j.more.size() >= kMostSamples) { ++r.rough; break; }
+                    const float middle = (a.y + b.y) / 2;
+                    if (middle > a.y && middle < b.y) j.more.push_back({middle, 0, 0});
+                }
+            }
+        }
+        for (auto& j : jobs) {
+            auto& to = m_now[j.from].pieces[j.button];
+            for (Piece const& p : pieces(j.samples)) {
+                to.push_back(p); ++r.pieces;
+                if (p.to >= 0) m_next[p.to].at.push_back(p.fixed ? Range{p.by, p.by} : Range{p.lo + p.by, p.hi + p.by});
+            }
+        }
+        return true;
+    }
+
+    // What of the piece leads into a region that gets through.
+    void back(Piece const& p, bool click, std::vector<Region> const* next, std::vector<Region>& out) const {
+        auto add = [&](float lo, float hi, Finger const& f) {
+            const Finger g = click ? f.clicks(m_sim.clickCost) : f.rests();
+            if (hi >= lo && g.any()) out.push_back({lo, hi, g});
+        };
+        if (p.to == kThere) { Finger f; f.most.fill(255); add(p.lo, p.hi, f); return; }
+        for (auto const& w : next[p.to]) {
+            if (p.fixed) { if (w.lo - 1e-3f <= p.by && p.by <= w.hi + 1e-3f) add(p.lo, p.hi, w.finger); }
+            else add(std::max(p.lo, w.lo - p.by), std::min(p.hi, w.hi - p.by), w.finger);
+        }
+    }
+
+    // The most tired finger here, and how far it is to the edge of the region.
+    static std::pair<bool, float> inside(std::vector<Region> const& all, float y, Player const& p) {
+        auto good = [&](Region const& g) { return g.finger.most[std::min<size_t>(p.wait, 7)] > p.strain; };
+        for (size_t i = 0; i < all.size(); ++i) {
+            if (y < all[i].lo - 1e-3f || y > all[i].hi + 1e-3f || !good(all[i])) continue;
+            float lo = all[i].lo, hi = all[i].hi;
+            for (size_t k = i; k-- > 0 && all[k].hi == lo && good(all[k]);) lo = all[k].lo;
+            for (size_t k = i + 1; k < all.size() && all[k].lo == hi && good(all[k]); ++k) hi = all[k].hi;
+            return {true, std::min(y - lo, hi - y)};
+        }
+        return {false, 0.f};
+    }
+
+    // A way with real steps: held or let go for as long as that leads into a region, and away from its edges.
+    void fly() {
+        struct Stage { State s; char tried = 0; };
+        std::vector<Stage> stages; stages.push_back({m_sec.start}); std::vector<char> buttons;
+        for (long long steps = 0; !stages.empty() && !stopped() && steps < 40LL * (long long)m_layers.size() + 1000; ++steps) {
+            const int t = (int)stages.size() - 1, tick = m_sec.startTick + t;
+            r.furthest = std::max(r.furthest, t);
+            Stage& at = stages.back();
+            Layer const& layer = m_layers[t];
+            const auto it = std::find(layer.keys.begin(), layer.keys.end(), keyOf(at.s, tick));
+            float best[2] = {-1, -1};
+            if (it != layer.keys.end()) for (int b = 0; b < 2; ++b) {
+                if (at.tried >> b & 1) continue;
+                const size_t i = it - layer.keys.begin();
+                State s = at.s; bool button = b;
+                if (!m_sim.press(s, button, tick)) continue;
+                for (Piece const& p : layer.pieces[b][i]) {
+                    const float y = at.s.p1.y;
+                    if (y < p.lo - kFine || y > p.hi + kFine) continue;
+                    if (p.to == kThere) { best[b] = 1e3f; continue; }
+                    const auto [good, room] = inside(m_layers[t + 1].wins[p.to], p.fixed ? p.by : y + p.by, s.p1);
+                    if (good) best[b] = std::max(best[b], std::max(room, 0.f));
+                }
+            }
+            const int same = at.s.p1.button;
+            int b = best[same] >= 0 && (best[same] >= 3 || best[same] >= best[!same]) ? same : best[!same] >= 0 ? !same : best[same] >= 0 ? same : -1;
+            if (b < 0) { stages.pop_back(); if (!buttons.empty()) buttons.pop_back(); ++r.retries; continue; }
+            at.tried |= (char)(1 << b);
+            State s = at.s;
+            m_sim.step(s, b, tick);
+            if (s.dead()) { ++r.retries; continue; }
+            buttons.push_back((char)b);
+            if (m_sec.reached(s)) { r.buttons = buttons; return; }
+            stages.push_back({std::move(s)});
+        }
+    }
+
+public:
+    Search(Simulator const& sim, Section const& section, std::atomic<bool> const* cancel, std::function<void(float)> const& progress)
+        : m_sim(sim), m_sec(section), m_cancel(cancel), m_progress(progress) {}
+    Regions run() {
+        auto begin = Clock::now();
+        auto took = [&] { const auto now = Clock::now(); const double s = std::chrono::duration<double>(now - begin).count(); begin = now; return s; };
+        if (!m_sim.game) { r.why = "no game"; return r; }
+        if (m_sec.start.dual || m_sec.start.p1.sideways) { r.why = m_sec.start.dual ? "two players" : "turned gameplay"; return r; }
+        if (m_sim.clickCost / 3 > 8) { r.why = "too few clicks per second"; return r; }
+        m_now.emplace_back(); m_now[0].state = m_sec.start; m_now[0].state.p1.strain = m_now[0].state.p1.wait = 0; m_now[0].clicks = !m_sec.start.p1.button;
+        m_now[0].at = {{m_sec.start.p1.y, m_sec.start.p1.y}};
+        m_layers.emplace_back().keys.push_back(keyOf(m_now[0].state, m_sec.startTick));
+        const float whole = std::max(1.f, std::fabs(m_sec.endX - m_sec.start.p1.x));
+        for (int t = 0; !m_now.empty(); ++t) {
+            r.width.push_back((int)m_now.size()); r.manners += (long long)m_now.size();
+            m_layers.emplace_back(); m_next.clear(); m_known.clear();
+            const bool good = (int)m_now.size() <= kMostManners && step(m_sec.startTick + t);
+            if ((int)m_now.size() > kMostManners) r.why = "too many manners";
+            Layer& layer = m_layers[t];
+            for (auto& m : m_now) { r.ranges += (long long)m.at.size(); layer.clicks.push_back(m.clicks); for (int b = 0; b < 2; ++b) layer.pieces[b].push_back(std::move(m.pieces[b])); }
+            if (!good) { r.forward = took(); return r; }
+            if (m_progress && !m_next.empty()) m_progress(std::min(0.9f, 0.9f * std::fabs(m_next[0].state.p1.x - m_sec.start.p1.x) / whole));
+            m_now.swap(m_next);
+        }
+        m_next.clear();
+        r.forward = took(); r.complete = true;
+        for (size_t t = m_layers.size(); t-- > 0;) {
+            Layer& layer = m_layers[t]; layer.wins.resize(layer.keys.size());
+            if (layer.pieces[0].empty()) continue;
+            for (size_t i = 0; i < layer.keys.size(); ++i) {
+                auto& out = layer.wins[i];
+                for (int b = 0; b < 2; ++b) for (Piece const& p : layer.pieces[b][i]) back(p, b && layer.clicks[i], m_layers[t + 1].wins.data(), out);
+                settle(out);
+            }
+        }
+        r.through = inside(m_layers[0].wins[0], m_sec.start.p1.y, m_sec.start.p1).first;
+        r.backward = took();
+        if (r.through) fly();
+        r.flight = took();
+        return r;
+    }
+};
+
+} // namespace
+
+Regions regions(Simulator const& sim, Section const& section, std::atomic<bool> const* cancel, std::function<void(float)> const& progress) { return Search(sim, section, cancel, progress).run(); }
+
+std::string Regions::text() const {
+    char part[420];
+    std::snprintf(part, sizeof part, "regions: %s%s%s, way of %zu steps with %d taken back (furthest %d of %zu); %lld manners, %lld ranges, %lld pieces, %lld steps of the game, %lld edges open; forward %.2f s, backward %.2f s, way %.2f s; manners",
+        complete ? through ? "gets through" : "no way through" : "stopped", why.empty() ? "" : ": ", why.c_str(), buttons.size(), retries, furthest, width.size(), manners, ranges, pieces, asked, rough, forward, backward, flight);
+    std::string out = part;
+    const size_t every = std::max<size_t>(1, width.size() / 40);
+    for (size_t i = 0; i < width.size(); i += every) out += " " + std::to_string(i) + ":" + std::to_string(width[i]);
+    return out;
+}
+
+} // namespace gdp

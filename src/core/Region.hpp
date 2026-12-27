@@ -1,0 +1,37 @@
+// Every input that gets through a section at once, as regions instead of plays.
+//
+// Two plays that are the same in everything but their height go on in the same way as long as neither touches anything: the
+// distance between them stays. So for one moment, and for everything about a player except its height (a `manner`), one step
+// of the game answers for a whole range of heights. The range only has to be split where the outcome changes, at the edges
+// of objects, and there the game is asked again until the edge is known.
+//
+//   forward    which manners there are at each step and at which heights, roughly; and for each of them and each input the
+//              pieces of the range: where they lead to, moved along or all put to one height (a floor), or that they are deadly
+//   backward   from the end, which heights of each manner still get through. The preimage of a range under a piece is a range
+//              again, so nothing is tried here, and nothing is guessed: what is left at the start is every play that works.
+//
+// How tired the finger is does not multiply the manners: whoever gets through with a tired finger does so with a rested one,
+// so each range only carries the most tired finger that still gets through (`Finger`).
+//
+// A way is then taken from the regions, with real steps of the game, and cannot run into a dead end, except by rounding
+// at the very edge of a region; then the other input is taken.
+#pragma once
+#include "Search.hpp"
+
+namespace gdp {
+
+struct Regions {
+    bool complete = false;           // false: cancelled, or something here cannot be put into ranges (`why`)
+    std::string why;
+    bool through = false;            // something gets from the start to the end
+    std::vector<char> buttons;       // one way, flown in the game
+    int retries = 0;                 // steps taken back on the way
+    std::vector<int> width;          // manners at each step
+    long long manners = 0, asked = 0, pieces = 0, ranges = 0, rough = 0; // steps of the game; edges left open
+    int furthest = 0;
+    double forward = 0, backward = 0, flight = 0; // seconds
+    std::string text() const;
+};
+Regions regions(Simulator const& sim, Section const& section, std::atomic<bool> const* cancel = nullptr, std::function<void(float)> const& progress = {});
+
+} // namespace gdp

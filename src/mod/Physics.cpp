@@ -143,7 +143,7 @@ void play::writeBlock(GJBaseGameLayer* layer, std::vector<uint64_t> const& block
     for (auto const& f : l.own) std::memcpy((char*)&layer->m_gameState + f.from, (char const*)(block.data() + 2 * l.playerWords) + f.at, f.size);
 }
 
-uint64_t play::core(std::vector<uint64_t> const& block) {
+uint64_t play::core(std::vector<uint64_t> const& block, bool height) {
     // By name, so that those that a version of the game does not have are passed over. The ones of slopes and dashes keep their
     // last values for ever and only count during one.
     static const std::set<std::string_view> always = {"m_position", "m_yVelocity", "m_isOnGround", "m_isOnGround2", "m_isUpsideDown", "m_isShip", "m_isBird", "m_isBall", "m_isDart",
@@ -156,10 +156,10 @@ uint64_t play::core(std::vector<uint64_t> const& block) {
     static const std::set<std::string_view> slopes = {"m_yVelocityBeforeSlope", "m_slopeStartTime", "m_slopeAngle", "m_slopeAngleRadians", "m_currentSlope", "m_currentSlope2", "m_slopeVelocity",
         "m_currentSlopeYVelocity", "m_maybeUpsideDownSlope", "m_isCurrentSlopeTop", "m_slopeFlipGravityRelated"};
     static const std::set<std::string_view> dashes = {"m_dashX", "m_dashY", "m_dashAngle", "m_dashStartTime", "m_dashRing"};
-    struct Part { int at, size; bool real; };
+    struct Part { int at, size; bool real, place = false; };
     static const auto chosen = [](std::vector<Field> const& fields, std::set<std::string_view> const& names) {
         std::vector<Part> out;
-        for (auto const& f : fields) if (names.contains(f.name)) for (int k = 0; k < f.size; k += 8) out.push_back({f.at + k, std::min(8, f.size - k), f.real});
+        for (auto const& f : fields) if (names.contains(f.name)) for (int k = 0; k < f.size; k += 8) out.push_back({f.at + k, std::min(8, f.size - k), f.real, std::string_view(f.name) == "m_position"});
         return out;
     };
     auto const& l = layout();
@@ -169,14 +169,14 @@ uint64_t play::core(std::vector<uint64_t> const& block) {
     static const int dual = [&] { for (auto const& f : l.own) if (std::string_view(f.name) == "m_isDualMode") return f.at; return -1; }();
     uint64_t h = 0;
     auto add = [&](char const* from, std::vector<Part> const& parts) {
-        for (auto const& p : parts) { uint64_t v = 0; std::memcpy(&v, from + p.at, p.size); h ^= v + 0x9E3779B97F4A7C15ull + (h << 6) + (h >> 2); h = (h ^ h >> 32) * 0xff51afd7ed558ccdull; h ^= h >> 29; }
+        for (auto const& p : parts) { uint64_t v = 0; std::memcpy(&v, from + p.at, p.size); if (p.place && !height) v &= 0xFFFFFFFFu; h ^= v + 0x9E3779B97F4A7C15ull + (h << 6) + (h >> 2); h = (h ^ h >> 32) * 0xff51afd7ed558ccdull; h ^= h >> 29; }
     };
     auto const base = (char const*)(block.data() + 2 * l.playerWords);
     add(base, own);
     for (int k = 0; k < (dual >= 0 && base[dual] ? 2 : 1); ++k) {
         auto const from = (char const*)(block.data() + k * l.playerWords);
         Nodes n; std::memcpy(&n, from, sizeof n);
-        const float x[2] = {n.x, n.y}; uint64_t v; std::memcpy(&v, x, 8);
+        const float x[2] = {n.x, height ? n.y : 0}; uint64_t v; std::memcpy(&v, x, 8);
         h = (h ^ v) * 0xff51afd7ed558ccdull; h ^= h >> 31; h += n.held;
         add(from, some);
         if ((onSlope >= 0 && from[onSlope]) || (wasOnSlope >= 0 && from[wasOnSlope])) add(from, slope);
@@ -264,7 +264,7 @@ gdp::ShotPtr pack(std::vector<uint64_t> const& block, std::vector<uint64_t> cons
     f->words.reserve(n);
     for (size_t i = 0; i < block.size(); ++i) if (block[i] != common[i]) f->words.push_back(block[i]);
     if (extra) for (size_t i = 1; i < extra->led.size(); i += 2) f->led = (f->led ^ (uint64_t)(int64_t)std::floor(extra->led[i] / 2)) * 0x9E3779B97F4A7C15ull + 1;
-    f->core = play::core(block);
+    f->core = play::core(block); f->still = play::core(block, false);
     f->extra = std::move(extra);
     return f;
 }
@@ -336,6 +336,36 @@ uint64_t Flight::exact() const {
     return h;
 }
 
+uint64_t Flight::flat() const {
+    Flight f; f.core = still; f.led = led; f.extra = extra;
+    return f.alike();
+}
+// The same player at another height: where it is and was, and nothing it remembers of the level.
+gdp::ShotPtr Physics::lifted(gdp::State const& s, float y) const {
+    auto const& f = static_cast<Flight const&>(*s.shot);
+    if (s.dual || s.p1.sideways || (f.extra && (!f.extra->led.empty() || !f.extra->past[0].empty()))) return nullptr;
+    std::vector<uint64_t> block;
+    unpack(f, common(), block);
+    static const auto of = [](std::vector<std::string_view> const& names) {
+        std::vector<int> out;
+        for (auto const& field : layout().player) if (std::find(names.begin(), names.end(), field.name) != names.end()) out.push_back(field.at);
+        return out;
+    };
+#define TEXT(name) TEXT_(name)
+#define TEXT_(name) #name
+    static const auto points = of({"m_position", "m_lastPosition", TEXT(LAST_POSITION)}), heights = of({"m_positionY", "m_unmodifiedPositionY"});
+#undef TEXT
+#undef TEXT_
+    auto const at = (char*)block.data();
+    Nodes n; std::memcpy(&n, at, sizeof n);
+    const double by = (double)y - n.y;
+    n.y = y; std::memcpy(at, &n, sizeof n);
+    for (int i : points) { float v; std::memcpy(&v, at + i + 4, 4); v = (float)(v + by); std::memcpy(at + i + 4, &v, 4); }
+    for (int i : heights) { double v; std::memcpy(&v, at + i, 8); v += by; std::memcpy(at + i, &v, 8); }
+    auto shot = std::const_pointer_cast<gdp::Shot>(pack(block, common(), f.extra));
+    static_cast<Flight&>(*shot).level = f.level; static_cast<Flight&>(*shot).presses = f.presses;
+    return shot;
+}
 uint64_t Flight::alike() const {
     uint64_t h = core ^ led;
     if (!extra) return h;
@@ -416,7 +446,7 @@ void Recording::step(PlayLayer* layer, int tick, bool button) {
         if (shared->common.empty()) shared->common = block;
         auto shot = pack(block, shared->common, extra.empty() ? nullptr : std::make_shared<Extra const>(std::move(extra)));
         if (expected && tick == expectedAt) came = shot;
-        if (keep) seen.push_back(std::move(shot));
+        if (keep && !layer->m_levelEndAnimationStarted) seen.push_back(std::move(shot)); // the player does not fly any more
     }
     if (tick < from) return;
     if (!steps.empty() && !m_led.empty()) shifted(steps.back().late, 0);
@@ -1093,6 +1123,8 @@ void Physics::step(int tick, bool button) {
     if (m_timing) m_placed = std::chrono::duration<double>(std::chrono::steady_clock::now() - begin).count();
     for (auto const& [i, v] : r.own) std::memcpy((char*)&game + layout().own[i].from, &v, layout().own[i].size);
 
+    auto since = m_timing ? std::chrono::steady_clock::now() : std::chrono::steady_clock::time_point{};
+    auto part = [&](int k) { if (!m_timing) return; const auto now = std::chrono::steady_clock::now(); m_parts[k] += std::chrono::duration<double>(now - since).count(); since = now; };
     const bool two = game.m_isDualMode;
     each(two, [](PlayerObject* p) { p->resetTouchedRings(false); });
     each(two, [](PlayerObject* p) { p->resetCollisionLog(false); });
@@ -1103,8 +1135,11 @@ void Physics::step(int tick, bool button) {
     each(two, [&](PlayerObject* p) {
         if (p == l->m_player2 && !game.m_isDualMode) return; // left the dual mode in this very step
         m_second = p == l->m_player2;
+        part(0);
         p->update(r.update);
+        part(1);
         if (!l->m_enable22Changes || !p->m_isLocked) l->checkCollisions(p, r.collide, r.ignore);
+        part(2);
     });
     m_second = false;
     for (auto const& g : m_gates) {
@@ -1144,6 +1179,7 @@ void Physics::step(int tick, bool button) {
         if (it != m_now.spent.end() && it->first == o) it->second = who; else m_now.spent.insert(it, {o, who});
     }
     m_noted.clear();
+    part(3);
 }
 
 static bool pressed(Flight const& f) { return f.presses && f.presses->down; }
@@ -1493,6 +1529,8 @@ std::string Physics::summary() const {
     std::string out = fmt::format("{} of {} compared steps differ, {:.2f} us per step there, {} steps for the search, {:.2f} us each, {} own flights with {} steps in {:.1f} s ({} from marks, {} went on, {} repeated from the start, {} did not fit, {} with another picture), {} ways cut, {} things move, {} of them with the player{}; of {:.2f} us: {:.2f} to go back, {:.2f} for the level, {:.2f} for the player, {:.2f} to store", m_wrong, m_compared,
         m_checkTime * 1e6 / std::max(1, m_compared), steps(), busy() * 1e6 / std::max(1ll, steps()), m_flights, m_flownSteps, m_flightTime, m_marked, m_longer, m_repeated, m_unlike, m_worlds, m_cut, m_plain->things.size(), m_plain->shared->led.size(), m_plain->shared->unsure ? " (not understood)" : "",
         (m_loadTime + m_placeTime + m_playerTime + m_storeTime) * 1e6 / std::max(1, m_timed), m_loadTime * 1e6 / std::max(1, m_timed), m_placeTime * 1e6 / std::max(1, m_timed), m_playerTime * 1e6 / std::max(1, m_timed), m_storeTime * 1e6 / std::max(1, m_timed));
+    const double each = 1e6 / std::max(1, m_timed);
+    out += fmt::format("; the player: {:.2f} before moving, {:.2f} moving, {:.2f} collisions, {:.2f} after", m_parts[0] * each, m_parts[1] * each, m_parts[2] * each, m_parts[3] * each);
     out += m_report;
     if (!m_others.empty()) { out += "; also different:"; for (auto const& [name, n] : m_others) out += fmt::format(" {} {}x", name, n); }
     return out;

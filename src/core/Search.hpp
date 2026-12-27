@@ -52,6 +52,7 @@ struct SearchOptions {
     double maxSeconds = 0;      // for tests only: time for sorting the ways into types; 0 = no limit
     int flyingStep = 4;         // steps an input is held at least while searching ship/swing parts
     int every = 0;              // for tests: only count every play that gets through, with at most so many states per step (Reach.hpp)
+    bool regions = false;      // for tests: only the regions that get through, see Region.hpp
     int whole = 1500;           // steps up to which all types of the section are told apart; in longer ones those along the way, see `along`
     float beyondEnd = 60;       // a play must also survive this distance after the end
     float quietDistance = 25;   // clicks this close to the end do not create new types

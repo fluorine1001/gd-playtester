@@ -968,7 +968,7 @@ void Session::startSearch() {
     });
     job->world.build();
     job->options.live = std::make_shared<gdp::SearchLive>();
-    job->options.every = every;
+    job->options.every = std::max(every, 0); job->options.regions = every < 0;
     job->options.maxGroups = (int)Mod::get()->getSettingValue<int64_t>("max-types");
     job->rating.passRate = Mod::get()->getSettingValue<int64_t>("pass-rate") / 100.0;
     job->rating.nerve = -std::log(1 - Mod::get()->getSettingValue<double>("nerves") / 100) / 60;
@@ -1132,7 +1132,7 @@ bool Session::update() {
     groupsChanged();
     if (groups.empty()) {
         // Where it ends, and what stands there.
-        message = m_startForbidden ? "The start touches a no-go area." : fmt::format("No way through{}: every play ends by {:.1f}%", m_zones ? " outside the no-go areas" : "", percentAt(r.furthestTick));
+        message = m_job->options.every || m_job->options.regions ? "Only counted, see the report" : m_startForbidden ? "The start touches a no-go area." : fmt::format("No way through{}: every play ends by {:.1f}%", m_zones ? " outside the no-go areas" : "", percentAt(r.furthestTick));
         const int cps = m_job->clickCost > 0 ? gdp::kTps / m_job->clickCost : 0;
         if (m_startForbidden) {}
         else if (r.tooFast) message = fmt::format("Only possible faster than {} CPS", cps);

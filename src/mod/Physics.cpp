@@ -149,40 +149,46 @@ static bool counter(std::string_view name) {
     return all.contains(name);
 }
 
-uint64_t play::core(std::vector<uint64_t> const& block, bool height, bool along) {
-    // By name, so that those that a version of the game does not have are passed over. The ones of slopes and dashes keep their
-    // last values for ever and only count during one.
-    static const std::set<std::string_view> always = {"m_position", "m_yVelocity", "m_isOnGround", "m_isOnGround2", "m_isUpsideDown", "m_isShip", "m_isBird", "m_isBall", "m_isDart",
+// The members that decide how a play goes on.
+static bool deciding(std::string_view name) {
+    // By name, so that those that a version of the game does not have are passed over.
+    static const std::set<std::string_view> all = {"m_position", "m_yVelocity", "m_isOnGround", "m_isOnGround2", "m_isUpsideDown", "m_isShip", "m_isBird", "m_isBall", "m_isDart",
         "m_isRobot", "m_isSpider", "m_isSwing", "m_vehicleSize", "m_playerSpeed", "m_isDashing", "m_isGoingLeft", "m_isSideways", "m_isOnSlope", "m_wasOnSlope", "m_jumpBuffered",
         "m_stateRingJump", "m_wasJumpBuffered", "m_wasRobotJump", "m_stateJumpBuffered", "m_stateRingJump2", "m_touchedRing", "m_touchedCustomRing", "m_touchedGravityPortal", "m_touchedPad",
         "m_accelerationOrSpeed", "m_gravity", "m_speedMultiplier", "m_isAccelerating", "m_isCollidingWithSlope", "m_maybeIsBoosted", "m_isLocked", "m_controlsDisabled", "m_isDead",
         "m_maybeIsFalling", "m_padRingRelated", "m_ringJumpRelated", "m_blackOrbRelated", "m_groundYVelocity", "m_wasTeleported", "m_fixGravityBug", "m_objectSnappedTo", "m_reverseRelated",
         "m_stateOnGround", "m_stateNoStickX", "m_stateNoStickY", "m_stateBoostX", "m_stateBoostY", "m_stateScale", "m_stateFlipGravity", "m_stateForce",
         "m_portalY", "m_lastModeHeight", "m_isFreeMode", "m_isDualMode", "m_unlinkDualGravity", "m_gravityRelated"};
+    return all.contains(name);
+}
+
+uint64_t play::core(std::vector<uint64_t> const& block, bool place) {
+    // The ones of slopes and dashes keep their last values for ever and only count during one.
     static const std::set<std::string_view> slopes = {"m_yVelocityBeforeSlope", "m_slopeStartTime", "m_slopeAngle", "m_slopeAngleRadians", "m_currentSlope", "m_currentSlope2", "m_slopeVelocity",
         "m_currentSlopeYVelocity", "m_maybeUpsideDownSlope", "m_isCurrentSlopeTop", "m_slopeFlipGravityRelated"};
     static const std::set<std::string_view> dashes = {"m_dashX", "m_dashY", "m_dashAngle", "m_dashStartTime", "m_dashRing"};
     struct Part { int at, size; bool real, place = false, counts = false; };
-    static const auto chosen = [](std::vector<Field> const& fields, std::set<std::string_view> const& names) {
+    static const auto chosen = [](std::vector<Field> const& fields, auto const& counts) {
         std::vector<Part> out;
-        for (auto const& f : fields) if (names.contains(f.name)) for (int k = 0; k < f.size; k += 8) out.push_back({f.at + k, std::min(8, f.size - k), f.real, std::string_view(f.name) == "m_position", counter(f.name)});
+        for (auto const& f : fields) if (counts(f.name)) for (int k = 0; k < f.size; k += 8) out.push_back({f.at + k, std::min(8, f.size - k), f.real, std::string_view(f.name) == "m_position", counter(f.name)});
         return out;
     };
     auto const& l = layout();
-    static const auto some = chosen(l.player, always), slope = chosen(l.player, slopes), dash = chosen(l.player, dashes), own = chosen(l.own, always);
+    static const auto among = [](auto const& names) { return [&names](std::string_view n) { return names.contains(n); }; };
+    static const auto some = chosen(l.player, deciding), slope = chosen(l.player, among(slopes)), dash = chosen(l.player, among(dashes)), own = chosen(l.own, deciding);
     static const auto flag = [&](std::string_view name) { for (auto const& f : l.player) if (f.name == name) return f.at; return -1; };
     static const int onSlope = flag("m_isOnSlope"), wasOnSlope = flag("m_wasOnSlope"), dashing = flag("m_isDashing");
     static const int dual = [&] { for (auto const& f : l.own) if (std::string_view(f.name) == "m_isDualMode") return f.at; return -1; }();
     uint64_t h = 0;
     auto add = [&](char const* from, std::vector<Part> const& parts) {
-        for (auto const& p : parts) { uint64_t v = 0; std::memcpy(&v, from + p.at, p.size); if (p.counts && !height && (int32_t)v <= 0) v = 0; if (p.place) v &= (height ? ~0ull : 0xFFFFFFFFull) & (along ? ~0ull : ~0xFFFFFFFFull); h ^= v + 0x9E3779B97F4A7C15ull + (h << 6) + (h >> 2); h = (h ^ h >> 32) * 0xff51afd7ed558ccdull; h ^= h >> 29; }
+        for (auto const& p : parts) { uint64_t v = 0; std::memcpy(&v, from + p.at, p.size); if (!place && (p.place || (p.counts && (int32_t)v <= 0))) v = 0; h ^= v + 0x9E3779B97F4A7C15ull + (h << 6) + (h >> 2); h = (h ^ h >> 32) * 0xff51afd7ed558ccdull; h ^= h >> 29; }
     };
     auto const base = (char const*)(block.data() + 2 * l.playerWords);
     add(base, own);
     for (int k = 0; k < (dual >= 0 && base[dual] ? 2 : 1); ++k) {
         auto const from = (char const*)(block.data() + k * l.playerWords);
         Nodes n; std::memcpy(&n, from, sizeof n);
-        const float x[2] = {along ? n.x : 0, height ? n.y : 0}; uint64_t v; std::memcpy(&v, x, 8);
+        const float x[2] = {place ? n.x : 0, place ? n.y : 0}; uint64_t v; std::memcpy(&v, x, 8);
         h = (h ^ v) * 0xff51afd7ed558ccdull; h ^= h >> 31; h += n.held;
         add(from, some);
         if ((onSlope >= 0 && from[onSlope]) || (wasOnSlope >= 0 && from[wasOnSlope])) add(from, slope);
@@ -270,7 +276,7 @@ gdp::ShotPtr pack(std::vector<uint64_t> const& block, std::vector<uint64_t> cons
     f->words.reserve(n);
     for (size_t i = 0; i < block.size(); ++i) if (block[i] != common[i]) f->words.push_back(block[i]);
     if (extra) for (size_t i = 1; i < extra->led.size(); i += 2) f->led = (f->led ^ (uint64_t)(int64_t)std::floor(extra->led[i] / 2)) * 0x9E3779B97F4A7C15ull + 1;
-    f->core = play::core(block); f->still = play::core(block, false); f->free = play::core(block, false, false);
+    f->core = play::core(block); f->free = play::core(block, false);
     f->extra = std::move(extra);
     return f;
 }
@@ -342,23 +348,31 @@ uint64_t Flight::exact() const {
     return h;
 }
 
-uint64_t Flight::flat() const {
-    return hash(still, true);
-}
-uint64_t Flight::loose() const {
-    return hash(free, false); // what has been used stays behind
+uint64_t Flight::loose() const { return hash(free, false); }
+uint64_t Flight::behind() const {
+    uint64_t h = led;
+    auto add = [&](uint64_t v) { h ^= v + 0x9E3779B97F4A7C15ull + (h << 6) + (h >> 2); h = (h ^ h >> 32) * 0xff51afd7ed558ccdull; h ^= h >> 29; };
+    if (extra) { for (auto const& [o, who] : extra->spent) add((uint64_t)(uintptr_t)o ^ (uint64_t)who << 56); for (auto o : extra->broken) add((uint64_t)(uintptr_t)o + 1); }
+    return h;
 }
 
-gdp::ShotPtr Physics::carried(gdp::State const& from, gdp::State const& a, gdp::State const& b, gdp::State const& first, gdp::State const& then, float y, int tick) const {
-    auto of = [](gdp::State const& s) -> Flight const& { return static_cast<Flight const&>(*s.shot); };
-    Flight const &f = of(from), &fa = of(a), &fb = of(b), &f1 = of(first), &f2 = of(then);
-    auto same = [](std::shared_ptr<Extra const> const& p, std::shared_ptr<Extra const> const& q) { return p == q || (p && q && *p == *q); };
-    if (f.level != f1.level || f1.level != f2.level || !same(fa.extra, fb.extra) || !same(f1.extra, f2.extra)) return nullptr;
-    if (f.extra && (!f.extra->led.empty() || !f.extra->past[0].empty())) return nullptr;
-    if (waits(from.p1.x)) return nullptr;
+bool Physics::usual(gdp::State const& before, gdp::State const& after, int) const {
+    auto const& f = static_cast<Flight const&>(*before.shot); auto const& g = static_cast<Flight const&>(*after.shot);
+    if (f.level != g.level || !(f.extra == g.extra || (f.extra && g.extra && *f.extra == *g.extra))) return false;
+    if (f.extra && (!f.extra->led.empty() || !f.extra->past[0].empty())) return false;
+    if (f.presses != g.presses && waits(before.p1.x)) return false;
+    // What the level itself does to the player at this moment is left to the game.
+    static thread_local std::vector<uint64_t> a, b;
+    unpack(f, common(), a); unpack(g, common(), b);
+    const size_t own = 2 * layout().playerWords;
+    return std::equal(a.begin() + own, a.end(), b.begin() + own);
+}
+
+gdp::ShotPtr Physics::made(gdp::Shot const& origin, gdp::State const& example, gdp::State const& now, float y, Trail const* since) const {
+    auto const& from = static_cast<Flight const&>(origin);
     auto const& l = layout();
     struct Part { int at, size; };
-    struct Lists { std::vector<Part> points, places, time, counters, rest; };
+    struct Lists { std::vector<Part> points, heights, now, own; };
     static const Lists lists = [&] {
         Lists out;
 #define TEXT(name) TEXT_(name)
@@ -366,48 +380,34 @@ gdp::ShotPtr Physics::carried(gdp::State const& from, gdp::State const& a, gdp::
         for (auto const& field : l.player) {
             const std::string_view n = field.name;
             if (n == "m_position" || n == "m_lastPosition" || n == TEXT(LAST_POSITION)) out.points.push_back({field.at, field.size});
-            else if (n == "m_positionX" || n == "m_unmodifiedPositionX" || n == "m_totalTime" || n == "m_gravityMod" || n == "m_controlsDisabled") out.time.push_back({field.at, field.size});
-            else if (n == "m_positionY" || n == "m_unmodifiedPositionY") out.places.push_back({field.at, field.size});
-            else if (counter(n) && field.size == 4) out.counters.push_back({field.at, field.size});
-            else out.rest.push_back({field.at, field.size});
+            else if (n == "m_positionX" || n == "m_unmodifiedPositionX" || n == "m_totalTime" || n == "m_gravityMod" || n == "m_controlsDisabled") out.now.push_back({field.at, field.size});
+            else if (n == "m_positionY" || n == "m_unmodifiedPositionY") out.heights.push_back({field.at, field.size});
         }
 #undef TEXT
 #undef TEXT_
+        for (auto const& field : l.own) if (!deciding(field.name)) out.own.push_back({field.at, field.size});
         return out;
     }();
-    static thread_local std::vector<uint64_t> block, wa, wb, w1, w2;
-    unpack(f, common(), block); unpack(fa, common(), wa); unpack(fb, common(), wb); unpack(f1, common(), w1); unpack(f2, common(), w2);
-    // What the level itself does to the player at this moment is left to the game.
-    const size_t own = 2 * l.playerWords;
-    if (!std::equal(w1.begin() + own, w1.end(), w2.begin() + own) || !std::equal(wa.begin() + own, wa.end(), wb.begin() + own)) return nullptr;
-    auto at = (char*)block.data(); auto const pa = (char const*)wa.data(), pb = (char const*)wb.data(), p2 = (char const*)w2.data();
-    auto load = [](char const* p) { double v; std::memcpy(&v, p, 8); return v; };
-    Nodes n, na, nb, n2; std::memcpy(&n, at, sizeof n); std::memcpy(&na, pa, sizeof n); std::memcpy(&nb, pb, sizeof n); std::memcpy(&n2, p2, sizeof n);
-    const float before = n.y;
-    for (auto const& p : lists.rest) if (std::memcmp(pa + p.at, pb + p.at, p.size)) std::memcpy(at + p.at, pb + p.at, p.size);
-    for (auto const& p : lists.counters) {
-        int was, then, own; std::memcpy(&was, pa + p.at, 4); std::memcpy(&then, pb + p.at, 4); std::memcpy(&own, at + p.at, 4);
-        own = then <= was ? own + (then - was) : then; // one step less, or set anew
-        std::memcpy(at + p.at, &own, 4);
-    }
-    for (auto const& p : lists.time) std::memcpy(at + p.at, p2 + p.at, p.size);
-    // Heights: as far from where the player is, or was, as in the other step.
-    for (auto const& p : lists.places) { const double v = y + (load(pb + p.at) - nb.y); std::memcpy(at + p.at, &v, 8); }
+    static thread_local std::vector<uint64_t> block, there;
+    unpack(static_cast<Flight const&>(*example.shot), common(), block); unpack(static_cast<Flight const&>(*now.shot), common(), there);
+    auto const at = (char*)block.data(); auto const other = (char const*)there.data();
+    Nodes n, m; std::memcpy(&n, at, sizeof n); std::memcpy(&m, other, sizeof m);
+    const double up = (double)y - n.y;
+    n.x = m.x; n.y = y; std::memcpy(at, &n, sizeof n);
     for (auto const& p : lists.points) {
-        float v; std::memcpy(&v, pb + p.at + 4, 4);
-        const float up = std::fabs(v - nb.y) <= std::fabs(v - na.y) ? y + (v - nb.y) : before + (v - na.y);
-        std::memcpy(at + p.at, p2 + p.at, 4); std::memcpy(at + p.at + 4, &up, 4);
+        float v; std::memcpy(&v, at + p.at + 4, 4); v = (float)(v + up);
+        std::memcpy(at + p.at, other + p.at, 4); std::memcpy(at + p.at + 4, &v, 4);
     }
-    const Nodes old = n;
-    n = nb; n.x = n2.x; n.y = y;
-    if (na.scaleX == nb.scaleX) n.scaleX = old.scaleX;
-    if (na.scaleY == nb.scaleY) n.scaleY = old.scaleY;
-    std::memcpy(at, &n, sizeof n);
-    // The second player only waits.
-    for (auto const& p : lists.time) std::memcpy(at + 8 * l.playerWords + p.at, p2 + 8 * l.playerWords + p.at, p.size);
-    auto shot = std::const_pointer_cast<gdp::Shot>(pack(block, common(), f.extra));
+    for (auto const& p : lists.heights) { double v; std::memcpy(&v, at + p.at, 8); v += up; std::memcpy(at + p.at, &v, 8); }
+    for (auto const& p : lists.now) std::memcpy(at + p.at, other + p.at, p.size);
+    const size_t second = 8 * l.playerWords; // it only waits
+    std::memcpy(at + second, other + second, second);
+    for (auto const& p : lists.own) std::memcpy(at + 2 * second + p.at, other + 2 * second + p.at, p.size);
+    auto shot = std::const_pointer_cast<gdp::Shot>(pack(block, common(), from.extra));
     auto& out = static_cast<Flight&>(*shot);
-    out.level = f.level; out.presses = fb.presses == fa.presses ? f.presses : std::make_shared<Press const>(Press{tick - m_first, (bool)nb.held, f.presses});
+    out.level = from.level; out.presses = from.presses;
+    std::vector<Trail const*> all; for (; since; since = since->before.get()) all.push_back(since);
+    for (; !all.empty(); all.pop_back()) out.presses = std::make_shared<Press const>(Press{all.back()->tick - m_first, all.back()->down, out.presses});
     return shot;
 }
 

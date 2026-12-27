@@ -45,7 +45,9 @@ struct Finger {
 struct Region { float lo, hi; Finger finger; };
 
 struct Manner {
-    State state;                     // one of them
+    State state;                     // one of them; without a shot if it has not been needed yet, then it is put together from these
+    ShotPtr origin; std::shared_ptr<Game::Trail const> since; State const* example = nullptr; std::shared_ptr<State const> now;
+    uint64_t loose = 0, behind = 0;
     std::vector<Range> at;
     std::vector<Piece> pieces[2];
     bool clicks = false;             // the button is not down yet
@@ -158,7 +160,6 @@ struct Map : Atlas, std::enable_shared_from_this<Map> {
         std::shared_ptr<Map const> map; int step, manner; float y;
         At(std::shared_ptr<Map const> m, int step, int manner, float y) : map(std::move(m)), step(step), manner(manner), y(y) {}
         uint64_t exact() const override { return mix((uint64_t)(uint32_t)step << 32 | (uint32_t)manner, std::bit_cast<uint32_t>(y)); }
-        uint64_t flat() const override { return mix((uint64_t)step, (uint64_t)manner); }
         Atlas const* atlas() const override { return map.get(); }
     };
     static Piece const* at(std::span<Piece const> all, float y) {
@@ -212,10 +213,10 @@ class Search {
     Regions r;
 
     // Steps of the game that hold for every place where nothing can be touched.
-    struct Known { struct Part { Piece piece; State before, after; }; std::vector<Part> parts; };
+    struct Known { struct Part { Piece piece; State after; uint64_t loose = 0; }; std::vector<Part> parts; };
     std::unordered_map<uint64_t, Known> m_table;
     // One step of the game at this moment for all plays that are equally far along.
-    struct First { State before, after; bool good = false; };
+    struct First { std::shared_ptr<State const> after; uint64_t course = 0; bool asked = false; };
     std::unordered_map<uint64_t, First> m_first;
 
     struct End { float y; State state; int to; };
@@ -223,51 +224,63 @@ class Search {
     struct Ask { int from; bool button; float y; int to = kDead; float at = 0; Job* job = nullptr; int info = 0; };
     std::vector<Ask> m_asks;
 
-    static uint64_t keyOf(State const& s, int tick) {
-        uint64_t h = mix(std::bit_cast<uint32_t>(s.p1.x), (uint64_t)s.p1.button | (uint64_t)s.turns << 8);
+    static uint64_t keyOf(State const& s, uint64_t loose, uint64_t behind, uint64_t course) {
+        uint64_t h = mix(bits(s.p1.x), (uint64_t)s.p1.button | (uint64_t)s.turns << 8);
         for (int k = 0; k < s.acts.count; ++k) h = mix(h, (uint64_t)s.acts.change[k] << 32 | (uint32_t)s.acts.tick[k]);
         h = mix(h, bits(s.p1.floor) | (uint64_t)bits(s.p1.ceil) << 32);
-        return mix(mix(h, s.shot->flat()), s.shot->course(tick));
+        return mix(mix(mix(h, loose), behind), course);
     }
+    static uint64_t keyOf(State const& s, int tick) { return keyOf(s, s.shot->loose(), s.shot->behind(), s.shot->course(tick)); }
     static uint64_t along(State const& s, bool button) {
-        uint64_t h = mix(std::bit_cast<uint32_t>(s.p1.x), (uint64_t)s.p1.speed | (uint64_t)s.turns << 8 | (uint64_t)(button && !s.p1.button) << 16);
+        uint64_t h = mix(bits(s.p1.x), (uint64_t)s.p1.speed | (uint64_t)s.turns << 8 | (uint64_t)(button != s.p1.button) << 16);
         for (int k = 0; k < s.acts.count; ++k) h = mix(h, (uint64_t)s.acts.change[k] << 32 | (uint32_t)s.acts.tick[k]);
         return h;
     }
-    int settle(State&& s, int tick) {
-        const uint64_t key = keyOf(s, tick);
+    std::pair<int, bool> place(uint64_t key, int tick) {
         auto [it, fresh] = m_known.try_emplace(key, (int)m_next.size());
-        if (fresh) { m_layers[tick - m_sec.startTick].keys.push_back(key); auto& m = m_next.emplace_back(); m.clicks = !s.p1.button; m.state = std::move(s); }
-        return it->second;
+        if (fresh) { m_layers[tick - m_sec.startTick].keys.push_back(key); m_next.emplace_back(); }
+        return {it->second, fresh};
     }
-    // The end of the other player's step as this one's.
-    bool carry(Known::Part const& part, State const& from, int tick, First const& first, State& to) const {
-        const float y = part.piece.fixed ? part.piece.by : from.p1.y + part.piece.by;
-        to = from;
-        to.shot = m_sim.game->carried(from, part.before, part.after, first.before, first.after, y, tick);
-        if (!to.shot) return false;
-        const auto used = from.p1.used; const auto usedPos = from.p1.usedPos;
-        to.p1 = part.after.p1; to.p1.x = first.after.p1.x; to.p1.y = y; to.p1.used = used; to.p1.usedPos = usedPos; to.acts = first.after.acts;
-        return true;
+    int settle(State&& s, int tick) {
+        const uint64_t loose = s.shot->loose(), behind = s.shot->behind();
+        const auto [at, fresh] = place(keyOf(s, loose, behind, s.shot->course(tick)), tick);
+        if (fresh) { auto& m = m_next[at]; m.clicks = !s.p1.button; m.loose = loose; m.behind = behind; m.origin = s.shot; m.state = std::move(s); }
+        return at;
+    }
+    // The end of another player's step as this one's.
+    int carry(Known::Part const& part, Manner const& from, bool button, int tick, First const& first) {
+        State s = from.state;
+        s.p1 = part.after.p1; s.p1.x = first.after->p1.x; s.p1.y = part.piece.fixed ? part.piece.by : from.state.p1.y + part.piece.by;
+        s.p1.used = from.state.p1.used; s.p1.usedPos = from.state.p1.usedPos; s.p1.strain = s.p1.wait = 0; s.acts = first.after->acts;
+        const auto [at, fresh] = place(keyOf(s, part.loose, from.behind, from.origin->course(tick + 1)), tick + 1);
+        if (fresh) {
+            auto& m = m_next[at];
+            m.clicks = !s.p1.button; m.loose = part.loose; m.behind = from.behind; m.origin = from.origin; m.example = &part.after; m.now = first.after;
+            m.since = button == from.state.p1.button ? from.since : std::make_shared<Game::Trail const>(Game::Trail{tick, button, from.since});
+            s.shot.reset(); m.state = std::move(s);
+        }
+        return at;
+    }
+    // This manner at a height, for the game.
+    ShotPtr shotOf(Manner const& m, float y) const {
+        if (!m.state.shot) return m_sim.game->made(*m.origin, *m.example, *m.now, y, m.since.get());
+        return y == m.state.p1.y ? m.state.shot : m_sim.game->lifted(m.state, y);
     }
     bool stopped() const { return m_cancel && *m_cancel; }
 
     // Every question goes to the game, many at once.
     bool ask(int tick) {
         constexpr int kMany = 256;
-        State states[kMany]; Game::Try tries[kMany]; StepInfo infos[kMany]; int which[kMany];
+        State states[kMany]; Game::Try tries[kMany]; StepInfo infos[kMany]; ShotPtr shots[kMany]; int which[kMany];
         for (size_t first = 0; first < m_asks.size() && !stopped(); first += kMany) {
             const int count = (int)std::min<size_t>(kMany, m_asks.size() - first); int n = 0;
             for (int i = 0; i < count; ++i) {
                 Ask const& a = m_asks[first + i];
                 State const& from = m_now[a.from].state;
                 State& s = states[i];
-                s = from;
-                if (a.y != from.p1.y) {
-                    s.shot = m_sim.game->lifted(from, a.y);
-                    if (!s.shot) { r.why = "something here depends on the height itself"; return false; }
-                    s.p1.y = a.y;
-                }
+                s = from; s.p1.y = a.y; s.shot = shotOf(m_now[a.from], a.y);
+                if (!s.shot) { r.why = "something here depends on the height itself"; return false; }
+                shots[i] = s.shot;
                 bool button = a.button;
                 if (!m_sim.press(s, button, tick)) continue;
                 which[n] = i; tries[n++] = {&s, button, tick, 1, true};
@@ -281,7 +294,11 @@ class Search {
                 if (s.dual || s.p1.sideways) { r.why = s.dual ? "two players" : "turned gameplay"; return false; }
                 s.p1.strain = s.p1.wait = 0;
                 if (a.job && a.job->touch < 2) {
-                    if (auto& first = m_first[along(m_now[a.from].state, a.button)]; !first.good) first = {m_now[a.from].state, s, true};
+                    Manner const& m = m_now[a.from];
+                    if (auto& first = m_first[along(m.state, a.button)]; !first.asked) {
+                        State before = m.state; before.shot = shots[which[k]]; first.asked = true; first.course = m.origin->course(tick);
+                        if (m_sim.game->usual(before, s, tick)) first.after = std::make_shared<State const>(s);
+                    }
                     if (!m_table.contains(a.job->key)) a.job->ends.push_back({a.y, s, kDead});
                 }
                 a.to = settle(std::move(s), tick + 1);
@@ -325,7 +342,7 @@ class Search {
             Manner& m = m_now[i];
             unite(m.at);
             if (m_sec.reached(m.state, m_further)) continue; // there
-            const uint64_t loose = mix(m.state.shot->loose(), bits(m.state.p1.floor) | (uint64_t)bits(m.state.p1.ceil) << 32);
+            const uint64_t loose = mix(m.loose, bits(m.state.p1.floor) | (uint64_t)bits(m.state.p1.ceil) << 32);
             for (Range all : m.at) { zones(world, m.state.p1, tick, m.state.acts, all, parts); for (auto const& [range, touch] : parts) {
                 for (int b = 0; b < 2; ++b) {
                     Job j; j.from = i; j.button = b; j.at = range;
@@ -349,7 +366,7 @@ class Search {
                 const auto known = j.touch < 2 ? m_table.find(j.key) : m_table.end();
                 if (known != m_table.end() && stage == 1) {
                     auto const& first = m_first[group];
-                    if (first.good && look(j, known->second, first, tick)) continue;
+                    if (first.after && look(j, known->second, first, tick)) continue;
                 } else if (known != m_table.end() && stage == 0) {
                     if (!covered.try_emplace(group, true).second) continue;
                 }
@@ -358,7 +375,7 @@ class Search {
                 else j.more = {{j.at.lo, 0, 0}, {j.at.hi, 0, 0}};
             }
             if (!ask(jobs, tick)) return false;
-            if (stage == 0) for (auto& j : jobs) if (!j.samples.empty()) learn(j);
+            if (stage == 0) for (auto& j : jobs) if (!j.samples.empty()) learn(j, tick);
         }
         for (auto& j : jobs) {
             if (j.samples.empty()) continue;
@@ -379,30 +396,27 @@ class Search {
         return {{j.at.lo, j.at.hi, s.to - s.y, s.next, s.info, false}};
     }
     // Remembers what has been asked, if it can be used elsewhere.
-    void learn(Job const& j) {
+    void learn(Job const& j, int tick) {
         if (j.touch == 2 || m_table.contains(j.key)) return;
         Known k;
         for (Piece const& p : piecesOf(j)) {
-            if (p.to == kDead) { k.parts.push_back({p, {}, {}}); continue; }
+            if (p.to == kDead) { k.parts.push_back({p, {}}); continue; }
             const auto end = std::find_if(j.ends.begin(), j.ends.end(), [&](auto const& e) { return e.to == p.to && e.y >= p.lo && e.y <= p.hi; });
             if (end == j.ends.end()) return;
             State before = m_now[j.from].state;
-            if (before.p1.y != end->y) { before.shot = m_sim.game->lifted(before, end->y); before.p1.y = end->y; }
-            if (!before.shot) return;
-            k.parts.push_back({p, std::move(before), end->state});
+            before.shot = shotOf(m_now[j.from], end->y);
+            if (!before.shot || !m_sim.game->usual(before, end->state, tick)) return;
+            k.parts.push_back({p, end->state, end->state.shot->loose()});
         }
         m_table.emplace(j.key, std::move(k));
     }
     bool look(Job& j, Known const& k, First const& first, int tick) {
-        State const& from = m_now[j.from].state;
-        std::vector<State> to(k.parts.size());
-        for (size_t i = 0; i < to.size(); ++i) {
-            if (k.parts[i].piece.to != kDead && !carry(k.parts[i], from, tick, first, to[i])) return false;
-        }
-        for (size_t i = 0; i < to.size(); ++i) {
-            Piece p = k.parts[i].piece;
+        Manner const& from = m_now[j.from];
+        if (from.origin->course(tick) != first.course) return false;
+        for (auto const& part : k.parts) {
+            Piece p = part.piece;
             if (j.touch == 0) { p.lo = j.at.lo; p.hi = j.at.hi; }
-            if (p.to != kDead) p.to = settle(std::move(to[i]), tick + 1);
+            if (p.to != kDead) p.to = carry(part, from, j.button, tick, first);
             add(m_now[j.from].pieces[j.button], p);
         }
         j.done = true; ++r.taken;
@@ -564,6 +578,7 @@ public:
         if (m_sim.clickCost / 3 > 8) { r.why = "too few clicks per second"; return r; }
         m_now.emplace_back(); m_now[0].state = m_sec.start; m_now[0].state.p1.strain = m_now[0].state.p1.wait = 0; m_now[0].clicks = !m_sec.start.p1.button;
         m_now[0].at = {{m_sec.start.p1.y, m_sec.start.p1.y}};
+        m_now[0].origin = m_sec.start.shot; m_now[0].loose = m_sec.start.shot->loose(); m_now[0].behind = m_sec.start.shot->behind();
         m_layers.emplace_back().keys.push_back(keyOf(m_now[0].state, m_sec.startTick));
         infoOf({}); m_map->startTick = m_sec.startTick; m_map->clickCost = m_sim.clickCost;
         std::vector<double> lengths; double reachable = 0;

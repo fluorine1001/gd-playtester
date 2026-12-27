@@ -39,10 +39,10 @@ struct Shot {
     // The same without what the game only remembers of the way here, such as when the last jump was or at which angle the icon
     // is. Two plays alike in this hardly ever go on differently; whether they can is never taken for granted, they are only tried last.
     virtual uint64_t alike() const { return exact(); }
-    // The same again without the height, for plays that only differ in it (Region.hpp).
-    virtual uint64_t flat() const { return alike(); }
-    // And without how far along it is: what decides how it goes on where nothing can be touched.
-    virtual uint64_t loose() const { return flat(); }
+    // For plays that only differ in where they are (Region.hpp): what decides how it goes on where nothing can be touched, without the
+    // place; and what lies behind it, which only counts where something can be touched again: what has been used.
+    virtual uint64_t loose() const { return alike(); }
+    virtual uint64_t behind() const { return 0; }
     virtual Atlas const* atlas() const { return nullptr; }
     struct Ahead;
     mutable std::unique_ptr<Ahead> ahead[2];
@@ -76,11 +76,13 @@ public:
     bool closed() const { return m_closed; }
     // The same play at another height; none if more hangs on the height than where the player is. For any thread.
     virtual ShotPtr lifted(State const& s, float y) const { (void)s; (void)y; return nullptr; }
-    // The step of another play, seen at another time and place, taken over: `from` ends up at the height `y`, with what the step from
-    // `a` to `b` has changed. Where it is along the level then, and the time, is what a step from `first` to `then` at this very moment
-    // has come to. None if one of the steps has done anything else.
-    virtual ShotPtr carried(State const& from, State const& a, State const& b, State const& first, State const& then, float y, int tick) const {
-        (void)from; (void)a; (void)b; (void)first; (void)then; (void)y; (void)tick; return nullptr;
+    // Whether a step has done nothing but move the player, so that others can take it over.
+    virtual bool usual(State const& before, State const& after, int tick) const { (void)before; (void)after; (void)tick; return false; }
+    // A play that has made such steps since `origin`, put together: as `example` at the height `y`, as far along and as late as `now`,
+    // with what `origin` has behind it. `since`: when the button has changed on the way.
+    struct Trail { int tick; bool down; std::shared_ptr<Trail const> before; };
+    virtual ShotPtr made(Shot const& origin, State const& example, State const& now, float y, Trail const* since) const {
+        (void)origin; (void)example; (void)now; (void)y; (void)since; return nullptr;
     }
 
     // For the thread of the game: works until `until`, and waits for more to do as long as there is time.

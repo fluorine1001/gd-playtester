@@ -203,6 +203,27 @@ bool World::beside(int uid, float x, int tick, Activations const& acts, bool sid
     return std::fabs(o.x - x) <= extent(o) + kReach;
 }
 
+bool World::past(int uid, float x, int tick, Activations const& acts, bool sideways) const {
+    if (revisits || beside(uid, x, tick, acts, sideways)) return false;
+    if (backs.empty()) return true;
+    auto it = std::lower_bound(byUid.begin(), byUid.end(), std::make_pair(uid, -1));
+    if (it == byUid.end() || it->first != uid || !tracks[it->second].keys.empty() || !effects[it->second].empty()) return true;
+    constexpr float room = 60;
+    const float right = objects[it->second].x + extent(objects[it->second]) + room;
+    for (float least = x;;) { // how far back one can get, by one teleport after the other
+        float next = least;
+        for (Back const& b : backs) if (b.from + room >= least) next = std::min(next, b.to);
+        if (next >= least) return right < least;
+        least = next;
+    }
+}
+
+void World::forget(Player& p, int tick, Activations const& acts) const {
+    bool any = false;
+    for (int& uid : p.used) if (uid) { if (past(uid, p.x, tick, acts, p.sideways)) uid = 0; else any = true; }
+    if (!any) p.usedPos = 0;
+}
+
 void World::spreadLocks() {
     int since = 0;
     for (auto& lock : locks) { since = lock & 3 ? since + 1 : 0; lock = (uint8_t)((lock & 3) | (since > kTps / 4 ? 4 : 0)); }
@@ -215,7 +236,8 @@ void World::build() {
     tracks.resize(objects.size()); effects.resize(objects.size());
     restricted = std::any_of(objects.begin(), objects.end(), [](Object const& o) { return o.kind == Kind::Forbidden; });
     revisits = vertical || std::any_of(objects.begin(), objects.end(), [](Object const& o) {
-        return o.reverse || o.kind == Kind::Reverse || o.kind == Kind::Teleport || o.kind == Kind::TeleportOrb; });
+        return o.reverse || o.kind == Kind::Reverse; });
+    backs.clear();
     for (auto& o : objects) { o.byMiddle = sawsByMiddle; o.cosine = std::cos(o.angle); o.sine = std::sin(o.angle); }
     // Recorded objects that never change are ordinary ones.
     std::vector<char> moves(objects.size(), 0), gone(objects.size(), 0);
@@ -228,6 +250,12 @@ void World::build() {
         objects[i].cosine = std::cos(objects[i].angle); objects[i].sine = std::sin(objects[i].angle);
         if (!keys[0].second.on) { gone[i] = 1; objects[i].kind = Kind::Decoration; } // stays away when this is built again
         keys.clear();
+    }
+    for (size_t i = 0; i < objects.size(); ++i) {
+        Object const& o = objects[i];
+        if (gone[i] || (!o.hasExit && o.kind != Kind::Teleport && o.kind != Kind::TeleportOrb) || (o.hasExit && o.keepX)) continue;
+        const float from = moves[i] ? 1e9f : o.x + extent(o), to = o.hasExit ? o.exitX : -1e9f;
+        if (to < from) backs.push_back({from, to});
     }
     clicksChange = std::any_of(changes.begin(), changes.end(), [](Change const& c) { return c.onClick >= 0; });
     headBlocks.clear();
@@ -849,8 +877,7 @@ void Simulator::collide(State& s, Player& p, int tick, StepInfo& info) const {
         for (; at > 0 && touched[at - 1]->uid > o.uid; --at) touched[at] = touched[at - 1];
         touched[at] = &o;
     });
-    // Objects left behind are forgotten: plays that only differ in them are the same from here on.
-    if (!world->revisits) for (size_t i = 0; i < p.used.size(); ++i) if (p.used[i] && !world->beside(p.used[i], p.x, tick, s.acts, p.sideways)) p.used[i] = 0;
+    world->forget(p, tick, s.acts);
     // Running off the end of an upward slope launches the player.
     if (wasOnSlope && !p.onSlope && !p.grounded && p.slopeVy > 0 && p.vy * p.dir() <= p.slopeVy) p.vy = p.slopeVy * p.dir();
     if (wasGrounded && !p.grounded) p.slopeVy = 0;

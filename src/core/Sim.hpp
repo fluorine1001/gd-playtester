@@ -97,6 +97,7 @@ struct Activations {
     bool operator==(Activations const&) const = default;
 };
 
+struct Player;
 class World {
 public:
     std::vector<Object> objects;
@@ -116,7 +117,12 @@ public:
     bool clicksChange = false;           // filled in by build: there are such triggers
     std::vector<Change> changes;
     bool restricted = false;             // filled in by build: there are areas the user has ruled out
-    bool revisits = false;               // filled in by build: the player may come back to an object already used
+    bool revisits = false;               // filled in by build: the player may turn around, so any object may be come back to
+    struct Back { float from, to; };
+    std::vector<Back> backs;             // filled in by build: teleports to the left, from where to where
+    // Whether the player, who is at x, has left this object behind for good. One that moves counts as past as soon as it is not here.
+    bool past(int uid, float x, int tick, Activations const& acts, bool sideways) const;
+    void forget(Player& p, int tick, Activations const& acts) const; // the ones in `used` that are past: plays that only differ in them are the same from here on
     std::vector<Object> headBlocks;      // filled in by build, by x: they matter before any solid is looked at
     template <class F> void headsNear(float x, float half, F&& f) const {
         auto it = std::lower_bound(headBlocks.begin(), headBlocks.end(), x - half - widestHead, [](Object const& o, float v) { return o.x < v; });

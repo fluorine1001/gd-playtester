@@ -143,14 +143,15 @@ int64_t heightCell(Player const& p, float scale) { return down(p.y / ((coasts(p.
 int64_t velocityCell(Player const& p, float scale) { return p.mode == Mode::Wave ? 0 : down(p.vy / ((coasts(p.mode) ? 0.4f : 0.2f) * scale)); }
 uint64_t otherwise(Player const& p, uint64_t h, int dx) {
     h = mix(h, (uint64_t)(down(p.x / (p.sideways ? 4.5f : 1.5f)) + dx)); // rotation turns every height into a different x
+    const bool wave = p.mode == Mode::Wave; // it goes on the same whether it slides or flies
     uint64_t flags = (uint64_t)p.mode | (uint64_t)p.speed << 4 | (uint64_t)p.mini << 8 | (uint64_t)p.flipped << 9
-        | (uint64_t)p.grounded << 10 | (uint64_t)p.rising << 11 | (uint64_t)p.boosted << 12 | (uint64_t)p.button << 13
+        | (uint64_t)(p.grounded && !wave) << 10 | (uint64_t)(p.rising && !wave) << 11 | (uint64_t)(p.boosted && !wave) << 12 | (uint64_t)p.button << 13
         | (uint64_t)p.buffered << 14 | (uint64_t)p.fresh << 15 | (uint64_t)p.dashing << 16 | (uint64_t)(p.mode == Mode::Ball && p.stood) << 19 | (uint64_t)p.onSlope << 18;
     flags |= (uint64_t)p.left << 41 | (uint64_t)p.sideways << 42 | (uint64_t)p.noHold << 43;
     if (p.mode == Mode::Robot && p.rising)
         flags |= (uint64_t)p.robotReleased << 17 | (uint64_t)(p.robotReleased ? 0 : p.robotTime * 40) << 20;
     h = mix(h, flags);
-    h = mix(h, (uint64_t)(int64_t)p.floor * 4096 + (p.grounded ? p.surface : 0));
+    h = mix(h, (uint64_t)(int64_t)p.floor * 4096 + (p.grounded && !wave ? p.surface : 0));
     uint32_t recent = 0; // order does not matter
     for (int u : p.used) recent += (uint32_t)u * 7919;
     return mix(h, (uint64_t)(int64_t)(int32_t)recent);

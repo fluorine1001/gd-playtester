@@ -82,6 +82,7 @@ void Game::single(State& s, bool button, int tick, bool keep, StepInfo& info) {
         if (e.kind == EventKind::Trigger) { for (auto const& o : m_like.world->objects) if (o.uid == uid && o.change >= 0) s.acts.add(o.change, tick); }
         else if (e.kind == EventKind::Orb || e.kind == EventKind::Pad || e.kind == EventKind::Teleport) use(e.id < 0 ? s.p2 : s.p1, uid);
     }
+    m_like.world->forget(s.p1, tick, s.acts); if (s.dual) m_like.world->forget(s.p2, tick, s.acts);
     info.killer = seen.killer;
     if (const int area = seen.dead ? 0 : m_like.forbidden(s, tick)) { seen.dead = true; info.killer = area; }
     if (seen.dead) s.p1.dead = true;

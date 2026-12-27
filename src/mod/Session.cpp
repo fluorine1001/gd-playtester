@@ -785,6 +785,7 @@ bool Session::holdsBack(GameObject* trigger) const {
 
 void Session::beforeStep(PlayLayer* layer) {
     if (!controlsGame() || m_waiting) return;
+    layer->m_tryPlaceCheckpoint = false; // in practice mode the next flight would begin there
     if (phase == Phase::Searching) {
         if (!m_flying) return;
         if (m_tick >= m_flying->until) { // the rest of the frame does not matter any more
@@ -799,7 +800,6 @@ void Session::beforeStep(PlayLayer* layer) {
         m_flying->step(layer, m_tick, now);
         return;
     }
-    layer->m_tryPlaceCheckpoint = false;
     if (phase == Phase::Scanning) {
         if (m_tick == 0) {
             press(layer, false);

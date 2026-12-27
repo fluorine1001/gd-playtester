@@ -714,6 +714,16 @@ static int placeAt(Places const& places, int tick) {
     return std::max(0, (int)(std::upper_bound(places.begin(), places.end(), tick, [](int a, auto const& b) { return a < b.first; }) - places.begin()) - 1);
 }
 
+// Without where the camera is heading.
+static std::vector<std::pair<int, uint64_t>> counting(std::vector<std::pair<int, uint64_t>> own) {
+    static const std::set<std::string_view> camera = {"m_flyCameraY", "m_cameraCenterY", "m_cameraMoveYTarget", "m_flyCameraTargetY", "m_unkInt10", "m_unkInt12", "m_unkInt13", "m_unkInt14"};
+    static const auto looks = [] { std::vector<char> out; for (auto const& f : layout().own) out.push_back(camera.contains(f.name)); return out; }();
+    std::erase_if(own, [](auto const& o) { return looks[o.first]; });
+    return own;
+}
+
+// What only the picture shows does not count, `world` tells that it differs: the camera follows the player with a delay, and the
+// sprites of what it does not show are not kept up to date.
 std::string Recording::unlike(Recording const& real, int a, int b, bool& world) const {
     a = std::max({a, from, real.from}); b = std::min({b, last(), real.last()});
     if (a >= b) return "nothing in common";
@@ -730,9 +740,12 @@ std::string Recording::unlike(Recording const& real, int a, int b, bool& world) 
             if (s.time[k] != r.time[k]) return say("time", s.time[k], r.time[k]);
             if (s.gravity[k] != r.gravity[k]) return say("gravity", s.gravity[k], r.gravity[k]);
             if (s.locked[k] != r.locked[k]) return say("locked", s.locked[k], r.locked[k]);
-            if (s.ground[k] != r.ground[k]) return say("ground", s.ground[k], r.ground[k]);
+            world |= s.ground[k] != r.ground[k]; // the picture of it, which goes along with the camera
         }
-        if (t > a && s.own != r.own) return say("own changes", (double)s.own.size(), (double)r.own.size());
+        if (t > a && s.own != r.own) {
+            if (counting(s.own) != counting(r.own)) return say("own changes", (double)s.own.size(), (double)r.own.size());
+            world = true;
+        }
         world |= *s.world != *r.world;
     }
     for (size_t i = 0; i < things.size(); ++i) {
@@ -742,6 +755,8 @@ std::string Recording::unlike(Recording const& real, int a, int b, bool& world) 
             Place const &p = mine[placeAt(mine, t)].second, &q = others[placeAt(others, t)].second;
             const float x = at(t).x, reach = 900 + things[i].reach;
             if (p == q || (std::fabs((float)p.x - x) >= reach && std::fabs((float)q.x - x) >= reach)) return {};
+            Place seen = q; seen.nodeX = p.nodeX; seen.nodeY = p.nodeY; seen.late = p.late;
+            if (p == seen) { world = true; return {}; }
             std::string what;
             auto differ = [&](const char* name, auto const& a, auto const& b) { if (!(a == b)) what += fmt::format(" {} {}/{}", name, a, b); };
 #define DIFFER(field) differ(#field, p.field, q.field)

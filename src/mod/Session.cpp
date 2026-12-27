@@ -263,7 +263,7 @@ void Session::joinWorker() {
 
 void Session::levelOpened() {
     joinWorker();
-    m_job.reset(); m_watch.clear(); m_startAt.reset(); m_endAt.reset(); m_trip.clear(); m_farthest.clear(); m_startObject = m_ownStart = nullptr; m_ownTest = false; m_flown.clear(); attempt.reset(); m_moving.clear(); m_sources.clear(); m_runs.clear(); m_turns.clear(); m_flight.clear(); m_percent.clear();
+    m_job.reset(); m_watch.clear(); m_startAt.reset(); m_spareStart.reset(); m_endAt.reset(); m_trip.clear(); m_farthest.clear(); m_startObject = m_ownStart = nullptr; m_ownTest = false; m_flown.clear(); attempt.reset(); m_moving.clear(); m_sources.clear(); m_runs.clear(); m_turns.clear(); m_flight.clear(); m_percent.clear();
     groups.clear(); groupsChanged(); notes.clear(); message.clear(); showOverall = true;
     phase = Phase::Idle; m_waiting = false; selected = 0; m_startPercent = 0; m_endPercent = 100; m_tick = 0; complete = coarse = false;
 }
@@ -292,7 +292,14 @@ void Session::begin(PlayLayer* layer, Phase next) {
 
 StartAt Session::whereNow(PlayLayer* layer) {
     const auto p = readPlayer(layer, layer->m_player1, layer->m_gameState.m_isDualMode);
-    return {(float)layer->m_player1->m_position.x, (float)layer->m_player1->m_position.y - gdp::kGroundY, p.mode, p.speed, p.mini, layer->m_gameState.m_isDualMode, p.flipped, p.left, p.sideways};
+    StartAt at;
+    at.x = (float)layer->m_player1->m_position.x; at.y = (float)layer->m_player1->m_position.y - gdp::kGroundY;
+    at.mode = p.mode; at.speed = p.speed; at.mini = p.mini; at.dual = layer->m_gameState.m_isDualMode;
+    at.flipped = p.flipped; at.reverse = p.left; at.sideways = p.sideways; at.mirror = layer->m_gameState.m_isFlipped;
+#if GEODE_COMP_GD_VERSION >= 22090
+    at.yVelocity = (float)layer->m_player1->m_yVelocity;
+#endif
+    return at;
 }
 
 void Session::setStartAt(PlayLayer* layer, std::optional<StartAt> const& at) {
@@ -311,7 +318,11 @@ void Session::setStartAt(PlayLayer* layer, std::optional<StartAt> const& at) {
         settings->m_isFlipped = at->flipped; settings->m_reverseGameplay = at->reverse;
         settings->m_rotateGameplay = at->sideways;
         settings->m_targetOrder = at->order; settings->m_targetChannel = at->channel; // which pass of this place
-        settings->m_disableStartPos = false;
+        settings->m_mirrorMode = at->mirror; settings->m_resetCamera = at->resetCamera;
+#if GEODE_COMP_GD_VERSION >= 22090
+        settings->m_freeMode = at->freeMode; settings->m_yVelocity = at->yVelocity;
+#endif
+        settings->m_disableStartPos = false; // one that is switched off does not get here
         object->setSettings(settings);
         object->setStartPos({at->x, at->y + gdp::kGroundY});
         object->setPosition({at->x, at->y + gdp::kGroundY});
@@ -959,6 +970,12 @@ gdp::Route Session::route(PlayLayer* layer) const {
         if (!obj || obj->m_isNoTouch) continue;
         auto effect = typeinfo_cast<EffectGameObject*>(obj); // everything of interest is one
         gdp::Sign sign;
+        if (obj->m_objectType == GameObjectType::InverseMirrorPortal || obj->m_objectType == GameObjectType::NormalMirrorPortal) {
+            readPlace(obj, sign.what.x, sign.what.y, sign.what.w, sign.what.h, sign.what.angle, false);
+            sign.mirror = obj->m_objectType == GameObjectType::InverseMirrorPortal;
+            signs.push_back(sign);
+            continue;
+        }
         if (!effect || !readShape(obj, sign.what) || !readTurn(effect, sign.what)) continue;
         sign.order = effect->m_ordValue;
         if (sign.what.kind == Kind::Teleport) {
@@ -989,6 +1006,7 @@ void Session::setPart(PlayLayer* layer, gdp::Part const& part) {
     if (part.start) m_startPercent = part.from;
     m_endAt = part.end;
     m_endPercent = part.to;
+    m_spareStart = part.spare;
 }
 
 gdp::Pose Session::whereMet(GameObject* obj, gdp::Pose const& now) const {

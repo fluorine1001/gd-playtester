@@ -83,6 +83,8 @@ void walk(Route& route, std::vector<Sign> const& signs, Journey const& journey) 
             const float across = p.sideways ? o.x : o.y, reach = (p.sideways ? o.w : o.h) / 2 + 120; // most of the height of a flying part
             if (std::fabs(across - p.across()) <= reach) hit.push_back(it->sign);
         }
+        // Mirroring changes nothing about the way, so it does not compete with the others.
+        std::erase_if(hit, [&](int i) { if (signs[i].mirror >= 0) next.mirrored = signs[i].mirror; return signs[i].mirror >= 0; });
         auto gap = [&](int i) { return std::fabs((p.sideways ? signs[i].what.x : signs[i].what.y) - p.across()); };
         std::stable_sort(hit.begin(), hit.end(), [&](int a, int b) { return gap(a) < gap(b); });
         uint32_t done = 0;
@@ -141,11 +143,40 @@ int atPercent(Route const& route, float percent) {
     return (int)route.size() - 1;
 }
 
+namespace {
+Place between(Place const& a, Place const& b, double t) {
+    Place p = b; // the state after whatever lies between them
+    t = std::clamp(t, 0., 1.);
+    auto mix = [&](auto from, auto to) { return (decltype(from))(from + (to - from) * t); };
+    p.x = mix(a.x, b.x); p.y = mix(a.y, b.y); p.time = mix(a.time, b.time); p.percent = mix(a.percent, b.percent);
+    return p;
+}
+} // namespace
+
+Place exactly(Route const& route, int index, Point at) {
+    if (index < 1) return route[std::max(index, 0)];
+    auto const &a = route[index - 1], &b = route[index];
+    if (!crosses(a, b, at)) return b;
+    Place p = between(a, b, ((b.sideways ? at.y : at.x) - a.along()) / (double)(b.along() - a.along()));
+    (p.sideways ? p.y : p.x) = p.sideways ? at.y : at.x; // without rounding
+    return p;
+}
+
+Place exactly(Route const& route, float percent) {
+    const int i = atPercent(route, percent);
+    if (i < 1) return route[0];
+    auto const &a = route[i - 1], &b = route[i];
+    if (a.sideways != b.sideways || std::hypot(b.x - a.x, b.y - a.y) > kLeap || b.percent <= a.percent || percent > b.percent) return b;
+    Place p = between(a, b, (percent - a.percent) / (double)(b.percent - a.percent));
+    p.percent = percent;
+    return p;
+}
+
 StartAt startFrom(Route const& route, int index) {
     auto const& p = route[index];
     StartAt s;
     s.x = p.x; s.y = p.y - kGroundY; s.mode = p.mode; s.speed = p.speed; s.mini = p.mini; s.dual = p.dual;
-    s.flipped = p.flipped; s.reverse = p.left; s.sideways = p.sideways; s.order = p.order; s.channel = p.channel;
+    s.flipped = p.flipped; s.reverse = p.left; s.sideways = p.sideways; s.order = p.order; s.channel = p.channel; s.mirror = p.mirrored;
     const auto all = passes(route, {p.x, p.y});
     s.pass = std::max(0, (int)(std::lower_bound(all.begin(), all.end(), index) - all.begin()));
     if (!all.empty()) s.pass = std::min(s.pass, (int)all.size() - 1);
@@ -166,8 +197,11 @@ int endOf(Route const& route, Part const& part) { return part.end ? indexOf(rout
 int passesUntil(Route const& route, Part const& part) {
     if (!part.end) return 0;
     const int from = std::max(0, startOf(route, part)), to = indexOf(route, *part.end);
+    const Point end{part.end->x, part.end->y};
+    // Both can lie between the same two places.
+    const double begin = part.start ? exactly(route, from, {part.start->x, part.start->y + kGroundY}).time : exactly(route, part.from).time;
     int count = 0;
-    for (int i : passes(route, {part.end->x, part.end->y})) count += i > from && i <= to;
+    for (int i : passes(route, end)) count += (i > from || (i == from && exactly(route, i, end).time > begin)) && i <= to;
     return count;
 }
 

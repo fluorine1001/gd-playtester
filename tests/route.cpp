@@ -22,6 +22,8 @@ static Route walked(std::vector<Sign> const& signs, float length, double seconds
     Route r; Journey j; j.length = length; j.seconds = seconds; walk(r, signs, j); return r;
 }
 
+static const ZoneEdit::Keys kShift{true, false, false};
+
 int main() {
     { // straight on: portals, the nearer of two above one another, percentages by length and by time
         auto fast = sign(Kind::Speed, 600, 105); fast.what.speed = 3;
@@ -81,9 +83,9 @@ int main() {
     { // the tool
         ZoneEdit e; e.route = walked(folded(), 2000); e.choose(Tool::Section);
         auto click = [&](Point p) { e.press(p, 1, {}); e.release(); };
-        click({500, 110}); CHECK(e.part.start && e.part.start->y == 15 && e.part.start->mode == Mode::Ball && e.part.start->pass == 0 && e.placingEnd, "start");
-        click({602, 400}); CHECK(e.part.end && e.part.end->x == 600 && e.part.end->pass == 1 && passesUntil(e.route, e.part) == 2, "end on the way back");
-        e.nextPass(1); CHECK(e.part.end->pass == 2 && e.part.to == e.route[endOf(e.route, e.part)].percent, "next pass");
+        click({500, 110}); CHECK(e.part.start && e.part.start->y == 20 && e.part.start->mode == Mode::Ball && e.part.start->pass == 0 && !e.placingEnd, "start");
+        e.placeMark({602, 400}, true); CHECK(e.part.end && e.part.end->x == 602 && e.part.end->pass == 1 && passesUntil(e.route, e.part) == 2, "end on the way back");
+        e.nextPass(1); CHECK(e.part.end->pass == 2 && close(e.part.to, e.route[endOf(e.route, e.part)].percent, .1f), "next pass");
         e.press({505, 100}, 1, {}); CHECK(!e.placingEnd, "takes the start"); e.drag({560, 408}, {}); e.release();
         CHECK(e.part.start->reverse && e.part.start->mode == Mode::Ship && e.part.start->pass == 1 && !e.placingEnd, "dragged to the other way");
         const Part was = e.part;
@@ -92,9 +94,42 @@ int main() {
         CHECK(e.part == Part{} && !e.undo(), "all undone");
         while (e.redo()) {}
         CHECK(e.part.start && std::fabs(e.part.from - 50) < 1, "redone");
-        e.press({400, 100}, 1, {}); e.cancel(); CHECK(std::fabs(e.part.from - 50) < 1, "cancelled");
+        e.press({400, 100}, 1, {}); CHECK(e.framing(), "may move the view"); e.cancel(); CHECK(std::fabs(e.part.from - 50) < 1, "cancelled");
         auto hand = *e.part.start; hand.mode = Mode::Robot; hand.own = true; e.setStart(hand); e.placeAt(20); CHECK(e.part.start->mode == Mode::Robot, "a chosen state stays");
         e.placingEnd = false; e.clearMark(); CHECK(!e.part.start && e.part.from == 0, "cleared");
+    }
+    { // start and end can be anywhere, not only where the route has a place or the grid a line
+        ZoneEdit e; e.route = walked({}, 3000); e.choose(Tool::Section); e.placingEnd = false;
+        float last = -1;
+        for (float x = 700; x < 701; x += .05f) {
+            e.placeMark({x, 200.03f}, false); CHECK(e.part.start->x == x && close(e.part.start->y, 110.03f, 1e-3f), "%f", e.part.start->x);
+            CHECK(close(e.part.from, x / 30, 1e-4f) && e.part.from > last, "%f percent at %f", e.part.from, x); last = e.part.from;
+            e.placeMark({x + 1, 105}, true); CHECK(e.part.end->x == x + 1 && close(e.part.to, (x + 1) / 30, 1e-4f) && passesUntil(e.route, e.part) == 1, "end");
+        }
+        for (float p = 41; p < 41.05f; p += .001f) {
+            e.placingEnd = false; e.placeAt(p); CHECK(close(e.part.start->x, p * 30, .002f) && e.part.from == p, "%f", e.part.start->x);
+            e.placingEnd = true; e.placeAt(p + 1); CHECK(close(e.mark(true).x, p * 30 + 30, .002f), "%f", e.mark(true).x);
+        }
+        e.endStep(); e.placingEnd = false; e.nudge(.1f, 0); CHECK(close(e.part.start->x, 41.049f * 30 + .1f, .04f), "arrow keys");
+        e.press(e.mark(false), .1f, {}); const Point m = e.mark(false); e.drag({m.x + 7.77f, m.y}, {}); e.release(); CHECK(close(e.mark(false).x, m.x + 7.77f, 1e-3f), "dragged");
+        e.press(e.mark(false), 1, kShift); e.drag({1501, 107}, kShift); e.release(); CHECK(e.mark(false).x == 1500 && e.mark(false).y == 105, "snaps with Shift: %f %f", e.mark(false).x, e.mark(false).y);
+        // Switched off and on again, with everything that was chosen.
+        auto hand = *e.part.start; hand.own = hand.mirror = hand.resetCamera = true; hand.order = 7; hand.channel = 2; e.setStart(hand); const Part was = e.part;
+        e.switchStart(); CHECK(!e.part.start && e.part.from == 0 && e.part.spare == hand, "off"); e.switchStart(); CHECK(e.part == was, "on");
+        e.switchStart(); e.placeMark({600, 105}, false); CHECK(e.part.start->order == 7 && !e.part.spare, "placing it switches it on"); e.undo(); e.undo(); CHECK(e.part == was, "undone");
+        e.placeMark({-20, 105}, false); CHECK(e.part.start->x == -20 && e.part.from == 0, "before the level");
+    }
+    { // the state by hand
+        ZoneEdit e; e.route = walked({sign(Kind::Ship, 600, 105)}, 3000); e.choose(Tool::Section);
+        e.changeStart([](StartAt& s) { s.speed = 3; }); CHECK(e.part.start && e.part.start->own && e.part.start->x == 0 && e.part.start->speed == 3, "from the beginning");
+        e.placeMark({900, 105}, false); CHECK(e.part.start->mode == Mode::Cube && e.part.start->speed == 3, "stays when moved");
+        const Part was = e.part; e.changeStart([](StartAt& s) { s.order = 1; }, true); e.changeStart([](StartAt& s) { s.order = 12; }, true); e.undo(); CHECK(e.part == was, "typing is one step");
+        e.followRoute(); CHECK(e.part.start->mode == Mode::Ship && e.part.start->speed == 1 && e.part.start->x == 900 && !e.part.start->own, "follows the level");
+        e.switchStart(); e.changeStart([](StartAt& s) { s.mini = true; }); CHECK(!e.part.start && e.part.spare->mini, "changed while off");
+    }
+    { // mirrored
+        auto m = sign(Kind::Decoration, 600, 105); m.mirror = 1; auto n = m; n.mirror = 0; n.what.x = 900;
+        auto r = walked({m, n}, 2000); CHECK(!startFrom(r, atPercent(r, 20)).mirror && startFrom(r, atPercent(r, 40)).mirror && !startFrom(r, atPercent(r, 60)).mirror, "mirror portals");
     }
     { // whatever the level: it ends, and every place finds its moment again
         std::mt19937 rng(5); auto real = [&](float a, float b) { return std::uniform_real_distribution<float>(a, b)(rng); };

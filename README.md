@@ -24,36 +24,51 @@ play through a part of a level, lets you watch each one, and rates how hard it i
 drawn there is closed: a play whose hitbox touches an area does not count. After **Done** the search runs again at once,
 without another scan if there has been one. Areas are saved per level (levels that were never uploaded: by name).
 
-The screen is laid out like the game's editor. **Build** (1) has the tools that draw, **Edit** (2) those that select, move and
-flip, **Delete** (3) the eraser. As there, dragging beside everything moves the view unless **Swipe** (T) is on.
+The screen has two modes (Tab switches): **Areas**, with the tools at the left, and **Start and end**, with the start
+settings at the right. The line at the bottom is the whole level: areas in red, a flag for the start and one for the end.
+Click or drag on it to go somewhere, drag a flag to move it (Shift: ten times as fine). F1 lists all of the following.
+
+| Mouse | |
+| --- | --- |
+| Right or middle drag, Space + drag | moves the view, with every tool; so does dragging beside everything with Selection |
+| Wheel | zooms at the pointer; Shift: sideways, Alt: up and down or the size of the brush |
+| Click | selects an area; beside it: deselects. Shift adds or takes away. Double click: its points |
+| Right click | selects with every tool; again: the area behind; with the pen: closes the shape |
+| Shift or Ctrl + drag | selects all areas in a frame; holding Ctrl selects while a drawing tool is chosen |
+| Dragging a selected area | moves it (Shift: straight, Alt: a copy); its handles scale (Shift: in proportion, Alt: from the centre) and rotate (Shift: 15° steps) |
 
 | Key | Tool | |
 | --- | --- | --- |
-| V | Selection | click, or with Swipe or Shift drag a frame; the handles scale (Shift: in proportion, Alt: from the centre) and rotate (Shift: 15° steps); Alt+drag copies |
-| A | Direct selection | drags single points, several points or whole sides |
+| V, A | Selection, points | points, several points or whole sides |
+| M, L | Rectangle, ellipse | what was just drawn can be moved and scaled at once |
 | P | Pen | corner after corner; on a selected area it adds points to sides and removes points |
-| M, L | Rectangle, ellipse | snap to the grid and to the edges of blocks; a click fills one cell |
 | B, E | Brush, eraser | [ and ] change the size; painting on from a selected area makes it larger |
 | G | Fill gap | one click closes the way between floor and ceiling; dragging follows their shape |
-| S | Start and end | see below |
-| H, Space | Hand | |
 
-Ctrl+Z / Ctrl+Shift+Z, Ctrl+C / X / V, Ctrl+F (paste in place), Ctrl+D (copy next to it), Ctrl+A, Alt+D (deselect), Delete, arrow keys (Shift:
-one block). Wheel: up and down, with Shift sideways, with Ctrl zoom. The buttons under **Edit** grow, shrink, unite, cut
-out and mirror the selected areas. An area can be limited to one icon of a dual, and to a range of percentages, for levels that
-come back to the same place. Objects that move are drawn where the player meets them once the part has been scanned.
+Q and W go through the areas, F shows the selection or the part from start to end, X switches areas on and off, K locks
+them, [ and ] shrink and grow them, arrow keys move them by 1 (Shift: 30, Alt: 0.1), N switches snapping. Ctrl+C / X / V
+(at the pointer), Ctrl+F (same place), Ctrl+D, Ctrl+A, Ctrl+Z / Ctrl+Shift+Z and Delete do what they do elsewhere. An area can be
+limited to one icon of a dual, and to a range of percentages, for levels that come back to the same place. Objects that
+move are drawn where the player meets them once the part has been scanned.
 
 The setting **Save editor screens** writes the layout of the game's editor and of this one to `ui/` in the save folder of the
 mod when they are opened: places, sizes and names of the pictures, not the pictures themselves.
 
 ### Start and end
 
-With the tool **Start and end** (S), drag the green box to where the part starts and the yellow line to where it ends, or
-click a free place. The start snaps to surfaces and takes its mode, speed and size from the way the player has come so far;
-**State** changes them by hand. If the level passes the same place several times, the pass nearest to the click is taken and
-**<** and **>** pick another one. Your own play is
-drawn as far as you survived and no area closes it. Where you have not been yet, the portals tell the state; if there were
-several to choose from, the editor says so. Plays found by the search disappear as soon as an area closes them. Percentages can still be typed, here and in the window.
+Left click sets the start, right click the end, and both can be dragged, here and on the line at the bottom. I and O set
+them at the pointer in either mode. They stand exactly where they are put; only with Shift they snap to blocks and the
+grid. Percentages and coordinates can be typed.
+
+The panel has everything the start position of the game's editor has: gamemode, speed, mini, dual, flipped gravity, mirror,
+reverse, rotated gameplay, reset camera, target order, target channel and disable, in 2.2091 also free mode and the vertical
+speed. A new start begins with what the player has at that place, from your own play or from the portals before it. As soon as
+one of the settings is changed by hand, all of them stay as they are, wherever the start is moved. **Fill in from level** goes
+back.
+
+If the level passes the same place several times, the pass nearest to the click is taken and **<** and **>** pick another
+one. Your own play is drawn as far as you survived and no area closes it. Plays found by the search disappear as soon as an
+area closes them.
 
 ## How it works
 

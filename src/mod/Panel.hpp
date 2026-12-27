@@ -15,6 +15,7 @@ protected:
     void onClose(cocos2d::CCObject*) override;
     void refresh();
     void buildSetup();
+    void openEditor(bool section);
     void buildList();
     void buildGraph();
     void buildDetails();

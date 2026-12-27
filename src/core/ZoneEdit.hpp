@@ -35,17 +35,21 @@ public:
     void choose(Tool tool);             // finishes a shape begun with the pen
 
     // The pointer. `pixel` is the size of a screen pixel in the level: what counts as "near" is measured on screen.
+    // With any drawing tool, holding Ctrl selects instead; and what has just been drawn can be moved and scaled at once.
     void press(Point at, float pixel, Keys keys);
     void drag(Point at, Keys keys);
     void release();
     void cancel();                      // back to how it was before the press; also drops an unfinished shape
     bool busy() const { return m_drag != Drag::None; }
-    bool framing() const { return m_drag == Drag::Marquee; } // nothing was hit, a frame is being drawn
+    bool framing() const { return m_drag == Drag::Marquee || m_drag == Drag::Place; } // nothing was hit: a drag may as well move the view
 
     // --- commands for the selection; locked areas stay as they are ---
     void selectAll();
     void deselect();
     void toggle(int zone, bool add);    // from the list
+    // Selects the area at a place, with any tool; again: the one behind it. Nothing there: deselects.
+    void pick(Point at, float pixel, bool add);
+    void step(int by);                  // to the next area along the level
     void remove();                      // chosen points, the last point of the pen, or whole areas
     void copy();
     void cut();
@@ -65,10 +69,17 @@ public:
     bool canPaste() const { return !m_clipboard.empty(); }
 
     // --- commands for the start or, with `placingEnd`, the end ---
-    void placeAt(float percent);
+    void placeAt(float percent);        // several in a row (typing, dragging) are undone together, until endStep
+    void endStep() { m_sameStep = false; }
+    void placeMark(Point at, bool end); // exactly there
+    void changeStart(std::function<void(StartAt&)> const& change, bool sameStep = false); // by hand; it keeps that from then on
+    StartAt startNow() const;           // the one that is set, even if switched off, or else the state where the part begins
+    void typePlace(std::optional<float> x, std::optional<float> y); // of the start, above the ground
+    void followRoute();                 // the state is again the one the player has there
     void nextPass(int by);              // at a place that is passed several times
     void setStart(std::optional<StartAt> start); // with a state chosen by hand
     void clearMark();
+    void switchStart();                 // off or on again, with everything that was chosen
     int markIndex(bool end) const { return end ? endOf(route, part) : startOf(route, part); } // in the route; -1: not on it
     Point mark(bool end) const;         // where it stands
 
@@ -81,8 +92,9 @@ public:
     Point handle(int x, int y, float pixel) const;
 
 private:
-    enum class Drag { None, Move, Scale, Rotate, Marquee, Anchors, Pen, Draw, Mark };
+    enum class Drag { None, Move, Scale, Rotate, Marquee, Anchors, Pen, Draw, Mark, Place };
     Tool m_tool = Tool::Select;
+    Tool m_using = Tool::Select;        // since the press
     Drag m_drag = Drag::None;
     std::vector<Zone> m_start;          // before the press
     std::vector<int> m_startSelection;
@@ -102,7 +114,7 @@ private:
     void commit(std::vector<Zone> before);
     void commit(Shot before);
     bool onMark(Point p, bool end) const;
-    void putMark(Point at);
+    void putMark(Point at, bool snap);
     bool selected(int i) const;
     void select(int i);
     int zoneAt(Point p, int below) const;

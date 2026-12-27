@@ -1,7 +1,6 @@
 #include "Panel.hpp"
 #include "Session.hpp"
 #include "ZoneEditor.hpp"
-#include "StartPanel.hpp"
 #include <algorithm>
 #include <cmath>
 #include <map>
@@ -124,11 +123,7 @@ void Panel::refresh() {
     buildSetup();
     // The editor takes the whole screen; afterwards this window opens again.
     button("Edit in level", "GJ_button_05.png", .42f, {kWidth - 52, 266}, [this] {
-        onClose(nullptr);
-        ZoneEditor::open([](bool areas, bool part) {
-            // Other areas in the same part do not need another scan.
-            if (!areas || part || !Session::get().searchAgain()) Panel::open();
-        });
+        openEditor(false);
     }, Session::get().phase == Session::Phase::Idle);
     box(kList); box(kGraph); box(kDetails);
     auto& s = Session::get();
@@ -178,32 +173,27 @@ void Panel::refresh() {
     m_error.clear();
 }
 
+void Panel::openEditor(bool section) {
+    onClose(nullptr);
+    ZoneEditor::open([](bool areas, bool part) {
+        // Other areas in the same part do not need another scan.
+        if (!areas || part || !Session::get().searchAgain()) Panel::open();
+    }, section);
+}
+
 void Panel::buildSetup() {
     auto& s = Session::get();
     auto layer = PlayLayer::get();
     const float y = 236;
     const bool idle = s.phase == Session::Phase::Idle;
-    text(fmt::format("Start {:.1f}%", s.startPercent()), "bigFont.fnt", .38f, {16, y}, {0, .5f}, 78);
+    text(fmt::format("Start {:.2f}%", s.startPercent()), "bigFont.fnt", .38f, {16, y}, {0, .5f}, 78);
     button("Set here", "GJ_button_04.png", .42f, {126, y}, [this, layer] {
         std::string error;
         Session::get().setStart(layer, error);
         say(error);
     }, idle);
     button(s.startAt() ? "Start pos: on" : "Start pos", s.startAt() ? "GJ_button_02.png" : "GJ_button_04.png", .42f, {68, 262}, [this] {
-        StartPanel::open(Session::get().startAt(), [self = Ref(this), layer = PlayLayer::get()](std::optional<StartAt> at) {
-            auto& session = Session::get();
-            auto part = session.part();
-            if (at) { // the first pass at about this height
-                const auto route = session.route(layer);
-                const gdp::Point place{at->x, at->y + gdp::kGroundY};
-                const auto all = gdp::passes(route, place);
-                at->pass = std::max(0, gdp::nearest(route, all, place));
-                part.from = all.empty() ? 0 : route[all[at->pass]].percent;
-            }
-            part.start = at;
-            session.setPart(layer, part);
-            self->refresh();
-        });
+        openEditor(true);
     }, idle);
     text("End", "bigFont.fnt", .38f, {172, y});
     m_end = TextInput::create(58, "100", "bigFont.fnt");

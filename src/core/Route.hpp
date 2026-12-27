@@ -13,7 +13,7 @@ struct Place {
     float percent = 0;
     Mode mode = Mode::Cube;
     uint8_t speed = 1;
-    bool mini = false, dual = false, flipped = false, left = false, sideways = false;
+    bool mini = false, dual = false, flipped = false, left = false, sideways = false, mirrored = false;
     int order = 0, channel = 0; // of the gameplay, see StartAt
     bool flown = false;         // seen in the game, not worked out from the portals
     bool lost = false;          // flown, but it led to a death soon after
@@ -32,6 +32,10 @@ struct StartAt {
     int speed = 1;              // 0 half, 1 normal, 2 double, 3 triple, 4 quadruple
     bool mini = false, dual = false, flipped = false, reverse = false, sideways = false;
     int order = 0, channel = 0; // tell the game which pass is meant
+    bool mirror = false;        // the picture is mirrored
+    bool resetCamera = false;
+    bool freeMode = false;      // the camera follows without bounds; from 2.2091 on
+    float yVelocity = 0;        // from 2.2091 on
     int pass = 0;               // of the route, from 0
     bool own = false;           // the state was chosen by hand and does not follow the route
     bool operator==(StartAt const&) const = default;
@@ -47,11 +51,12 @@ struct Part {
     std::optional<StartAt> start;
     std::optional<EndAt> end;
     float from = 0, to = 100;
+    std::optional<StartAt> spare; // a start that is switched off for now
     bool operator==(Part const&) const = default;
 };
 
 // Something that changes how the player goes on.
-struct Sign { Object what; int order = 0, channel = -1; }; // -1: does not change the channel
+struct Sign { Object what; int order = 0, channel = -1, mirror = -1; }; // -1: does not change it
 
 struct Journey {
     float xSpeed[5] = {4.186f, 5.193f, 6.457f, 7.8f, 9.6f}; // units per 1/60 s
@@ -67,6 +72,9 @@ bool crosses(Place const& a, Place const& b, Point at);
 std::vector<int> passes(Route const& route, Point at);      // indices of the first places behind it
 int nearest(Route const& route, std::vector<int> const& passes, Point at); // the pass closest to it; -1: none
 int atPercent(Route const& route, float percent);           // index of the first place there
+// The route has a place every few steps. These two give the exact one in between.
+Place exactly(Route const& route, int index, Point at);     // where the way to place `index` crosses `at`
+Place exactly(Route const& route, float percent);
 StartAt startFrom(Route const& route, int index);
 int indexOf(Route const& route, StartAt const& start);      // -1: the route does not go there
 int indexOf(Route const& route, EndAt const& end);

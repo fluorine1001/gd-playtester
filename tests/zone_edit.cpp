@@ -25,12 +25,13 @@ static ZoneEdit with(std::initializer_list<Rings> shapes) { ZoneEdit e; for (aut
 
 int main() {
     const Rings one = rectangle({30, 120}, {90, 180}), two = rectangle({150, 120}, {210, 180});
-    { // rectangle: snaps to the grid, a click fills a cell, Shift gives a square, Alt draws from the centre
+    { // rectangle: snaps to the grid, a click draws nothing, Shift gives a square, Alt draws from the centre
         ZoneEdit e; e.choose(Tool::Box);
         pull(e, {33, 118}, {88, 208}); CHECK(e.zones.size() == 1 && box(e.zones[0], 30, 120, 90, 210), "grid");
-        click(e, {100, 100}); CHECK(e.zones.size() == 2 && box(e.zones[1], 90, 90, 120, 120), "cell");
+        click(e, {200, 100}); CHECK(e.zones.size() == 1 && e.selection.empty(), "a click beside everything deselects");
+        pull(e, {92, 92}, {118, 118}); CHECK(e.zones.size() == 2 && box(e.zones[1], 90, 90, 120, 120), "second");
         pull(e, {300, 300}, {360, 310}, kShift); CHECK(box(e.zones[2], 300, 300, 360, 360), "square");
-        pull(e, {300, 300}, {330, 330}, kAlt); CHECK(box(e.zones[3], 270, 270, 330, 330), "centre");
+        e.deselect(); pull(e, {300, 300}, {330, 330}, kAlt); CHECK(box(e.zones[3], 270, 270, 330, 330), "centre");
         CHECK(e.selection == std::vector<int>{3}, "new areas are selected");
         for (int i = 0; i < 4; ++i) CHECK(e.undo(), "undo");
         CHECK(e.zones.empty() && !e.undo(), "all undone");
@@ -39,7 +40,7 @@ int main() {
         // Edges of objects that are not on the grid.
         Object o; o.x = 317; o.y = 111; o.w = 30; o.h = 30; e.objects = {o};
         pull(e, {330, 128}, {388, 190}); CHECK(box(e.zones[4], 332, 126, 390, 180), "object edges");
-        e.grid = 0; e.snapToObjects = false; pull(e, {330, 128}, {388, 190}); CHECK(box(e.zones[5], 330, 128, 388, 190), "free");
+        e.grid = 0; e.snapToObjects = false; e.deselect(); pull(e, {330, 128}, {388, 190}); CHECK(box(e.zones[5], 330, 128, 388, 190), "free");
     }
     { // selecting
         ZoneEdit e = with({one, two, one});
@@ -54,6 +55,25 @@ int main() {
         pull(e, {140, 100}, {220, 200}, kShift); CHECK(e.selection.size() == 3, "marquee adds");
         e.deselect(); e.zones[2].locked = true; click(e, {60, 150}); CHECK(e.selection == std::vector<int>{0}, "locked is skipped");
         e.selectAll(); CHECK(e.selection == (std::vector<int>{0, 1}), "all but locked"); CHECK(!e.canUndo(), "selecting is no step");
+    }
+    { // selecting while a drawing tool is chosen
+        ZoneEdit e = with({one, two}); e.choose(Tool::Box);
+        click(e, {60, 150}); CHECK(e.selection == std::vector<int>{0}, "a click selects");
+        click(e, {180, 150}, kShift); CHECK(e.selection == (std::vector<int>{0, 1}), "Shift adds");
+        click(e, {60, 150}); CHECK(e.selection == std::vector<int>{0}, "one of them");
+        pull(e, {60, 150}, {90, 150}); CHECK(e.zones.size() == 2 && box(e.zones[0], 60, 120, 120, 180), "the selected one moves");
+        pull(e, {120, 180}, {120, 240}); CHECK(e.zones.size() == 2 && box(e.zones[0], 60, 120, 120, 240), "and scales");
+        pull(e, {180, 130}, {240, 150}); CHECK(e.zones.size() == 3, "elsewhere it draws, on other areas too");
+        click(e, {500, 500}); CHECK(e.selection.empty(), "deselected");
+        e.choose(Tool::Brush); pull(e, {90, 150}, {150, 150}, kCtrl); CHECK(e.zones.size() == 3 && box(e.zones[0], 120, 120, 180, 240), "Ctrl selects with any tool");
+        e.press({500, 500}, 1, kCtrl); CHECK(e.framing(), "a frame"); e.cancel();
+        e.choose(Tool::Gap); click(e, {150, 200}); CHECK(e.zones.size() == 3 && e.selection == std::vector<int>{0}, "no gap in an area");
+    }
+    { // the right button, and going from one to the next
+        ZoneEdit e = with({two, one, one}); e.choose(Tool::Pen);
+        e.pick({60, 150}, 1, false); CHECK(e.selection == std::vector<int>{2}, "front"); e.pick({60, 150}, 1, false); CHECK(e.selection == std::vector<int>{1}, "behind"); e.pick({60, 150}, 1, false); CHECK(e.selection == std::vector<int>{2}, "front again");
+        e.pick({180, 150}, 1, true); CHECK(e.selection == (std::vector<int>{0, 2}), "added"); e.pick({500, 500}, 1, true); CHECK(e.selection.size() == 2, "kept"); e.pick({500, 500}, 1, false); CHECK(e.selection.empty(), "none");
+        for (int i : {1, 2, 0, 1}) { e.step(1); CHECK(e.selection == std::vector<int>{i}, "next"); } e.step(-1); CHECK(e.selection == std::vector<int>{0}, "previous");
     }
     { // moving
         ZoneEdit e = with({one, two}); e.selectAll();

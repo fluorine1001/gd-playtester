@@ -51,7 +51,7 @@ public:
     // --- called by the area editor ---
     bool searchAgain();                   // with the same scan, after the areas have changed; false if there is none
     gdp::Route route(PlayLayer* layer) const; // as far as the player has got, then along the portals
-    gdp::Part part() const { return {m_startAt, m_endAt, m_startPercent, m_endPercent}; }
+    gdp::Part part() const { return {m_startAt, m_endAt, m_startPercent, m_endPercent, m_spareStart}; }
     void setPart(PlayLayer* layer, gdp::Part const& part);
     bool readObject(GameObject* obj, gdp::Object& out) const; // false: cannot affect the player
     gdp::Pose whereMet(GameObject* obj, gdp::Pose const& now) const;
@@ -103,7 +103,7 @@ private:
         std::atomic<float> progress{0}; std::atomic<bool> cancel{false}, done{false};
     };
     std::shared_ptr<Job> m_job;
-    std::optional<StartAt> m_startAt;
+    std::optional<StartAt> m_startAt, m_spareStart; // the second one is switched off
     std::optional<gdp::EndAt> m_endAt;    // instead of the percentage
     int m_endPasses = 0, m_passed = 0;    // how often the scan has to come past it, and has so far
     gdp::Route m_trip, m_farthest;        // the user's own attempt and the one that got farthest

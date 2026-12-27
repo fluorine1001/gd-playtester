@@ -70,7 +70,14 @@ void Panel::tick(float) {
     auto& s = Session::get();
     if (s.phase == Session::Phase::Searching && m_status)
         m_status->setString(fmt::format("Analyzing... {}%", (int)(s.progress() * 100)).c_str());
-    if (s.update()) refresh();
+    const auto news = s.update();
+    if (news == Session::News::Finished) refresh();
+    else if (news == Session::News::Proving) {
+        // The game has to run for this.
+        auto layer = PlayLayer::get();
+        onClose(nullptr);
+        if (layer) s.prove(layer);
+    }
 }
 
 CCLabelBMFont* Panel::text(std::string const& str, char const* font, float scale, CCPoint at, CCPoint anchor, float maxWidth) {
@@ -129,7 +136,7 @@ void Panel::refresh() {
     auto& s = Session::get();
     if (s.groups.empty()) {
         const bool busy = s.phase == Session::Phase::Searching;
-        std::string line = busy ? fmt::format("Analyzing... {}%", (int)(s.progress() * 100)) : !s.message.empty() ? s.message : "Pick a start and an end, then press Analyze.";
+        std::string line = s.phase == Session::Phase::Proving ? s.provingText() + ". Resume to go on." : busy ? fmt::format("Analyzing... {}%", (int)(s.progress() * 100)) : !s.message.empty() ? s.message : "Pick a start and an end, then press Analyze.";
         m_status = text(line, "bigFont.fnt", .35f, {kGraph.getMidX(), kGraph.getMidY()}, {.5f, .5f}, kGraph.size.width - 16);
     } else {
         buildList();
@@ -140,7 +147,7 @@ void Panel::refresh() {
     // Bottom row
     auto layer = PlayLayer::get();
     const bool any = !s.groups.empty();
-    if (s.phase == Session::Phase::Searching) {
+    if (s.phase == Session::Phase::Searching || s.phase == Session::Phase::Proving) {
         button("Stop", "GJ_button_06.png", .55f, {40, 23}, [this] { Session::get().stop(); refresh(); });
     } else if (any) {
         button("Play", "GJ_button_01.png", .55f, {40, 23}, [this, layer] {
@@ -303,9 +310,11 @@ void Panel::buildList() {
         if (i >= total) break;
         auto const& g = s.groups[i];
         Row row{describe(i), fmt::format("{} click{}", g.play.clicks, g.play.clicks == 1 ? "" : "s"), fmt::format("{:.1f}", g.difficulty.rating), plain, !s.showOverall && i == s.selected, g.counted, i};
-        if (g.check == RatedGroup::Check::Passed) { row.sub += "  works"; row.subColor = {125, 255, 100}; }
-        else if (g.check == RatedGroup::Check::Died) { row.sub += fmt::format("  dies at {:.1f}%", g.checkPercent); row.subColor = {255, 120, 120}; }
-        else if (g.counted) row.sub += fmt::format(", taken {:.0f}%", 100 * s.overall.shares[i]);
+        if (g.check == RatedGroup::Check::Died) { row.sub += fmt::format("  dies at {:.1f}%", g.checkPercent); row.subColor = {255, 120, 120}; }
+        else {
+            if (g.counted) row.sub += fmt::format(", taken {:.0f}%", 100 * s.overall.shares[i]);
+            if (g.check == RatedGroup::Check::Passed) row.subColor = {125, 255, 100}; // got through in the game itself
+        }
         show(r + 1, row);
     }
     if (pages > 1) {

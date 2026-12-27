@@ -43,7 +43,14 @@ void save(std::ostream& out, Dump const& d) {
     for (size_t i = 0; i < d.world.tracks.size(); ++i) if (!d.world.tracks[i].keys.empty()) { out << "track " << i << ' ' << d.world.tracks[i].keys.size(); track(d.world.tracks[i]); }
     for (auto const& c : d.world.changes) out << "change " << c.settled << ' ' << c.onClick << '\n';
     for (size_t i = 0; i < d.world.effects.size(); ++i) for (auto const& e : d.world.effects[i]) { out << "effect " << i << ' ' << e.change << ' ' << e.track.keys.size(); track(e.track); }
-    for (auto const& p : d.flown) { out << "flown"; f(p.button); each(f, p.player); out << '\n'; }
+    auto fly = [&](std::vector<Flown> const& steps) {
+        for (auto const& p : steps) {
+            out << "flown"; f(p.button); each(f, p.player); out << '\n';
+            if (p.dual) { out << "other"; each(f, p.other); out << '\n'; }
+        }
+    };
+    fly(d.flown);
+    for (auto const& flight : d.flights) { out << "flight " << flight.note << '\n'; fly(flight.steps); }
 }
 
 bool load(std::istream& in, Dump& d) {
@@ -68,7 +75,9 @@ bool load(std::istream& in, Dump& d) {
         else if (word == "track") { size_t i = 0; row >> i; if (i >= d.world.tracks.size()) return false; track(d.world.tracks[i]); }
         else if (word == "change") { d.world.changes.emplace_back(); f(d.world.changes.back().settled); f(d.world.changes.back().onClick); }
         else if (word == "effect") { size_t i = 0; row >> i; if (i >= d.world.effects.size()) return false; d.world.effects[i].emplace_back(); f(d.world.effects[i].back().change); track(d.world.effects[i].back().track); }
-        else if (word == "flown") { d.flown.emplace_back(); f(d.flown.back().button); each(f, d.flown.back().player); }
+        else if (word == "flown") { auto& to = d.flights.empty() ? d.flown : d.flights.back().steps; to.emplace_back(); f(to.back().button); each(f, to.back().player); }
+        else if (word == "other") { auto& to = d.flights.empty() ? d.flown : d.flights.back().steps; if (!to.empty()) { to.back().dual = true; each(f, to.back().other); } }
+        else if (word == "flight") { d.flights.emplace_back(); std::getline(row >> std::ws, d.flights.back().note); }
     }
     return players == 2;
 }

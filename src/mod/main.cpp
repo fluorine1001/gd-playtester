@@ -3,6 +3,7 @@
 #include <Geode/modify/GJBaseGameLayer.hpp>
 #include <Geode/modify/PauseLayer.hpp>
 #include <Geode/modify/PlayLayer.hpp>
+#include <chrono>
 
 using namespace geode::prelude;
 
@@ -41,7 +42,7 @@ class $modify(PlaytesterPlay, PlayLayer) {
         Session::get().levelReset();
     }
     void destroyPlayer(PlayerObject* player, GameObject* object) {
-        if (object != m_anticheatSpike && Session::get().playerDied(this)) return;
+        if (object != m_anticheatSpike && Session::get().playerDied(this, object)) return;
         PlayLayer::destroyPlayer(player, object);
     }
     void levelComplete() {
@@ -59,7 +60,13 @@ class $modify(PlaytesterGame, GJBaseGameLayer) {
         auto& session = Session::get();
         const int repeat = PlayLayer::get() == static_cast<GJBaseGameLayer*>(this) ? session.stepsPerFrame() : 1;
         const auto phase = session.phase;
-        for (int i = 0; i < repeat && session.phase == phase; ++i) GJBaseGameLayer::update(dt);
+        // Plays are tried as fast as the computer allows, with some 30 pictures per second.
+        const auto begin = std::chrono::steady_clock::now();
+        const bool ours = PlayLayer::get() == static_cast<GJBaseGameLayer*>(this);
+        for (int i = 0; i < repeat && session.phase == phase; ++i) {
+            GJBaseGameLayer::update(dt);
+            if (ours && phase == Session::Phase::Proving && (session.waiting() || std::chrono::steady_clock::now() - begin > std::chrono::milliseconds(28))) break;
+        }
         if (auto layer = PlayLayer::get(); layer && layer == static_cast<GJBaseGameLayer*>(this)) session.showProgress(layer);
     }
     void processCommands(float dt, bool isHalfTick, bool isLastTick) {

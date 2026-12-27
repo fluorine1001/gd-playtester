@@ -11,12 +11,15 @@ play through a part of a level, lets you watch each one, and rates how hard it i
    the start position object of the editor; Y counts from the ground.
 2. Type the end percentage, or pause there and press **Set here** next to *End*.
 3. **Analyze.** The game flies through the part once to record moving objects, and once more for every trigger
-   orb and touch trigger to see what it does. Then the search runs.
-4. Pick a type on the left. **Play** shows it in the game; **Check all** runs every type through the
-   game's own physics and marks the ones that really work.
+   orb and touch trigger to see what it does. Then the search runs. At last every play found is flown in the game
+   itself, as fast as the computer allows. Where the game does something else than the simulation, the inputs are
+   put right; plays that do not get through are left out. Pausing and pressing **Stop** ends this early. (Mod
+   settings: *Try plays in the game*.)
+4. Pick a type on the left. **Play** shows it in the game. Green ones got through in the game; **Check all**
+   flies them all again at a speed one can watch.
 5. If there is no way through, the window says where every play ends, at which object, and whether it is only a
    matter of clicking faster than the limit. **Watch furthest try** shows how far one gets. A report of the part
-   is saved in the mod's folder (**Open report**); `tests/replay.cpp` repeats the search from it.
+   is saved in the mod's folder `reports` (**Open report**); `tests/replay.cpp` repeats the search from it.
 
 ## Editing in the level
 
@@ -88,6 +91,10 @@ area closes them.
 
   The play shown for a type is the one with the least superfluous input, and every input is put in the middle of its
   timing window where that costs no other input.
+* **Prove** - flies the plays in the game. The simulated player follows the real one; when they come apart, the next
+  second is looked at from there and the inputs lead back to the planned way, with the same orbs and portals. A death
+  the simulation did not expect makes that place deadly for all plays, and the inputs before it change. If nothing gets
+  through, the search runs once more with those places. The flights that went differently are saved in the report.
 * **Click limit** - 15 clicks per second kept up; two or three may come faster, as in a double click. The limit is
   a setting.
 * **Difficulty**, **Gameplay** - see below.
@@ -316,7 +323,7 @@ not to the program: clear the box of a way through it.
   more than once, more than 8 triggers in one play. The window names what it finds.
 * What a trigger orb or touch trigger does is recorded with the plain scan as background; triggers that depend on
   each other are combined by adding up their effects.
-* Slopes are approximate. Use *Check all* to see where the game disagrees.
+* Slopes are approximate. Plays that the game disagrees with are repaired or left out.
 
 ## Build
 

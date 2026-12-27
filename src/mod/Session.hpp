@@ -2,6 +2,7 @@
 #pragma once
 #include "../core/Dump.hpp"
 #include "../core/Overall.hpp"
+#include "../core/Prove.hpp"
 #include "../core/Route.hpp"
 #include "Watch.hpp"
 #include <Geode/Geode.hpp>
@@ -28,7 +29,7 @@ using gdp::StartAt;
 
 class Session {
 public:
-    enum class Phase { Idle, Scanning, Searching, Playing, Checking };
+    enum class Phase { Idle, Scanning, Searching, Proving, Playing, Checking };
 
     static Session& get();
 
@@ -63,16 +64,19 @@ public:
     void beforeStep(PlayLayer* layer);
     void afterCommands(PlayLayer* layer);
     bool holdsBack(GameObject* trigger) const; // scans decide themselves when triggers go off
-    bool playerDied(PlayLayer* layer);    // true: the death is ours to handle
-    bool update();                        // true once, when a search has just finished
+    bool playerDied(PlayLayer* layer, GameObject* killer); // true: the death is ours to handle
+    enum class News { None, Finished, Proving };
+    News update();                        // each once: the analysis is over; the plays have to be tried in the game now
+    void prove(PlayLayer* layer);
 
-    bool controlsGame() const { return phase == Phase::Scanning || phase == Phase::Playing || phase == Phase::Checking; }
+    bool controlsGame() const { return phase == Phase::Scanning || phase == Phase::Proving || phase == Phase::Playing || phase == Phase::Checking; }
     // The replay is over but the game has not paused or restarted yet.
     bool waiting() const { return m_waiting; }
     bool ownInput() const { return m_ownInput; }
     int stepsPerFrame() const;
     float progress() const;               // of the whole analysis, never goes back
-    void showProgress(PlayLayer* layer);  // on the screen while the level is scanned
+    void showProgress(PlayLayer* layer);  // on the screen while the level is scanned and plays are tried
+    std::string provingText() const;
     float percentAt(int tick) const;
 
     Phase phase = Phase::Idle;
@@ -100,6 +104,11 @@ private:
         gdp::SearchResult result; std::vector<gdp::Difficulty> difficulties; std::vector<gdp::Gameplay> gameplay;
         gdp::Screen screen;                     // what was visible during the plain scan
         std::string song; double songStart = 0; // file and second at which the part starts
+        std::vector<double> onsets;
+        std::vector<char> rated;                // per play
+        std::vector<char> passed;               // per play, once they have been tried in the game
+        int lost = 0, round = 0;                // plays that did not get through there; searches so far
+        float share = 1;                        // of the progress that the search takes up
         std::atomic<float> progress{0}; std::atomic<bool> cancel{false}, done{false};
     };
     std::shared_ptr<Job> m_job;
@@ -117,6 +126,16 @@ private:
     RatedGroup* current() { return selected < (int)groups.size() ? &groups[selected] : attempt ? &*attempt : nullptr; }
     void clearStart();                    // ignores objects that would end every play in its first step
     std::thread m_thread;
+    std::unique_ptr<gdp::Prover> m_prover;
+    std::vector<gdp::Flight> m_flights;   // for the report
+    bool m_down = false, m_change = false; // the button in the flight that is being tried
+    void again(Phase during);             // restarts the flight after this frame, if that still goes on
+    void flightOver();                    // on to the next one
+    void keepFlight(std::string note);
+    void proved(PlayLayer* layer);        // drops the plays that did not get through and rates the others
+    void release(PlayLayer* layer);       // gives the controls back
+    void work(bool search);               // on the worker thread
+    static void rateAll(Job& job, std::vector<int> const& plays);
     // Objects in groups, which may move or be switched.
     struct Moving { GameObject* object; int index; double x = 0, y = 0; float turn = 0; bool on = false, seen = false; gdp::Track track; };
     std::vector<Moving> m_moving;

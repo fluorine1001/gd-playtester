@@ -218,7 +218,7 @@ void World::build() {
         if (moves[i] || keys.empty()) continue;
         objects[i].x = keys[0].second.x; objects[i].y = keys[0].second.y; objects[i].angle = keys[0].second.angle;
         objects[i].cosine = std::cos(objects[i].angle); objects[i].sine = std::sin(objects[i].angle);
-        gone[i] |= !keys[0].second.on;
+        if (!keys[0].second.on) { gone[i] = 1; objects[i].kind = Kind::Decoration; } // stays away when this is built again
         keys.clear();
     }
     clicksChange = std::any_of(changes.begin(), changes.end(), [](Change const& c) { return c.onClick >= 0; });

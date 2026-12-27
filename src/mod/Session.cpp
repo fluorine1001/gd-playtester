@@ -225,6 +225,7 @@ std::vector<double> readOnsets(std::string const& path, double start, double len
 Session& Session::get() { static Session s; return s; }
 
 int Session::stepsPerFrame() const {
+    if (phase == Phase::Proving) return 240; // as many as fit, see main.cpp
     return phase == Phase::Scanning || phase == Phase::Checking ? (int)Mod::get()->getSettingValue<int64_t>("check-speed") : 1;
 }
 
@@ -234,13 +235,19 @@ float Session::progress() const {
         const float flown = m_run < 0 ? (m_percent.empty() ? 0.f : (m_percent.back() - m_startPercent) / std::max(0.1f, m_endPercent - m_startPercent))
                                       : (m_run + (float)m_tick / std::max(1, m_length)) / std::max<size_t>(1, m_runs.size());
         at = m_run < 0 ? 0.05f * flown : 0.05f + 0.1f * flown;
-    } else if (phase == Phase::Searching && m_job) at = 0.15f + 0.85f * m_job->progress;
+    } else if (phase == Phase::Searching && m_job) {
+        at = m_job->passed.empty() ? 0.15f + (m_job->share - 0.15f) * m_job->progress : 0.97f + 0.03f * m_job->progress;
+    } else if (phase == Phase::Proving && m_prover) {
+        const int play = std::max(0, m_prover->next());
+        const float flown = (float)m_tick / std::max(1, m_job->result.groups[play].steps);
+        at = m_job->share + (0.97f - m_job->share) * (play + std::min(1.f, flown)) / std::max<size_t>(1, m_job->result.groups.size());
+    }
     return m_shown = std::max(m_shown, std::clamp(at, 0.f, 1.f));
 }
 
 void Session::showProgress(PlayLayer* layer) {
     auto label = typeinfo_cast<CCLabelBMFont*>(layer->m_uiLayer->getChildByID("progress"_spr));
-    if (phase != Phase::Scanning) { if (label) label->removeFromParent(); return; }
+    if (phase != Phase::Scanning && phase != Phase::Proving) { if (label) label->removeFromParent(); return; }
     if (!label) {
         label = CCLabelBMFont::create("", "bigFont.fnt");
         label->setID("progress"_spr);
@@ -248,7 +255,13 @@ void Session::showProgress(PlayLayer* layer) {
         label->setPosition({CCDirector::get()->getWinSize().width / 2, 24});
         layer->m_uiLayer->addChild(label, 100);
     }
-    label->setString(fmt::format("Analyzing... {}%", (int)(progress() * 100)).c_str());
+    label->setString((phase == Phase::Proving ? provingText() : fmt::format("Analyzing... {}%", (int)(progress() * 100))).c_str());
+}
+
+std::string Session::provingText() const {
+    const int play = m_prover ? m_prover->next() : -1;
+    if (play < 0) return "";
+    return fmt::format("Trying play {} of {} in the game... {}%", play + 1, m_job->result.groups.size(), (int)(progress() * 100));
 }
 
 float Session::percentAt(int tick) const {
@@ -263,7 +276,7 @@ void Session::joinWorker() {
 
 void Session::levelOpened() {
     joinWorker();
-    m_job.reset(); m_watch.clear(); m_startAt.reset(); m_spareStart.reset(); m_endAt.reset(); m_trip.clear(); m_farthest.clear(); m_startObject = m_ownStart = nullptr; m_ownTest = false; m_flown.clear(); attempt.reset(); m_moving.clear(); m_sources.clear(); m_runs.clear(); m_turns.clear(); m_flight.clear(); m_percent.clear();
+    m_prover.reset(); m_flights.clear(); m_job.reset(); m_watch.clear(); m_startAt.reset(); m_spareStart.reset(); m_endAt.reset(); m_trip.clear(); m_farthest.clear(); m_startObject = m_ownStart = nullptr; m_ownTest = false; m_flown.clear(); attempt.reset(); m_moving.clear(); m_sources.clear(); m_runs.clear(); m_turns.clear(); m_flight.clear(); m_percent.clear();
     groups.clear(); groupsChanged(); notes.clear(); message.clear(); showOverall = true;
     phase = Phase::Idle; m_waiting = false; selected = 0; m_startPercent = 0; m_endPercent = 100; m_tick = 0; complete = coarse = false;
 }
@@ -339,9 +352,13 @@ void Session::setStartAt(PlayLayer* layer, std::optional<StartAt> const& at) {
     layer->updateTestModeLabel();
 }
 
-void Session::finish(PlayLayer* layer) {
+void Session::release(PlayLayer* layer) {
     press(layer, false);
     layer->m_clickBetweenSteps = m_savedClickBetween;
+}
+
+void Session::finish(PlayLayer* layer) {
+    release(layer);
     if (phase != Phase::Searching) phase = Phase::Idle;
     m_waiting = true;
     queueInMainThread([] {
@@ -354,16 +371,20 @@ void Session::finish(PlayLayer* layer) {
 }
 
 // Restarting is not safe in the middle of a physics step, so it waits for the end of the frame.
-void Session::nextCheck() {
-    ++selected;
+void Session::again(Phase during) {
     m_waiting = true;
-    queueInMainThread([] {
+    queueInMainThread([during] {
         auto& s = Session::get();
         auto layer = PlayLayer::get();
-        if (!layer || s.phase != Phase::Checking) return;
+        if (!layer || s.phase != during) return;
         s.press(layer, false);
         layer->resetLevel();
     });
+}
+
+void Session::nextCheck() {
+    ++selected;
+    again(Phase::Checking);
 }
 
 bool Session::ready(PlayLayer* layer, std::string& error) const {
@@ -376,6 +397,7 @@ bool Session::analyze(PlayLayer* layer, std::string& error) {
     if (!ready(layer, error)) return false;
     m_endPasses = gdp::passesUntil(route(layer), part());
     joinWorker();
+    m_prover.reset(); m_flights.clear();
     m_job = std::make_shared<Job>();
     groups.clear(); groupsChanged(); notes.clear(); message.clear(); selected = 0; showOverall = true; attempt.reset(); m_flown.clear(); m_shown = 0; m_percent.clear();
     m_run = -1; m_probed = false; m_turns.clear(); m_runs.clear();
@@ -403,7 +425,9 @@ void Session::checkAll(PlayLayer* layer) {
 
 void Session::stop() {
     if (phase == Phase::Searching) { joinWorker(); phase = Phase::Idle; message = "Stopped."; return; }
-    if (controlsGame()) if (auto layer = PlayLayer::get()) finish(layer);
+    auto layer = PlayLayer::get();
+    if (phase == Phase::Proving && layer) proved(layer); // with what has been tried so far
+    else if (controlsGame() && layer) finish(layer);
 }
 
 void Session::press(PlayLayer* layer, bool down) {
@@ -699,11 +723,32 @@ void Session::beforeStep(PlayLayer* layer) {
         else if (m_tick > gdp::kTps * 180) { message = "The end was not reached within three minutes."; finish(layer); }
         return;
     }
+    if (phase == Phase::Proving) {
+        if (m_prover->next() < 0) { proved(layer); return; }
+        if (m_prover->through(m_tick)) {
+            const int play = m_prover->next();
+            m_prover->passed();
+            auto const& r = m_prover->result(play);
+            if (r.drift > 1 || m_flights.empty()) keepFlight(fmt::format("play {} passed at flight {}, {:.2f} units off the search", play + 1, r.flights, r.drift));
+            flightOver();
+            return;
+        }
+        gdp::State seen;
+        seen.dual = layer->m_gameState.m_isDualMode;
+        seen.p1 = readPlayer(layer, layer->m_player1, seen.dual);
+        if (seen.dual) seen.p2 = readPlayer(layer, layer->m_player2, true);
+        const bool was = m_down;
+        m_down = m_prover->button(m_tick, seen);
+        if (m_tick == 0) m_flown.clear();
+        m_flown.push_back({m_tick > 0 && was, seen.p1, seen.dual, seen.p2});
+        m_change = m_tick == 0 || was != m_down;
+        return;
+    }
     if (!current()) { finish(layer); return; }
     auto& g = *current();
     const auto& path = g.play.path;
     if (m_tick < (int)path.size()) {
-        if (phase == Phase::Playing) m_flown.push_back({path[m_tick].button, readPlayer(layer, layer->m_player1, layer->m_gameState.m_isDualMode)});
+        if (phase == Phase::Playing) m_flown.push_back({path[m_tick].button, readPlayer(layer, layer->m_player1, layer->m_gameState.m_isDualMode), layer->m_gameState.m_isDualMode, readPlayer(layer, layer->m_player2, true)});
         auto const& at = layer->m_player1->m_position;
         g.drift = std::max({g.drift, std::fabs(at.y - path[m_tick].y), std::fabs(at.x - path[m_tick].x)});
     }
@@ -722,7 +767,8 @@ void Session::beforeStep(PlayLayer* layer) {
 void Session::afterCommands(PlayLayer* layer) {
     if (!controlsGame() && !m_waiting) record(layer);
     if (!controlsGame() || m_waiting) return;
-    if (phase != Phase::Scanning && current()) {
+    if (phase == Phase::Proving) { if (m_change) press(layer, m_down); }
+    else if (phase != Phase::Scanning && current()) {
         auto const& path = current()->play.path;
         if (m_tick + 1 < (int)path.size()) {
             const bool now = path[m_tick + 1].button;
@@ -732,10 +778,45 @@ void Session::afterCommands(PlayLayer* layer) {
     ++m_tick;
 }
 
-bool Session::playerDied(PlayLayer* layer) {
+void Session::flightOver() {
+    // Working out other inputs has already happened; a new flight always starts at the beginning of the part.
+    again(Phase::Proving);
+}
+
+// The first flights that went wrong are the ones that show why.
+void Session::keepFlight(std::string note) {
+    if (m_flights.size() < 12) m_flights.push_back({std::move(note), m_flown});
+    else m_flights.push_back({std::move(note), {}});
+}
+
+void Session::prove(PlayLayer* layer) {
+    if (phase != Phase::Proving) return;
+    m_down = m_change = false;
+    begin(layer, Phase::Proving);
+}
+
+bool Session::playerDied(PlayLayer* layer, GameObject* killer) {
     if (m_waiting) return true;
     if (!controlsGame()) { if (!m_lost) gdp::lose(m_trip); m_lost = true; return false; }
     if (phase == Phase::Scanning) return true; // the scan flies through everything
+    if (phase == Phase::Proving) {
+        const int play = m_prover->next();
+        gdp::State seen;
+        seen.dual = layer->m_gameState.m_isDualMode;
+        seen.p1 = readPlayer(layer, layer->m_player1, seen.dual);
+        if (seen.dual) seen.p2 = readPlayer(layer, layer->m_player2, true);
+        gdp::Object shape;
+        const bool known = killer && readShape(killer, shape);
+        m_prover->died(seen, known ? &shape : nullptr);
+        auto const& r = m_prover->result(play);
+        std::string note = fmt::format("play {} died at flight {}, step {}, {:.3f}%, player at {:.2f} {:.2f}, {:.2f} units off the search", play + 1, r.flights, r.diedAt,
+            layer->getCurrentPercent(), layer->m_player1->m_position.x, layer->m_player1->m_position.y, r.drift);
+        if (killer) note += fmt::format(", killed by id {} uid {} type {} at {:.2f} {:.2f}", (int)killer->m_objectID, (int)killer->m_uniqueID, (int)killer->m_objectType, (double)killer->m_positionX, (double)killer->m_positionY);
+        if (known) note += fmt::format(", box {:.2f} {:.2f} {:.2f} {:.2f} radius {:.2f}", shape.x, shape.y, shape.w, shape.h, shape.radius);
+        keepFlight(std::move(note));
+        flightOver();
+        return true;
+    }
     if (!current()) { finish(layer); return true; }
     auto& g = *current();
     g.check = RatedGroup::Check::Died;
@@ -773,7 +854,7 @@ std::string Session::saveReport() {
     d.game = GEODE_GD_VERSION_STRING;
     d.from = m_startPercent; d.to = m_endPercent;
     d.world = m_job->world; d.physics = m_job->physics; d.section = m_job->section; d.clickCost = m_job->clickCost;
-    d.flown = m_flown; d.note = message;
+    d.flown = m_flown; d.flights = m_flights; d.note = message;
     std::error_code ignored;
     std::filesystem::create_directories(reports(), ignored);
     const auto name = fmt::format("{}_{:.1f}-{:.1f}.txt", d.level, d.from, d.to);
@@ -798,44 +879,112 @@ void Session::startSearch() {
     job->rating.passRate = Mod::get()->getSettingValue<int64_t>("pass-rate") / 100.0;
     job->rating.nerve = -std::log(1 - Mod::get()->getSettingValue<double>("nerves") / 100) / 60;
     job->clickCost = (int)std::ceil((double)gdp::kTps / Mod::get()->getSettingValue<int64_t>("max-cps"));
+    job->share = Mod::get()->getSettingValue<bool>("try-plays") ? 0.7f : 1.f;
     phase = Phase::Searching;
-    m_thread = std::thread([job] {
-        gdp::Simulator sim(job->world);
-        sim.physics = job->physics;
-        sim.clickCost = job->clickCost;
-        job->result = gdp::findPlays(sim, job->section, job->options, [&](float f) { job->progress = f * 0.96f; }, &job->cancel);
-        int steps = 0;
-        for (auto const& g : job->result.groups) steps = std::max(steps, g.steps);
-        const auto onsets = steps && !job->cancel ? readOnsets(job->song, job->songStart, (double)steps / gdp::kTps) : std::vector<double>{};
-        auto const& plays = job->result.groups;
-        job->difficulties.resize(plays.size()); job->gameplay.resize(plays.size());
-        std::atomic<size_t> next{0}, rated{0};
-        auto rateAll = [&] {
-            for (size_t i; !job->cancel && (i = next++) < plays.size();) {
-                job->difficulties[i] = gdp::rate(plays[i], job->result, sim.physics, job->rating);
-                job->gameplay[i] = gdp::judge(plays[i], job->result, job->difficulties[i], sim, job->section, onsets, &job->screen);
-                ++rated;
-            }
-        };
-        std::vector<std::thread> helpers;
-        for (size_t i = 1; i < std::min<size_t>(plays.size(), std::clamp(std::thread::hardware_concurrency(), 2u, 16u) - 1); ++i) helpers.emplace_back(rateAll);
-        rateAll();
-        for (auto& t : helpers) t.join();
-        if (rated < plays.size()) { job->difficulties.clear(); job->gameplay.clear(); } // cancelled
-        job->progress = 1.f;
-        job->done = true;
-    });
+    work(true);
     finish(layer);
 }
 
-bool Session::update() {
-    if (phase != Phase::Searching || !m_job || !m_job->done) return false;
+void Session::rateAll(Job& job, std::vector<int> const& which) {
+    gdp::Simulator sim(job.world);
+    sim.physics = job.physics;
+    sim.clickCost = job.clickCost;
+    std::atomic<size_t> next{0};
+    auto rate = [&] {
+        for (size_t k; !job.cancel && (k = next++) < which.size();) {
+            const int i = which[k];
+            auto const& play = job.result.groups[i];
+            job.difficulties[i] = gdp::rate(play, job.result, sim.physics, job.rating);
+            job.gameplay[i] = gdp::judge(play, job.result, job.difficulties[i], sim, job.section, job.onsets, &job.screen);
+        }
+    };
+    std::vector<std::thread> helpers;
+    for (size_t i = 1; i < std::min<size_t>(which.size(), std::clamp(std::thread::hardware_concurrency(), 2u, 16u) - 1); ++i) helpers.emplace_back(rate);
+    rate();
+    for (auto& t : helpers) t.join();
+}
+
+void Session::work(bool search) {
     if (m_thread.joinable()) m_thread.join();
-    phase = Phase::Idle;
+    auto job = m_job;
+    job->done = false; job->progress = 0;
+    m_thread = std::thread([job, search] {
+        std::vector<int> which;
+        auto const& plays = job->result.groups;
+        if (search) {
+            gdp::Simulator sim(job->world);
+            sim.physics = job->physics;
+            sim.clickCost = job->clickCost;
+            job->result = gdp::findPlays(sim, job->section, job->options, [&](float f) { job->progress = f * 0.96f; }, &job->cancel);
+            int steps = 0;
+            for (auto const& g : plays) steps = std::max(steps, g.steps);
+            job->onsets = steps && !job->cancel ? readOnsets(job->song, job->songStart, (double)steps / gdp::kTps) : std::vector<double>{};
+            job->difficulties.assign(plays.size(), {}); job->gameplay.assign(plays.size(), {}); job->rated.assign(plays.size(), 0);
+        }
+        // Plays that are the same as before keep their ratings.
+        for (int i = 0; i < (int)plays.size(); ++i) if (!job->rated[i]) which.push_back(i);
+        rateAll(*job, which);
+        job->rated.assign(plays.size(), 1);
+        job->progress = 1.f;
+        job->done = true;
+    });
+}
+
+void Session::proved(PlayLayer* layer) {
+    auto& job = *m_job;
+    std::vector<gdp::Group> plays; std::vector<gdp::Difficulty> difficulties; std::vector<gdp::Gameplay> gameplay;
+    std::vector<char> passed, rated;
+    const int unfinished = m_prover->next(); // stopped in the middle
+    int lost = 0, farthest = -1;
+    for (int i = 0; i < (int)job.result.groups.size(); ++i) {
+        auto const& r = m_prover->result(i);
+        const bool given = !r.passed && r.diedAt > 0 && i != unfinished;
+        if (given) { ++lost; if (farthest < 0 || r.diedAt > m_prover->result(farthest).diedAt) farthest = i; continue; }
+        plays.push_back(r.passed ? m_prover->play(i) : job.result.groups[i]);
+        difficulties.push_back(r.changed ? gdp::Difficulty{} : std::move(job.difficulties[i]));
+        gameplay.push_back(r.changed ? gdp::Gameplay{} : std::move(job.gameplay[i]));
+        passed.push_back(r.passed); rated.push_back(!r.changed);
+    }
+    job.lost += lost;
+    if (plays.empty() && farthest >= 0) {
+        job.result.attempt = job.result.groups[farthest];
+        job.result.furthestTick = m_prover->result(farthest).diedAt;
+    }
+    // Nothing got through: with the places where the game kills, the search may still find other ways.
+    const bool more = plays.empty() && job.round++ < 1;
+    if (more) { job.world = m_prover->world(); job.share = std::max(job.share, .85f); }
+    else {
+        if (passed.empty()) passed.push_back(0); // tells that this has been done
+        job.passed = std::move(passed);
+    }
+    job.rated = std::move(rated);
+    job.result.groups = std::move(plays); job.difficulties = std::move(difficulties); job.gameplay = std::move(gameplay);
+    m_prover.reset();
+    phase = Phase::Searching;
+    if (layer->m_isPaused) release(layer); // stopped from the window, which is still open
+    else finish(layer);
+    work(more);
+}
+
+Session::News Session::update() {
+    if (phase != Phase::Searching || !m_job || !m_job->done) return News::None;
+    if (m_thread.joinable()) m_thread.join();
     auto& r = m_job->result;
+    if (m_job->passed.empty() && !r.groups.empty() && Mod::get()->getSettingValue<bool>("try-plays")) {
+        complete = r.complete; coarse = r.coarse; seconds = r.seconds;
+        m_prover = std::make_unique<gdp::Prover>(m_job->world, m_job->physics, m_job->section, m_job->clickCost, r.groups);
+        phase = Phase::Proving;
+        return News::Proving;
+    }
+    phase = Phase::Idle;
     complete = r.complete; coarse = r.coarse; seconds = r.seconds;
-    for (size_t i = 0; i < r.groups.size() && i < m_job->gameplay.size(); ++i)
+    auto const& passed = m_job->passed;
+    int waiting = 0;
+    for (size_t i = 0; i < r.groups.size() && i < m_job->gameplay.size(); ++i) {
         groups.push_back({std::move(r.groups[i]), std::move(m_job->difficulties[i]), std::move(m_job->gameplay[i])});
+        if (i < passed.size() && passed[i]) groups.back().check = RatedGroup::Check::Passed;
+        else ++waiting;
+    }
     std::stable_sort(groups.begin(), groups.end(), [](RatedGroup const& a, RatedGroup const& b) { return a.difficulty.rating < b.difficulty.rating; });
     groupsChanged();
     if (groups.empty()) {
@@ -843,15 +992,20 @@ bool Session::update() {
         message = m_startForbidden ? "The start touches a no-go area." : fmt::format("No way through{}: every play ends by {:.1f}%", m_zones ? " outside the no-go areas" : "", percentAt(r.furthestTick));
         const int cps = m_job->clickCost > 0 ? gdp::kTps / m_job->clickCost : 0;
         if (m_startForbidden) {}
+        else if (m_job->lost) message = fmt::format("None of the {} plays found gets through in the game", m_job->lost);
         else if (r.tooFast) message = fmt::format("Only possible faster than {} CPS", cps);
         else for (auto const& o : m_job->world.objects) if (o.uid == r.blocker) { message += fmt::format(" at an object at X {:.0f}, Y {:.0f}", o.x, o.y - gdp::kGroundY); break; }
         if (!r.attempt.path.empty()) attempt = RatedGroup{std::move(r.attempt), {}, {}};
-        saveReport();
     } else {
         message = fmt::format("{}{} types in {:.1f} s", groups.size(), complete ? "" : "+", seconds);
+        if (!passed.empty()) {
+            if (waiting) message += fmt::format(", {} not tried in the game", waiting);
+            if (m_job->lost) message += fmt::format(". {} more died in the game", m_job->lost);
+        }
     }
+    if (groups.empty() || !m_flights.empty()) saveReport();
     if (auto layer = PlayLayer::get()) { drawPaths(layer); logMarks(layer); }
-    return true;
+    return News::Finished;
 }
 
 static std::vector<gdp::RatedPlay> playsOf(std::vector<RatedGroup> const& groups) {
@@ -1022,6 +1176,7 @@ gdp::Pose Session::whereMet(GameObject* obj, gdp::Pose const& now) const {
 // The areas are the only thing that has changed, so the level does not have to be scanned again.
 bool Session::searchAgain() {
     if (phase != Phase::Idle || !m_job || !m_job->done || m_percent.empty()) return false;
+    m_prover.reset(); m_flights.clear();
     auto old = m_job;
     m_job = std::make_shared<Job>();
     m_job->world = old->world; m_job->physics = old->physics; m_job->section = old->section; m_job->screen = old->screen;

@@ -104,6 +104,88 @@ uint64_t flags(Player const& p) {
         | (uint64_t)p.noHold << 22 | (uint64_t)p.whirls << 23;
 }
 
+// Whether something that never moves shuts the section off from floor to ceiling. This is a proof and no guess: it lets
+// the player do far more than possible (any height within `rise` at every step) and only counts places as closed where the
+// middle of the player surely dies. Without it an impossible section would be tried in every way there is.
+bool walled(Simulator const& sim, Section const& section) {
+    constexpr float kCell = 2; constexpr int kSpan = 2; // columns that a step can cross at most
+    World const& world = *sim.world; State const& start = section.start;
+    if (start.p1.left || start.p1.sideways || section.endLeft || section.endSideways || section.endTurns) return false;
+    if (*std::max_element(std::begin(sim.physics.xSpeed), std::end(sim.physics.xSpeed)) * 60 / kTps > kSpan * kCell) return false;
+    const float left = start.p1.x, right = section.endX;
+    if (right - left < 4 * kCell) return false;
+    std::vector<char> loose(world.objects.size());       // moves or can be switched
+    for (size_t i = 0; i < world.tracks.size() && i < loose.size(); ++i) loose[i] |= !world.tracks[i].keys.empty();
+    for (size_t i = 0; i < world.effects.size() && i < loose.size(); ++i) loose[i] |= !world.effects[i].empty();
+    bool mini = start.p1.mini, open = false, leaps = start.p1.mode == Mode::Spider;
+    float low = start.p1.floor, high = start.p1.ceil;
+    std::vector<Object const*> odd;                      // near these, solids do not always kill
+    for (auto const& o : world.objects) {
+        if (std::fabs(o.x - (left + right) / 2) > (right - left) / 2 + o.w + 60) continue;
+        switch (o.kind) {
+            case Kind::Teleport: case Kind::TeleportOrb: case Kind::Rotate: case Kind::Reverse: return false;
+            case Kind::Slope: case Kind::SlideBlock: case Kind::HeadBlock: case Kind::FlipBlock: odd.push_back(&o); break;
+            case Kind::SizeMini: mini = true; break;
+            case Kind::Spider: case Kind::SpiderOrb: case Kind::SpiderPad: leaps = open = true; break;
+            case Kind::Cube: case Kind::Ship: case Kind::Ball: case Kind::Ufo: case Kind::Wave: case Kind::Robot: case Kind::Swing: case Kind::Dual: case Kind::Solo: open = true; break;
+            default: break;
+        }
+        if (o.reverse) return false;
+    }
+    if (open) low = std::min(low, kGroundY);
+    low += 4; high -= 4; // the middle never gets closer to them
+    if (open || high > 1e4f) { // no limit to rely on: above everything there is always a way
+        high = start.p1.y;
+        for (auto const& o : world.objects) high = std::max(high, o.y + o.h / 2 + 60);
+    }
+    if (!(high > low) || high - low > 20000) return false;
+    const int columns = (int)std::ceil((right - left) / kCell) + 1, rows = (int)std::ceil((high - low) / kCell) + 1;
+    std::vector<char> closed((size_t)columns * rows);
+    for (size_t i = 0; i < world.objects.size(); ++i) {
+        Object const& o = world.objects[i];
+        if (loose[i] || o.held || !(o.players & 1) || o.w <= 0) continue;
+        float w = o.w / 2, h = o.h / 2;
+        if (o.kind == Kind::Solid && !o.oneWay && !o.oriented) {
+            if (std::any_of(odd.begin(), odd.end(), [&](Object const* s) { return std::fabs(s->x - o.x) < (s->w + o.w) / 2 + 60 && std::fabs(s->y - o.y) < (s->h + o.h) / 2 + 60; })) continue;
+            w += 1.5f; h += mini ? -2 : 1.5f; // deeper than from where one still gets onto it
+        } else if (o.kind == Kind::Forbidden) w += 4, h += 4;
+        else if (o.kind == Kind::Hazard && o.radius <= 0) {}
+        else continue;
+        const float reach = o.oriented ? std::hypot(w, h) : w, tall = o.oriented ? reach : h;
+        const int a = std::max(0, (int)std::ceil((o.x - reach - left) / kCell)), b = std::min(columns - 1, (int)std::floor((o.x + reach - left) / kCell) - 1);
+        const int c = std::max(0, (int)std::ceil((o.y - tall - low) / kCell)), d = std::min(rows - 1, (int)std::floor((o.y + tall - low) / kCell) - 1);
+        const float cosine = std::cos(o.angle), sine = std::sin(o.angle);
+        for (int x = a; x <= b; ++x) for (int y = c; y <= d; ++y) {
+            if (o.oriented) { // all four corners inside
+                bool in = true;
+                for (int k = 0; k < 4 && in; ++k) {
+                    const float dx = left + (x + (k & 1)) * kCell - o.x, dy = low + (y + (k >> 1)) * kCell - o.y;
+                    in = std::fabs(dx * cosine + dy * sine) <= w && std::fabs(dy * cosine - dx * sine) <= h;
+                }
+                if (!in) continue;
+            }
+            closed[(size_t)x * rows + y] = 1;
+        }
+    }
+    const int rise = leaps ? rows : (int)(24 / kCell);
+    std::vector<char> at((size_t)columns * rows);
+    auto spread = [&](int from, int to) { // whatever is within `rise` of what was reached
+        char const* a = &at[(size_t)from * rows]; char* b = &at[(size_t)to * rows]; char const* shut = &closed[(size_t)to * rows];
+        std::vector<int> count(rows + 1);
+        for (int y = 0; y < rows; ++y) count[y + 1] = count[y] + a[y];
+        for (int y = 0; y < rows; ++y) if (!shut[y] && !b[y]) b[y] = count[std::min(rows, y + rise + 1)] > count[std::max(0, y - rise)];
+    };
+    at[std::clamp((int)((start.p1.y - low) / kCell), 0, rows - 1)] = 1;
+    for (int x = 0; x < columns; ++x) {
+        for (int back = kSpan; back > 0; --back) if (x >= back) spread(x - back, x);
+        for (int again = 0; again < 4; ++again) spread(x, x); // the slowest player takes a few steps within a column
+        bool any = false;
+        for (int back = 0; back < kSpan && back <= x; ++back) any |= std::find(&at[(size_t)(x - back) * rows], &at[(size_t)(x - back) * rows] + rows, 1) != &at[(size_t)(x - back) * rows] + rows;
+        if (!any) return true;
+    }
+    return false;
+}
+
 class Search {
 public:
     Search(Simulator const& sim, Section const& section, ReachOptions const& options, std::atomic<bool> const* cancel, std::function<void(float)> const& progress)
@@ -356,6 +438,7 @@ private:
         waiting[tick].push_back(n);
         if (tick <= m_usual) m_top[level] = std::max(m_top[level], tick); else m_late[level] = m_late[level] ? std::min(m_late[level], tick) : tick;
         ++m_open;
+        m_front = std::max(m_front, std::min(tick, m_usual)); // what `pick` measures distances from
         return true;
     }
 
@@ -382,7 +465,6 @@ private:
         const int count = m_alone ? 1 : std::min<int>(m_sim.game ? kBatch : 1, (int)list.size());
         m_batch.assign(list.end() - count, list.end());
         list.resize(list.size() - count); m_open -= count;
-        m_front = std::max(m_front, std::min(at, m_usual));
         m_result.level = std::max(m_result.level, best);
     }
 };
@@ -390,7 +472,12 @@ private:
 } // namespace
 
 ReachResult reach(Simulator const& sim, Section const& section, ReachOptions const& options, std::atomic<bool> const* cancel, std::function<void(float)> const& progress) {
-    return Search(sim, section, options, cancel, progress).run();
+    if (!walled(sim, section)) return Search(sim, section, options, cancel, progress).run();
+    ReachOptions some = options; // only to show how far one gets
+    some.tries = options.tries ? std::min(options.tries, 200'000LL) : 200'000; some.plan = false;
+    ReachResult r = Search(sim, section, some, cancel, progress).run();
+    if (r.verdict == ReachResult::Verdict::Stopped && !(cancel && *cancel)) r.verdict = ReachResult::Verdict::Impossible;
+    return r;
 }
 
 } // namespace gdp

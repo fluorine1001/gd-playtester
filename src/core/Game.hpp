@@ -20,6 +20,7 @@ namespace gdp {
 // A player as the game keeps it. What has been tried from here before is remembered.
 struct Shot {
     virtual ~Shot();
+    virtual uint64_t course(int tick) const { (void)tick; return 0; } // tells apart plays for which the level goes on differently
     struct Ahead;
     mutable std::unique_ptr<Ahead> ahead[2];
 };
@@ -65,17 +66,21 @@ protected:
     // last: it is stored as a new shot. Without it, the next call goes on from it.
     virtual ShotPtr advance(State const& s, bool button, int tick, bool keep, Seen& seen) = 0;
     virtual bool moving() const { return false; }          // going from one step to another takes time
+    // False if something has to happen before the game can go on from `s`. Whoever asked waits until `resume`.
+    virtual bool ready(State const& s, bool button, int tick) { (void)s; (void)button; (void)tick; return true; }
+    void resume();                                         // on the thread of the game: looks at everything again
+    bool stuck() const { return m_stuck; }                 // `serve` has ended because nothing at all is ready
     static ShotPtr const& live();
 
 private:
-    struct Work { Try* tries; size_t count, next = 0, over = 0; int stage = 0; After const* after; std::vector<char> ended; std::atomic<bool> done{false}; };
+    struct Work { Try* tries; size_t count, next = 0, over = 0; int stage = 0, step = 0; bool held = false; After const* after; std::vector<char> ended; std::atomic<bool> done{false}; };
     void single(State& s, bool button, int tick, bool keep, StepInfo& info);
     bool piece(Work& w);                                   // does a little of it; true when it is done
     Simulator m_like;                                      // keeps track of what the game does not show
     std::mutex m_mutex, m_known[64]; std::condition_variable m_asked;
     std::vector<Work*> m_works; std::atomic<int> m_waiting{0}; std::atomic<bool> m_closed{false};
     std::weak_ptr<Shot const> m_first;                     // most of what is remembered hangs on this one
-    int m_at = 0;
+    int m_at = 0; bool m_stuck = false;
     std::atomic<long long> m_steps{0}; double m_seconds = 0;
     std::mutex& known(Shot const* s) { return m_known[(reinterpret_cast<uintptr_t>(s) >> 6) % 64]; }
 };

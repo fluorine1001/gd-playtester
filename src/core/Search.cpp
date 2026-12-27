@@ -244,6 +244,7 @@ private:
         uint64_t h = otherwise(s.p1, (uint64_t)s.dual | (uint64_t)s.turns << 1 | (uint64_t)(tired(s.p1) + more) << 9, dx);
         if (s.dual) h = otherwise(s.p2, h, dx);
         if (s.acts.count) h = mix(h, actsKey(s.acts, tick, 2));
+        if (s.shot) if (const uint64_t course = s.shot->course(m_sec.startTick + tick)) h = mix(h, course);
         CellOf c{h, heightCell(s.p1, scale), velocityCell(s.p1, scale), 0, 0, s.dual};
         if (s.dual) { c.y2 = heightCell(s.p2, scale); c.v2 = velocityCell(s.p2, scale); }
         return c;

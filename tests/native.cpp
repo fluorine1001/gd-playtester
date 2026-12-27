@@ -26,11 +26,12 @@ static void go(Other const& game, Simulator const& real, State& s, bool b, int t
 class Fake : public Game {
     struct Kept : Shot { State s; };
     Other const& m_other; Simulator m_real; State m_live;
-    std::thread m_thread; std::thread::id m_owner;
+    long long m_next = 5000;
+    std::thread m_thread;
 public:
     Fake(Simulator const& like, Other const& other) : Game(like), m_other(other), m_real(other.world) {
         m_real.physics = other.physics; m_real.clickCost = 0;
-        m_thread = std::thread([this] { while (!closed()) serve(std::chrono::steady_clock::now() + std::chrono::milliseconds(5)); });
+        m_thread = std::thread([this] { while (!closed()) { serve(std::chrono::steady_clock::now() + std::chrono::milliseconds(5)); if (stuck()) { m_next += 5000; resume(); } } });
     }
     ~Fake() { close(); m_thread.join(); }
     static ShotPtr keep(State const& s) { auto k = std::make_shared<Kept>(); k->s = s; k->s.shot.reset(); return k; }
@@ -43,6 +44,7 @@ protected:
         for (int i = 0; i < info.count; ++i) seen.add(info.events[i].kind, info.events[i].id);
         return keepIt ? keep(m_live) : live();
     }
+    bool ready(State const&, bool, int) override { return steps() < m_next; } // now and then nothing can go on for a moment
     bool moving() const override { return m_other.physics.gravity[1] > .96f; } // both ways of going through the work are tried
 };
 

@@ -14,8 +14,8 @@ play through a part of a level, lets you watch each one, and rates how hard it i
 3. **Analyze.** The game flies through the part once to record moving objects, and once more for every trigger
    orb and touch trigger to see what it does, and once with the button going up and down, to compare the physics
    with. Then the search runs, and the game's own functions work out every step of it (see *The game's physics*). The
-   game stays paused meanwhile. At last every play found is flown once more like any other attempt; what does not get
-   through is left out. (Mod settings: *Search with the game's physics*, *Try plays in the game*.)
+   level stands still meanwhile, except for flights that the search needs. At last every play found is flown once more like any other attempt; what does not get
+   through is left out. (Mod settings: *Try plays in the game*.)
 4. Pick a type on the left. **Play** shows it in the game. Green ones got through in the game; **Check all**
    flies them all again at a speed one can watch.
 5. If there is no way through, the window says where every play ends, at which object, and whether it is only a
@@ -93,8 +93,8 @@ area closes them.
   The play shown for a type is the one with the least superfluous input, and every input is put in the middle of its
   timing window where that costs no other input.
 * **Game** - the game's own physics in place of **Sim**, see below. The search threads hand in what they want to try.
-* **Prove** - flies the plays in the game. Plays found with the game's physics are only flown, not changed. For those
-  that the simulation has found: the simulated player follows the real one; when they come apart, the next
+* **Prove** - flies the plays in the game. The mod only flies them, once, and leaves out what dies. The rest of it
+  is for plays that a simulation has found: the simulated player follows the real one; when they come apart, the next
   second is looked at from there and the inputs lead back to the planned way, with the same orbs and portals. A death
   the simulation did not expect makes that place deadly for all plays, and the inputs before it change. If nothing gets
   through, the search runs once more with those places. The flights that went differently are saved in the report.
@@ -329,18 +329,24 @@ set to the state it goes on from, the game's own functions run in the order in w
 them (`handleButton`, `updateInternalActions`, `PlayerObject::update`, `checkCollisions`, `updateRotation` and so on),
 and the result is stored: whether the player lives, and every member of the player.
 
-* What happens to the level at each step (moved and switched objects, camera, time) does not depend on the play. It is
-  recorded in the scan and put back for the step in question.
+* The level is played by the game, too. How it goes on (moved and switched objects, camera, time) is recorded in a
+  flight of the real game and shared by all plays that do the same to it. When a play touches a trigger, uses a trigger
+  orb, picks something up, or passes a trigger at another step than in the recording, the game makes a flight of its own
+  for it: with the same inputs from the start, and on to the end. Effects of triggers are never added up. The state at
+  the point where it branches off is compared with what the search had.
 * Before the search, two recorded flights are flown again this way and compared with the recording step by step, bit for
-  bit. If more than one step in a hundred comes out differently, the search uses the simulation instead and the
-  window says so. The report file has the numbers.
+  bit. If a single step comes out differently, nothing is searched, and the report file says where and in what.
 * While steps are only tried, everything else the game would do is held back: deaths, sounds, effects, items, triggers.
-* If the game closes during an analysis, the next one does without this.
+
+The simulation in `src/core/Sim.cpp` decides nothing any more. It fills in what the game does not show but the search
+uses to tell states and types apart, and it stands in for the game in `tests/`.
 
 ## Limits
 
-* The way of the level is the recorded one: a trigger that goes off at another moment because a play is faster or
-  slower than the scan (another speed portal, for example) is still taken to go off when it did in the scan.
+* Objects that follow the player's height are somewhere else in every play. Plays found there are still flown in the game
+  before they are listed, but some ways may be missing; the window says so.
+* The more triggers can be set off at different moments, the more flights are needed. After 2000 the rest is left out, and
+  the window says so.
 * Not simulated: platformer mode, rotated gameplay or reversing set off by other triggers, triggers used
   more than once, more than 8 triggers in one play. The window names what it finds.
 * What a trigger orb or touch trigger does is recorded with the plain scan as background; triggers that depend on

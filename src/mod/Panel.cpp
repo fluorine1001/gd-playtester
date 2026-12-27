@@ -57,7 +57,7 @@ bool Panel::init() {
     setTitle("Playtester", "goldFont.fnt", .75f, 17.f);
     m_page = Session::get().selected / kRows;
     refresh();
-    schedule(schedule_selector(Panel::tick), 0.05f);
+    schedule(schedule_selector(Panel::tick), 0.f);
     return true;
 }
 
@@ -68,8 +68,10 @@ void Panel::onClose(CCObject* sender) {
 
 void Panel::tick(float) {
     auto& s = Session::get();
-    if (s.phase == Session::Phase::Searching && m_status)
-        m_status->setString(fmt::format("Analyzing... {}%", (int)(s.progress() * 100)).c_str());
+    if (s.phase == Session::Phase::Searching) {
+        s.serve(PlayLayer::get());
+        if (m_status) m_status->setString(fmt::format("Analyzing... {}%{}", (int)(s.progress() * 100), s.stuck() ? " (goes on when the level is resumed)" : "").c_str());
+    }
     const auto news = s.update();
     if (news == Session::News::Finished) refresh();
     else if (news == Session::News::Proving) {
@@ -169,7 +171,7 @@ void Panel::refresh() {
     std::string foot = m_error;
     if (foot.empty() && any) {
         foot = s.message;
-        if (!s.notes.empty()) { foot += ". Not simulated: "; for (size_t i = 0; i < s.notes.size(); ++i) foot += (i ? ", " : "") + s.notes[i]; }
+        if (!s.notes.empty()) { foot += ". Not covered: "; for (size_t i = 0; i < s.notes.size(); ++i) foot += (i ? ", " : "") + s.notes[i]; }
         else if (s.coarse) foot += ". Very tight gaps may be missing";
     }
     if (foot.empty() && s.attempt) foot = "The report holds this part for a closer look.";

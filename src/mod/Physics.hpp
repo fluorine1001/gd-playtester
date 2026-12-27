@@ -1,13 +1,16 @@
 // The game's own physics as a gdp::Game: a player is put back to where a play was, and the game's functions move it on.
 //
 // One step of the game, as far as the player is concerned, is a fixed row of calls out of GJBaseGameLayer::update.
-// Everything else that happens in a step (triggers, moves, camera) does not depend on how the part is played, so it is
-// recorded once while the part is scanned and put back for the step that is needed. Whether all of this comes to the
-// same as the real thing is not taken for granted: `check` flies a recorded flight again and compares every member.
+// The rest of a step (triggers, moves, camera) belongs to the level, which the game plays, too: a Recording is one
+// flight of the real game, with how the level went on in it. All plays that have not set off anything different and
+// have passed the same triggers at the same steps share it. As soon as a play does something else to the level, it
+// needs a recording of its own: the game flies the same inputs up to there and goes on. Nothing is put together from
+// other flights. `check` flies recorded flights again and compares every member.
 #pragma once
 #include "../core/Game.hpp"
 #include <Geode/Geode.hpp>
 #include <array>
+#include <atomic>
 #include <map>
 #include <string>
 #include <unordered_map>
@@ -15,8 +18,14 @@
 
 gdp::Player readPlayer(GJBaseGameLayer* layer, PlayerObject* p, bool dual);
 
+class Recording;
+struct Press { int tick; bool down; std::shared_ptr<Press const> before; }; // a change of the button
+
 // A player, stored as the difference to a common state, and what does not have a fixed size.
 struct Flight : gdp::Shot {
+    uint64_t course(int tick) const override;
+    Flight() = default;
+    Flight(Flight const& o) : gdp::Shot(), bits(o.bits), words(o.words), extra(o.extra), level(o.level), presses(o.presses) {}
     struct Extra {
         std::vector<int> touched[2], used[2];                        // orbs, by unique id
         std::vector<std::pair<int, bool>> forces[2];
@@ -24,82 +33,128 @@ struct Flight : gdp::Shot {
         std::vector<std::pair<EnhancedGameObject*, int>> spent;      // which player has used them (1, 2, 3)
         std::vector<GameObject*> broken;
         std::vector<std::array<int, 3>> activated;                   // object, player, when: touched right now
+        std::vector<double> heights;                                 // of the things that follow the player
         bool operator==(Extra const&) const = default;
         bool empty() const { return *this == Extra{}; }
     };
     std::vector<uint64_t> bits, words;                               // which words differ, and what they are
     std::shared_ptr<Extra const> extra;
+    std::shared_ptr<Recording const> level;                          // how the level goes on from here
+    std::shared_ptr<Press const> presses;                            // since the start
 };
 
-// What a scan has seen of the level, step by step.
+// One flight of the real game: how the level went on, step by step, and the player in it.
 class Recording {
 public:
     struct Place {                                                   // of an object that moves or is switched
         double x, y, xOffset, yOffset, xPlain, yPlain, turnX, turnY, xScale, yScale;
         float nodeX, nodeY, rotationX, rotationY, scaleX, scaleY;
         cocos2d::CCPoint last, box;
+        int column, row;                                             // the square of the level it is looked for in
         bool hasBox, late, plainLate, off, offFor, gone, goneToo, flipX, flipY;
         bool operator==(Place const& o) const;
     };
-    struct Thing { GameObject* object; int index; float reach; std::vector<std::pair<int, Place>> places; bool nearby = false; };
+    using Places = std::vector<std::pair<int, Place>>;               // from which step on
+    struct Thing { GameObject* object; int index; float reach; std::shared_ptr<Places> places; bool nearby = false; };
     struct Step {
         double time[2] = {}; float inner = 0, update = 0, collide = 0, turn = 0; bool ignore = false, seen = false;
+        bool settled = false;                                        // a frame has ended before this step
+        int passed = 0;                                              // triggers the player has left behind before this step
         float ground[2] = {}, gravity[2] = {}; bool locked[2] = {};
-        std::vector<uint8_t> world;
+        std::shared_ptr<std::vector<uint8_t>> world;
         std::vector<std::pair<int, uint64_t>> own;                   // what the level itself has changed of the player's
+        // Things that follow the player's height: where they were before and after that, and what made them move.
+        std::vector<double> before, after; std::vector<GroupCommandObject2> follows; float follow = 0;
     };
-    struct Trial { std::vector<char> buttons, settled; std::vector<int> deaths; std::vector<gdp::ShotPtr> seen; }; // a flight of the real player
+    // The same for all recordings of a part.
+    struct Shared {
+        std::vector<uint64_t> common;                                // what flights are stored against
+        std::vector<GameObject*> gone;                               // switched off when the part begins
+        std::vector<float> across, up;                               // where triggers go off when the player passes
+        std::vector<std::pair<EffectGameObject*, float>> clicks;     // triggers that wait for the button, and from where on
+        std::vector<int> followers;                                  // things that follow the player's height
+        bool events = false;                                         // something waits for what happens to the player
+        int passed(PlayerObject* p) const;
+    };
 
-    std::vector<Step> steps;
+    std::shared_ptr<Shared> shared;
+    std::vector<Step> steps; int from = 0;                           // the first one is step `from`
     std::vector<Thing> things;
-    std::vector<Trial> trials;
-    std::vector<uint64_t> common;                                    // what flights are stored against
-    gdp::ShotPtr start;
-    std::vector<GameObject*> gone;                                   // switched off when the part begins
+    std::vector<char> inputs;                                        // the button in every step; up after that
+    int allowed = -1;                                                // the last step in which the player may set something off
+    std::vector<char> buttons; std::vector<int> deaths; std::vector<gdp::ShotPtr> seen; // the player before every step, with `keep`
+    bool keep = false;
     std::string problem;                                             // why it cannot be used
 
+    // Where it branches off, for the ones made during a search.
+    std::shared_ptr<Recording const> parent; int depth = 0;
+    std::vector<int> changed;                                        // things that are ever somewhere else than in `parent`
+    int expectedAt = 0; gdp::ShotPtr expected;                       // the player as the search knows it at that step ...
+    gdp::ShotPtr came;                                               // ... and as the flight has shown it
+    bool wanted = false, refused = false;
+    std::atomic<bool> known{false};
+    std::atomic<uint64_t> kind{0}; uint64_t end = 0; int still = 0;                       // see Flight::course; the second one once all has come to rest
+
     // Called while the game runs. Steps count from the start of the part.
-    void begin(PlayLayer* layer, std::vector<std::pair<GameObject*, int>> const& things);
-    void startTrial(bool world);                                     // `world`: also how the level goes on
+    void begin(PlayLayer* layer, std::vector<std::pair<GameObject*, int>> const& things); // the first one
+    void like(Recording const& other);                               // the same part again
     void step(PlayLayer* layer, int tick, bool button);              // before the button is handled
     void finish();
 
     // From the hooks.
     void phase(PlayLayer* layer, float inner);
+    void following(PlayLayer* layer, float dt, bool done);           // around GJBaseGameLayer::processPlayerFollowActions
     void updated(float dt) { if (auto s = now()) s->update = dt; }
     void collided(PlayLayer* layer, float dt, bool ignore);
     void turned(float dt) { if (auto s = now()) s->turn = dt; }
-    void died(int killer) { if (m_on && !trials.empty() && m_tick < (int)trials.back().deaths.size() && !trials.back().deaths[m_tick]) trials.back().deaths[m_tick] = killer ? killer : -1; }
+    void died(int killer) { if (const size_t i = m_tick - from; m_tick >= from && i < deaths.size() && !deaths[i]) deaths[i] = killer ? killer : -1; }
+    bool holds() const { return m_tick > allowed; }                  // what the player touches now does nothing to the level
     static Recording* active;                                        // the one that is being made
+
+    Step const& at(int tick) const { return steps[std::clamp(tick - from, 0, (int)steps.size() - 1)]; }
+    std::vector<int> const& cell(float x) const;                     // things that may come near there
 private:
-    bool m_on = false, m_world = false; int m_tick = 0; size_t m_stored = 0;
+    int m_tick = 0; size_t m_stored = 0;
     std::vector<uint64_t> m_after;
-    Step* now() { return m_on && m_world && m_tick < (int)steps.size() ? &steps[m_tick] : nullptr; }
+    std::vector<std::vector<int>> m_cells; float m_left = 0;
+    Step* now() { return m_tick >= from && m_tick - from < (int)steps.size() ? &steps[m_tick - from] : nullptr; }
+    void index();
 };
 
 class Physics : public gdp::Game {
+    using What = std::vector<int>;                                   // what a play does to the level: unique ids, the button, triggers passed
 public:
-    Physics(PlayLayer* layer, gdp::Simulator const& like, gdp::World const& world, std::shared_ptr<Recording const> recording);
+    Physics(PlayLayer* layer, gdp::Simulator const& like, gdp::World const& world, std::shared_ptr<Recording const> plain);
     ~Physics() override;
 
-    // Flies the recorded flights once more. True if every step comes out the same as in the game.
-    bool check();
+    // Flies a recorded flight once more. True if every step comes out the same as in the game.
+    bool check(std::shared_ptr<Recording const> const& flight);
     std::string const& report() const { return m_report; }
-    float wrong() const { return m_wrong; }                          // share of steps that came out differently
+    bool hears() const { return m_plain->shared->events; }
+    bool exact() const { return !m_wrong; }                          // so far
+    int cut() const { return m_cut; }                                // ways that were not followed because there were too many
+    std::string summary() const;
 
     void serveFor(std::chrono::microseconds time);                   // some work, in between frames
+
+    // Flights that the real game has to make before the search can go on; none while there is something else to do.
+    std::shared_ptr<Recording> wanted() const { return stuck() && !m_wanted.empty() ? m_wanted.front() : nullptr; }
+    void flown(double seconds, std::string const& problem = "");                    // the first one has been made
 
     // From the hooks: what may not happen while a play is only tried.
     static Physics* active;
     void died(GameObject* killer) { if (!m_dead) { m_dead = true; m_killer = killer ? killer->m_uniqueID : 0; } }
     void used(EnhancedGameObject* object, PlayerObject* player);
     void broke(GameObject* object);
-    bool mayTrigger(EffectGameObject* object) const;
-    static inline int inRing = 0;                                    // a trigger that goes off now belongs to an orb
+    void influenced(int uid) { m_influences.push_back(uid * 2 + m_second); } // the player has set something off
+    static bool mayTrigger(EffectGameObject* object) { return object->m_objectID == 1917 || object->m_objectID == 2900; }
+    static bool onlyLooks(int id);                                   // triggers that cannot change what a player can do
+    static inline int touching = 0;                                  // a trigger that goes off now has been touched by the player
 
 protected:
     gdp::ShotPtr advance(gdp::State const& s, bool button, int tick, bool keep, Seen& seen) override;
     bool moving() const override { return m_moving; }
+    bool ready(gdp::State const& s, bool button, int tick) override;
 
 private:
     void open();                                                     // takes the level over ...
@@ -107,30 +162,35 @@ private:
     void load(Flight const& flight);
     gdp::ShotPtr store();
     void setWorld(int tick);
-    bool settled(int tick) const;                                    // whether a frame has ended before this step
-    void setThings(int tick, bool button, gdp::Activations const& acts);
+    void setThings(int tick);
     void put(int thing, Recording::Place const& p);
-    void step(int tick, bool button, gdp::Activations const& acts);
+    void enter(std::shared_ptr<Recording const> const& level, int tick);
+    void follow(int tick);                                           // the game moves what follows this player
+    void step(int tick, bool button);
+    std::shared_ptr<Recording> branch(std::shared_ptr<Recording const> const& level, int tick, What const& what);
+    bool waits(float x) const;                                       // whether the button does something to the level
+    std::vector<std::string> compare(Flight const& real, std::map<std::string, int>& others);
     void press(bool down);
     void showMode(PlayerObject* p, gdp::Mode mode, bool mini);
-    Recording::Step const& at(int tick) const { return m_rec->steps[std::clamp(tick, 0, (int)m_rec->steps.size() - 1)]; }
+    Recording::Step const& at(int tick) const { return m_level->at(tick); }
+    std::vector<uint64_t> const& common() const { return m_plain->shared->common; }
 
-    PlayLayer* m_layer; gdp::World const& m_world; std::shared_ptr<Recording const> m_rec;
+    PlayLayer* m_layer; gdp::World const& m_world; std::shared_ptr<Recording const> m_plain, m_level;
+    std::map<std::pair<Recording const*, std::pair<int, What>>, std::shared_ptr<Recording>> m_branches;
+    std::vector<std::shared_ptr<Recording>> m_wanted;
+    What m_influences; bool m_second = false;
+    std::shared_ptr<Press const> m_presses;
     int m_first = 0;
     std::unordered_map<int, gdp::Kind> m_kinds;                      // by unique id
     Seen* m_seen = nullptr;
-    int m_trial = 0;                                                 // whose frames count
     bool m_dead = false, m_moving = false; int m_killer = 0;
     std::vector<uint64_t> m_block;
     Flight::Extra m_now; std::shared_ptr<Flight::Extra const> m_loaded;
     std::vector<EnhancedGameObject*> m_noted;
 
     // Things that move: where they have been put, for the ones that have been touched since `open`.
-    struct Spot { int place = -1; gdp::Pose by; bool moved = false; Recording::Place before; };
+    struct Spot { Recording::Places const* of = nullptr; int place = -1; bool moved = false; Recording::Place before; };
     std::vector<Spot> m_spots; std::vector<int> m_touched, m_cursor;
-    std::vector<char> m_special;                                     // depends on what the player does
-    std::vector<std::vector<int>> m_cells; float m_left = 0; std::vector<int> m_strays;
-    std::vector<int> const& cell(float x) const;
     struct Gate { EffectGameObject* object; float x; };              // goes off when the player passes it
     std::vector<Gate> m_gates;
 
@@ -141,5 +201,6 @@ private:
         std::vector<uint64_t> block; Flight::Extra extra; std::unique_ptr<GJGameState> state;
         std::vector<char> spent; std::vector<std::pair<GameObject*, int>> gone; std::vector<unsigned> held; cocos2d::CCPoint ground[2]; bool performance, visible[2]; gdp::Mode mode[2]; bool mini[2];
     } m_before;
-    std::string m_report; float m_wrong = 0;
+    std::string m_report; int m_wrong = 0, m_compared = 0, m_cut = 0, m_flights = 0; double m_checkTime = 0, m_flightTime = 0;
+    std::map<std::string, int> m_others;
 };

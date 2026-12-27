@@ -89,7 +89,8 @@ bool Game::piece(Work& w) {
         for (int n = 0; n < 32 && w.next < w.count; ++n, ++w.next) {
             Try const& t = w.tries[w.next];
             // A try that is ended early is only of use for what it has shown, so only the last step has to last.
-            for (int k = 0; one(w.next, k, t.all || k + 1 == t.steps); ++k) {}
+            do { if (!ready(*t.s, t.button, t.tick + w.step)) { w.held = true; return false; } } while (w.step++, one(w.next, w.step - 1, t.all || w.step == t.steps));
+            w.step = 0;
         }
         return w.next >= w.count;
     }
@@ -97,7 +98,7 @@ bool Game::piece(Work& w) {
     for (int n = 0; n < 32;) {
         if (w.next >= w.count) { w.next = 0; ++w.stage; if (!w.over) return true; w.over = 0; }
         Try const& t = w.tries[w.next];
-        if (!w.ended[w.next] && w.stage < t.steps) { w.over += one(w.next, w.stage, true); ++n; }
+        if (!w.ended[w.next] && w.stage < t.steps) { if (!ready(*t.s, t.button, t.tick + w.stage)) { w.held = true; return false; } w.over += one(w.next, w.stage, true); ++n; }
         ++w.next;
     }
     return false;
@@ -106,6 +107,7 @@ bool Game::piece(Work& w) {
 void Game::serve(std::chrono::steady_clock::time_point until) {
     using Clock = std::chrono::steady_clock;
     std::unique_lock lock(m_mutex);
+    m_stuck = false;
     while (!m_closed) {
         if (m_works.empty()) {
             lock.unlock();
@@ -115,7 +117,8 @@ void Game::serve(std::chrono::steady_clock::time_point until) {
         }
         // What starts at the same step or soon after it.
         auto after = [&](Work const* w) { const int d = w->tries[0].tick - m_at; return d >= 0 ? d : d + (1 << 28); };
-        Work* w = *std::min_element(m_works.begin(), m_works.end(), [&](Work const* a, Work const* b) { return after(a) < after(b); });
+        Work* w = *std::min_element(m_works.begin(), m_works.end(), [&](Work const* a, Work const* b) { return a->held != b->held ? b->held : after(a) < after(b); });
+        if (w->held) { m_stuck = true; break; }
         lock.unlock();
         const auto begin = Clock::now();
         m_at = w->tries[0].tick;
@@ -126,6 +129,11 @@ void Game::serve(std::chrono::steady_clock::time_point until) {
         if (done) { std::erase(m_works, w); --m_waiting; w->done = true; w->done.notify_one(); }
         if (now >= until) break;
     }
+}
+
+void Game::resume() {
+    std::lock_guard lock(m_mutex);
+    for (Work* w : m_works) w->held = false;
 }
 
 void Game::fly(Try* tries, size_t count, After const& after) {

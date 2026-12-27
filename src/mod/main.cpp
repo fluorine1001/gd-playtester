@@ -79,13 +79,20 @@ class $modify(PlaytesterPlay, PlayLayer) {
 class $modify(PlaytesterGame, GJBaseGameLayer) {
     void update(float dt) {
         auto& session = Session::get();
+        if (auto layer = PlayLayer::get(); layer == static_cast<GJBaseGameLayer*>(this) && session.phase == Session::Phase::Searching) {
+            // The level stands still, except for the flights that the search needs.
+            session.searchFrame(layer, [&] { GJBaseGameLayer::update(1 / 60.f); });
+            session.showProgress(layer);
+            return;
+        }
         const int repeat = PlayLayer::get() == static_cast<GJBaseGameLayer*>(this) ? session.stepsPerFrame() : 1;
         const auto phase = session.phase;
         // Plays are tried as fast as the computer allows, with some 30 pictures per second.
         const auto begin = std::chrono::steady_clock::now();
         const bool ours = PlayLayer::get() == static_cast<GJBaseGameLayer*>(this);
         for (int i = 0; i < repeat && session.phase == phase; ++i) {
-            GJBaseGameLayer::update(dt);
+            // Every recorded flight has the same frames.
+            GJBaseGameLayer::update(ours && phase == Session::Phase::Scanning ? 1 / 60.f : dt);
             if (ours && phase == Session::Phase::Proving && (session.waiting() || std::chrono::steady_clock::now() - begin > std::chrono::milliseconds(28))) break;
         }
         if (auto layer = PlayLayer::get(); layer && layer == static_cast<GJBaseGameLayer*>(this)) session.showProgress(layer);
@@ -99,33 +106,55 @@ class $modify(PlaytesterGame, GJBaseGameLayer) {
     }
     void playerTouchedTrigger(PlayerObject* player, EffectGameObject* object) {
         if (Session::get().holdsBack(object)) return;
-        if (Physics::active && !Physics::active->mayTrigger(object)) { // only noted: what it does to the level is known
-            if (this->canBeActivatedByPlayer(player, object)) object->activatedByPlayer(player);
-            return;
+        if (!Physics::mayTrigger(object)) {
+            if (Physics::active) { // only noted: the level is played by the flight that is made for it
+                if (!this->canBeActivatedByPlayer(player, object)) return;
+                object->activatedByPlayer(player);
+                if (!Physics::onlyLooks(object->m_objectID)) Physics::active->influenced(object->m_uniqueID);
+                return;
+            }
+            if (Recording::active && Recording::active->holds()) return;
         }
         GJBaseGameLayer::playerTouchedTrigger(player, object);
     }
     int checkCollisions(PlayerObject* player, float dt, bool ignoreDamage) {
+        ++Physics::touching;
         const int hit = GJBaseGameLayer::checkCollisions(player, dt, ignoreDamage);
+        --Physics::touching;
         if (Recording::active && PlayLayer::get() == static_cast<GJBaseGameLayer*>(this)) Recording::active->collided(PlayLayer::get(), dt, ignoreDamage);
         return hit;
+    }
+    void processPlayerFollowActions(float dt) {
+        auto recording = PlayLayer::get() == static_cast<GJBaseGameLayer*>(this) ? Recording::active : nullptr;
+        if (recording) recording->following(PlayLayer::get(), dt, false);
+        GJBaseGameLayer::processPlayerFollowActions(dt);
+        if (recording) recording->following(PlayLayer::get(), dt, true);
+    }
+    // True if the player's touch must not do anything to the level now.
+    static bool heldBack(int uid) {
+        if (Physics::active) { Physics::active->influenced(uid); return true; }
+        return Recording::active && Physics::touching && Recording::active->holds();
     }
     // What a play that is only tried must not do to the level.
     void destroyObject(GameObject* object) { if (Physics::active) Physics::active->broke(object); else GJBaseGameLayer::destroyObject(object); }
     void toggleFlipped(bool flip, bool noEffects) { if (!Physics::active) GJBaseGameLayer::toggleFlipped(flip, noEffects); }
-    void pickupItem(EffectGameObject* object) { if (!Physics::active) GJBaseGameLayer::pickupItem(object); }
-    void gameEventTriggered(GJGameEvent event, int material, int player) { if (!Physics::active) GJBaseGameLayer::gameEventTriggered(event, material, player); }
+    void pickupItem(EffectGameObject* object) { if (!heldBack(object->m_uniqueID)) GJBaseGameLayer::pickupItem(object); }
+    void gameEventTriggered(GJGameEvent event, int material, int player) {
+        if (Physics::active) { if (Physics::active->hears()) Physics::active->influenced((1 << 29) + (int)event); return; }
+        if (Recording::active && Recording::active->holds()) return;
+        GJBaseGameLayer::gameEventTriggered(event, material, player);
+    }
     void toggleGroupTriggered(int group, bool on, Keys const& keys, int trigger, int control) {
-        if (Physics::active || (Recording::active && Physics::inRing)) return;
+        if (heldBack(trigger)) return;
         GJBaseGameLayer::toggleGroupTriggered(group, on, keys, trigger, control);
     }
     void spawnGroup(int group, bool ordered, double delay, Keys const& keys, int trigger, int control) {
-        if (Physics::active || (Recording::active && Physics::inRing)) return;
+        if (heldBack(trigger)) return;
         GJBaseGameLayer::spawnGroup(group, ordered, delay, keys, trigger, control);
     }
     void handleButton(bool down, int button, bool isPlayer1) {
         auto& session = Session::get();
-        if (session.controlsGame() && !session.ownInput()) return; // the replay has the controls
+        if (session.controlsGame() && !session.ownInput() && !Physics::active) return; // the replay has the controls
         GJBaseGameLayer::handleButton(down, button, isPlayer1);
     }
 };
@@ -146,9 +175,9 @@ class $modify(PlaytesterPlayer, PlayerObject) {
         PlayerObject::updateRotation(dt);
     }
     void ringJump(RingObject* ring, bool skipCheck) {
-        ++Physics::inRing;
+        ++Physics::touching;
         PlayerObject::ringJump(ring, skipCheck);
-        --Physics::inRing;
+        --Physics::touching;
     }
     void incrementJumps() { if (!Physics::active) PlayerObject::incrementJumps(); }
     void spawnCircle() { if (!Physics::active) PlayerObject::spawnCircle(); }
@@ -165,7 +194,10 @@ class $modify(EnhancedGameObject) {
 
 class $modify(EffectGameObject) {
     void triggerObject(GJBaseGameLayer* layer, int id, Keys const* keys) {
-        if (Physics::active && !Physics::active->mayTrigger(this)) return;
+        if (!Physics::mayTrigger(this)) {
+            if (Physics::active) { Physics::active->influenced(m_uniqueID); return; }
+            if (Recording::active && Physics::touching && Recording::active->holds()) return;
+        }
         EffectGameObject::triggerObject(layer, id, keys);
     }
 };

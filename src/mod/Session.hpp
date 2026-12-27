@@ -8,7 +8,9 @@
 #include "Watch.hpp"
 #include <Geode/Geode.hpp>
 #include <atomic>
+#include <chrono>
 #include <filesystem>
+#include <functional>
 #include <map>
 #include <memory>
 #include <optional>
@@ -70,8 +72,11 @@ public:
     enum class News { None, Finished, Proving };
     News update();                        // each once: the analysis is over; the plays have to be tried in the game now
     void prove(PlayLayer* layer);
+    void searchFrame(PlayLayer* layer, std::function<void()> const& run); // instead of the level's own update; `run` is that
+    void serve(PlayLayer* layer);         // tries what the search asks for
+    bool stuck() const { return m_job && m_job->game && m_job->game->wanted(); } // the level has to run for it
 
-    bool controlsGame() const { return phase == Phase::Scanning || phase == Phase::Proving || phase == Phase::Playing || phase == Phase::Checking; }
+    bool controlsGame() const { return phase == Phase::Searching || phase == Phase::Scanning || phase == Phase::Proving || phase == Phase::Playing || phase == Phase::Checking; }
     // The replay is over but the game has not paused or restarted yet.
     bool waiting() const { return m_waiting; }
     bool ownInput() const { return m_ownInput; }
@@ -112,10 +117,9 @@ private:
         int lost = 0, round = 0;                // plays that did not get through there; searches so far
         float share = 1;                        // of the progress that the search takes up
         std::atomic<float> progress{0}; std::atomic<bool> cancel{false}, done{false};
-        std::shared_ptr<Recording> recording;   // of the level and the player, to go on from with the game's own physics
-        std::unique_ptr<Physics> game;          // nothing: the simulation has to do
-        bool exact = false;                     // it has shown to be the same
-        std::string checked;                    // how that came out
+        std::shared_ptr<Recording> plain, other; // the plain scan, and the flight with the button going up and down
+        std::unique_ptr<Physics> game;          // works out every step of the search
+        std::string checked;                    // how the comparison with the game came out
     };
     std::shared_ptr<Job> m_job;
     std::optional<StartAt> m_startAt, m_spareStart; // the second one is switched off
@@ -137,10 +141,9 @@ private:
     static uint8_t locks(PlayLayer* layer); // as in gdp::World
     bool m_locked = false;
     bool m_down = false, m_change = false; // the button in the flight that is being tried
-    void takeOver();                      // lets the game decide what works, if it can be used like that
-    void serve();                         // between frames: tries what the search asks for
-    void mark(bool on);                   // leaves a file while the game's functions are used, to notice a crash
-    bool m_marked = false, m_serving = false;
+    bool takeOver();                      // gets the game's functions ready and compares them with recorded flights
+    std::chrono::steady_clock::time_point m_flyingSince;
+    std::shared_ptr<Recording> m_flying;  // the flight that is made for the search
     uint32_t m_chance = 0; int m_until = 0; bool m_trialDown = false; // presses of the flight that is only there to compare
     void again(Phase during);             // restarts the flight after this frame, if that still goes on
     void flightOver();                    // on to the next one

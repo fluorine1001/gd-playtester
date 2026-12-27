@@ -1,9 +1,11 @@
 #include "Panel.hpp"
+#include "Results.hpp"
 #include "Session.hpp"
 #include "ZoneEditor.hpp"
 #include <algorithm>
 #include <cmath>
 #include <map>
+#include <utility>
 
 using namespace geode::prelude;
 
@@ -45,6 +47,7 @@ ccColor3B Panel::colorOf(int group) { return kColors[group % std::size(kColors)]
 
 void Panel::open() {
     if (CCScene::get()->getChildByID("panel"_spr)) return;
+    Session::get().recall(PlayLayer::get());
     auto panel = new Panel();
     if (!panel->init()) { delete panel; return; }
     panel->autorelease();
@@ -63,6 +66,7 @@ bool Panel::init() {
 
 void Panel::onClose(CCObject* sender) {
     unschedule(schedule_selector(Panel::tick));
+    if (auto layer = PlayLayer::get()) Session::get().keep(layer);
     Popup::onClose(sender);
 }
 
@@ -134,8 +138,12 @@ void Panel::refresh() {
     button("Edit in level", "GJ_button_05.png", .42f, {kWidth - 52, 266}, [this] {
         openEditor(false);
     }, Session::get().phase == Session::Phase::Idle);
+    button("Save/Load", "GJ_button_05.png", .42f, {328, 266}, [this] {
+        Results::open([self = Ref(this)] { self->refresh(); });
+    }, Session::get().phase == Session::Phase::Idle);
     box(kList); box(kGraph); box(kDetails);
     auto& s = Session::get();
+    if (m_error.empty()) m_error = std::exchange(s.trouble, {});
     if (s.groups.empty()) {
         const bool busy = s.phase == Session::Phase::Searching;
         std::string line = s.phase == Session::Phase::Proving ? s.provingText() + ". Resume to go on." : busy ? fmt::format("Analyzing... {}%", (int)(s.progress() * 100)) : !s.message.empty() ? s.message : "Pick a start and an end, then press Analyze.";
@@ -171,10 +179,12 @@ void Panel::refresh() {
     std::string foot = m_error;
     if (foot.empty() && any) {
         foot = s.message;
-        if (!s.notes.empty()) { foot += ". Not covered: "; for (size_t i = 0; i < s.notes.size(); ++i) foot += (i ? ", " : "") + s.notes[i]; }
+        if (s.elsewhere()) foot = fmt::format("{:.1f}-{:.1f}%: ", s.resultPart().from, s.resultPart().to) + foot; // another part is set up now
+        if (!s.remark.empty()) foot += ". " + s.remark;
+        else if (!s.notes.empty()) { foot += ". Not covered: "; for (size_t i = 0; i < s.notes.size(); ++i) foot += (i ? ", " : "") + s.notes[i]; }
         else if (s.coarse) foot += ". Very tight gaps may be missing";
     }
-    if (foot.empty() && s.attempt) foot = "The report holds this part for a closer look.";
+    if (foot.empty() && s.attempt) foot = !s.remark.empty() ? s.remark : "The report holds this part for a closer look.";
     if (!foot.empty()) {
         auto l = text(foot, "chatFont.fnt", .6f, {kWidth - 14, 23}, {1, .5f}, any ? 185 : s.attempt ? 170 : 380);
         if (!m_error.empty()) l->setColor({255, 120, 120});

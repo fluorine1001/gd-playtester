@@ -4,11 +4,13 @@
 #include "../core/Overall.hpp"
 #include "../core/Prove.hpp"
 #include "../core/Route.hpp"
+#include "../core/Saved.hpp"
 #include "Physics.hpp"
 #include "Watch.hpp"
 #include <Geode/Geode.hpp>
 #include <atomic>
 #include <chrono>
+#include <cmath>
 #include <filesystem>
 #include <functional>
 #include <map>
@@ -18,16 +20,7 @@
 #include <thread>
 #include <vector>
 
-struct RatedGroup {
-    gdp::Group play;
-    gdp::Difficulty difficulty;
-    gdp::Gameplay gameplay;
-    enum class Check { None, Passed, Died } check = Check::None;
-    float checkPercent = 0;     // where the game's own physics killed the play
-    float drift = 0;            // largest height difference between simulation and game
-    bool counted = true;        // takes part in the overall rating
-};
-
+using gdp::RatedGroup;
 using gdp::StartAt;
 
 class Session {
@@ -51,6 +44,21 @@ public:
     void stop();                          // cancels whatever is running
     void togglePaths(PlayLayer* layer);
     void drawPaths(PlayLayer* layer);
+
+    // --- keeping results, see ResultStore.hpp ---
+    // The last result of a level stays until there is a new one or the user clears it, also when the level is
+    // left or the game is closed.
+    bool any() const { return !groups.empty() || attempt; }
+    void recall(PlayLayer* layer);        // the last result, once after the level has been opened
+    void keep(PlayLayer* layer);          // writes it down if something has changed
+    void clear(PlayLayer* layer);
+    gdp::Saved snapshot(PlayLayer* layer) const;
+    void restore(PlayLayer* layer, gdp::Saved&& saved);
+    std::string name;                     // under which the result is saved; empty: only as the last one
+    std::string remark;                   // what to know about a result that was read from a file
+    std::string trouble;                  // to be shown once
+    bool elsewhere() const { return any() && (std::fabs(m_result.from - m_startPercent) > .005f || std::fabs(m_result.to - m_endPercent) > .005f); }
+    gdp::Part const& resultPart() const { return m_result; } // which may not be the part that is set up now
 
     // --- called by the area editor ---
     bool searchAgain();                   // with the same scan, after the areas have changed; false if there is none
@@ -123,6 +131,21 @@ private:
         std::string checked;                    // how the comparison with the game came out
     };
     std::shared_ptr<Job> m_job;
+    // Where the result comes from.
+    using Began = gdp::Saved::Began;
+    Began m_began = Began::Level;
+    gdp::Part m_result;
+    std::string m_usedZones;
+    int m_ratings = gdp::kRatingVersion;  // which version rated the plays
+    geode::Ref<CheckpointObject> m_checkpoint;
+    struct Had { gdp::Saved saved; geode::Ref<CheckpointObject> checkpoint; };
+    std::optional<Had> m_had;             // the result before, while a new one is worked out
+    std::string m_failed;                 // why there will be no new one
+    bool m_recalled = false, m_unsaved = false;
+    void setAside(PlayLayer* layer);
+    void bringBack(PlayLayer* layer, std::string const& why);
+    bool atStart(PlayLayer* layer) const; // whether an attempt would begin where the result does
+    void goToStart(PlayLayer* layer);
     std::optional<StartAt> m_startAt, m_spareStart; // the second one is switched off
     std::optional<gdp::EndAt> m_endAt;    // instead of the percentage
     int m_endPasses = 0, m_passed = 0;    // how often the scan has to come past it, and has so far

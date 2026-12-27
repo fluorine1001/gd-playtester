@@ -97,7 +97,8 @@ area closes them.
 `src/core` has no game code and is tested on its own (`tests/`).
 
 * **Sim** - player physics at 240 steps per second.
-* **Search** - explores reachable states step by step and merges practically equal ones, removes states
+* **Reach** - looks for one way through and misses none, see *Why no way is missed*.
+* **Search** - once there is a way, looks for the other types: explores reachable states step by step and merges practically equal ones, removes states
   that cannot reach the end, and splits the rest into types. Where the way is lost, it goes back and looks again in
   finer detail, down to single steps. Every listed play is simulated again from start to end without merging.
 * **Types** - what makes two plays different is the way they take, not their clicks. They are of the same type if
@@ -125,6 +126,33 @@ area closes them.
 * **Song** - finds the notes in the level's song, for the sync mark.
 
 `src/mod` is the Geode side: scanning, replaying, the window.
+
+### Why no way is missed
+
+`src/core/Reach.cpp` decides whether there is a way. Think of a graph: a state is everything the next steps depend on, and
+every state has two edges, button down and button up. The search goes through this graph and only ever drops
+
+* states in which the player is dead, and
+* states that were there before, equal bit for bit (or equal and with a finger that has rested at least as long).
+
+It never drops a state for being *similar* to another one. Similar states are put off: a grid over height and speed is refined
+over seven levels, and a state waits on the first level whose cell is still empty. New places far ahead go first, finer
+differences and places further back later. Each waiting state has a cost and only finitely many are cheaper, so its turn
+comes, however long the part is. That makes the usual case fast (0.4 million states for 16 800 steps of a top level in the
+simulation) without ruling anything out.
+
+There are three ways to end: a way was found, which is the exact result of its inputs from the start; there is none,
+because nothing is left to try or something solid shuts the part off from floor to ceiling; or the user stopped it. There is no
+limit on time, length or states. When memory runs out, states are worked out again from their inputs instead of being given up.
+
+What this does not promise: a hard part without a way can keep the search going for longer than anybody waits, since
+proving it takes trying everything that differs; then it says how far it has come. It holds for the physics it is given, which in the
+mod are the game's own, and for clicks up to the chosen limit on steps of 1/240 s. Equal states are recognised by 64 bits, so a mix-up is
+possible in theory. And it is about one way: the **list of types** comes from the merging search, starts from the way that was found
+and says when it is not complete.
+
+`tests/reach.cpp` compares it with trying every input there is on 400 short parts, and with parts built around one
+narrow way, also with very little memory.
 
 ## The rating
 

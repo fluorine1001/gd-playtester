@@ -66,6 +66,8 @@ struct Journey {
 // Goes on from the last place to the end of the level by following the portals. Which of several portals above
 // one another is taken is a guess: the one nearest to the last known height.
 void walk(Route& route, std::vector<Sign> const& signs, Journey const& journey);
+// Puts the places of another route before one that begins later.
+void lead(Route& route, Route const& head);
 
 // Whether the player passes the height or width of `at` in this step, whichever way they are going.
 bool crosses(Place const& a, Place const& b, Point at);

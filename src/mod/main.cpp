@@ -59,7 +59,7 @@ class $modify(PlaytesterPlay, PlayLayer) {
         if (ours) Mark::seed();
         PlayLayer::resetLevel();
         if (ours) Mark::seed();
-        Session::get().levelReset();
+        Session::get().levelReset(this);
     }
     void destroyPlayer(PlayerObject* player, GameObject* object) {
         if (Physics::active) { if (object != m_anticheatSpike) Physics::active->died(object); return; }

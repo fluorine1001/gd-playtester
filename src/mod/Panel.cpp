@@ -179,7 +179,7 @@ void Panel::refresh() {
     std::string foot = m_error;
     if (foot.empty() && any) {
         foot = s.message;
-        if (s.elsewhere()) foot = fmt::format("{:.1f}-{:.1f}%: ", s.resultPart().from, s.resultPart().to) + foot; // another part is set up now
+        if (s.elsewhere(layer)) foot = fmt::format("{:.1f}-{:.1f}%: ", s.resultPart().from, s.resultPart().to) + foot; // another part is set up now
         if (!s.remark.empty()) foot += ". " + s.remark;
         else if (!s.notes.empty()) { foot += ". Not covered: "; for (size_t i = 0; i < s.notes.size(); ++i) foot += (i ? ", " : "") + s.notes[i]; }
         else if (s.coarse) foot += ". Very tight gaps may be missing";
@@ -209,7 +209,7 @@ void Panel::buildSetup() {
     auto start = TextInput::create(58, "0", "bigFont.fnt");
     start->setCommonFilter(CommonFilter::Float);
     start->setMaxCharCount(7);
-    start->setString(fmt::format("{:.2f}", s.startPercent()));
+    start->setString(fmt::format("{:.2f}", s.startPercent(layer)));
     start->setScale(.7f);
     start->setPosition({64, y});
     // Where the level goes is worked out once, with the first character.
@@ -242,7 +242,7 @@ void Panel::buildSetup() {
     });
     m_content->addChild(m_end, 3);
     text("%", "bigFont.fnt", .38f, {248, y});
-    button("Set here", "GJ_button_04.png", .42f, {294, y}, [this, layer] { Session::get().setEnd(layer->getCurrentPercent()); refresh(); }, idle);
+    button("Set here", "GJ_button_04.png", .42f, {294, y}, [this, layer] { Session::get().setEnd(Session::get().percentNow(layer)); refresh(); }, idle);
     text("Max CPS", "bigFont.fnt", .3f, {334, y}, {0, .5f}, 40);
     auto cps = TextInput::create(42, "15", "bigFont.fnt");
     cps->setCommonFilter(CommonFilter::Uint);

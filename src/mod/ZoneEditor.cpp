@@ -114,7 +114,8 @@ bool ZoneEditor::init(Closed closed, bool section) {
     m_edit.zones = m_before = loadZones(layer->m_level);
     m_edit.grid = s_snap ? s_grid : 0; m_edit.snapToObjects = s_snap; m_edit.brush = s_brush;
     m_edit.choose(section ? Tool::Section : s_tool);
-    m_edit.part = m_partBefore = Session::get().part();
+    m_edit.part = m_partBefore = Session::get().part(layer);
+    m_edit.levelStart = Session::get().levelStart(layer); m_edit.begin = Session::get().levelStartPercent(layer);
     m_edit.route = Session::get().route(layer);
     for (size_t i = 1; i < m_edit.route.size(); ++i) {
         auto const &a = m_edit.route[i - 1], &b = m_edit.route[i];
@@ -1225,7 +1226,7 @@ void ZoneEditor::buildPart() {
             goToMark();
         });
         text("%", "bigFont.fnt", .28f, {left + 112, y}, {0, .5f});
-        if (end ? part.end.has_value() || part.to < 100 : part.start || part.spare || part.from > 0)
+        if (end ? part.end.has_value() || part.to < 100 : part.start || part.spare)
             block("Clear", "GJ_button_06.png", {30, 16}, {right - 15, y}, [this, end] {
                 m_edit.placingEnd = end;
                 m_edit.clearMark();

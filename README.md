@@ -10,6 +10,8 @@ play through a part of a level, lets you watch each one, and rates how hard it i
    **Start pos** instead opens the level, where the start can be put anywhere with any gamemode, speed and so on, like
    the start position object of the editor; Y counts from the ground.
    The percentage can also be typed: the part then starts there in the state the player has at that moment.
+   All percentages are places in the whole level. After a start position or a practice checkpoint, *Start* shows where
+   that one is, not 0.
 2. Type the end percentage, or pause there and press **Set here** next to *End*.
 3. **Analyze.** The game flies through the part once to record moving objects, and once more for every trigger
    orb and touch trigger to see what it does, and once with the button going up and down, to compare the physics

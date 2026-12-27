@@ -2229,7 +2229,7 @@ SearchResult findPlays(Simulator const& sim, Section const& section, SearchOptio
     const Progress tell = [&](float f) { if (float at = from + share * f; progress && at > shown) progress(shown = at); }; // never goes back
     // First of all one way, by a search that misses none (Reach.hpp). It alone decides whether there is a way.
     share = 0.5f;
-    ReachOptions one; one.further = options.beyondEnd;
+    ReachOptions one; one.further = options.beyondEnd; one.live = options.live.get();
     const ReachResult way = reach(sim, section, one, cancel, tell);
     if (way.verdict != ReachResult::Verdict::Found) {
         SearchResult none;
@@ -2248,6 +2248,7 @@ SearchResult findPlays(Simulator const& sim, Section const& section, SearchOptio
         return none;
     }
     // Then everything around it, sorted into types.
+    if (options.live) options.live->found = true;
     from = shown; share = 1 - from;
     Section s = section;
     const float beyond = way.further ? options.beyondEnd : 0;

@@ -32,6 +32,7 @@ struct ReachOptions {
     size_t memory = size_t(1500) << 20;      // bytes, roughly
     float further = 0;                       // better if the play survives this distance after the end, too
     bool plan = true;                        // with a game: lets the simulation look for a way at the same time, to try it first
+    SearchLive* live = nullptr;
     long long tries = 0;                     // for a guess that may stay open: stop after so many states; 0 = never
 };
 struct ReachResult {

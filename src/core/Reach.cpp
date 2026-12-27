@@ -205,6 +205,7 @@ public:
             auto way = reach(model, m_section, options, &m_planned);
             if (way.verdict != ReachResult::Verdict::Found) return;
             m_plan = std::move(way.buttons); m_ready = true;
+            if (m_options.live) m_options.live->planned = true;
         });
         while (m_result.verdict == ReachResult::Verdict::Stopped) {
             if (m_cancel && *m_cancel) break;
@@ -215,6 +216,7 @@ public:
                 if (used() > m_options.memory) relieve();
                 if (m_progress) m_progress(std::clamp(std::fabs(m_result.furthestX - m_section.start.p1.x) / distance, 0.f, 1.f));
             }
+            if (m_options.live) { m_options.live->states = m_result.states; m_options.live->farthest = m_result.furthestTick; }
             pick();
             if (m_batch.empty() && m_cut) { m_cut = false; m_limit *= 2; m_seen.clear(); m_batch.push_back(0); } // once more from the start, and further
             if (m_batch.empty()) { // nothing is left that has not been tried

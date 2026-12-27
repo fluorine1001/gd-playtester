@@ -250,6 +250,13 @@ float Session::progress() const {
     return m_shown = std::max(m_shown, std::clamp(at, 0.f, 1.f));
 }
 
+std::string Session::searching() const {
+    if (phase != Phase::Searching || !m_job || !m_job->options.live) return "";
+    auto const& live = *m_job->options.live;
+    if (live.found) return "Sorting the ways into types";
+    return fmt::format("Looking for a way: up to {:.1f}%, {} states{}", percentAt(live.farthest), live.states.load(), live.planned ? ", one is planned" : "");
+}
+
 void Session::showProgress(PlayLayer* layer) {
     auto label = typeinfo_cast<CCLabelBMFont*>(layer->m_uiLayer->getChildByID("progress"_spr));
     if (phase != Phase::Scanning && phase != Phase::Searching && phase != Phase::Proving) { if (label) label->removeFromParent(); return; }
@@ -260,7 +267,7 @@ void Session::showProgress(PlayLayer* layer) {
         label->setPosition({CCDirector::get()->getWinSize().width / 2, 24});
         layer->m_uiLayer->addChild(label, 100);
     }
-    label->setString((phase == Phase::Proving ? provingText() : fmt::format("Analyzing... {}%", (int)(progress() * 100))).c_str());
+    label->setString((phase == Phase::Proving ? provingText() : fmt::format("Analyzing... {}%{}", (int)(progress() * 100), searching().empty() ? "" : "\n" + searching())).c_str());
 }
 
 std::string Session::provingText() const {
@@ -1041,6 +1048,7 @@ void Session::startSearch() {
     });
     job->world.build();
     clearStart();
+    job->options.live = std::make_shared<gdp::SearchLive>();
     job->options.maxGroups = (int)Mod::get()->getSettingValue<int64_t>("max-types");
     job->rating.passRate = Mod::get()->getSettingValue<int64_t>("pass-rate") / 100.0;
     job->rating.nerve = -std::log(1 - Mod::get()->getSettingValue<double>("nerves") / 100) / 60;

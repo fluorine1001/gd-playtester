@@ -95,6 +95,8 @@ public:
     float progress() const;               // of the whole analysis, never goes back
     void showProgress(PlayLayer* layer);  // on the screen while the level is scanned and plays are tried
     std::string provingText() const;
+    std::string searching() const;       // how far the search has come, in words
+    std::string physics() const { return m_job ? m_job->checked : ""; } // how the comparison with the game came out
     float percentAt(int tick) const;
 
     Phase phase = Phase::Idle;

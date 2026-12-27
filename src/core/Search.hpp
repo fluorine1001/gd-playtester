@@ -8,6 +8,7 @@
 //    use the same orbs, pads, portals and triggers. The number of clicks does not matter.
 // 4. For each type a comfortable play is chosen and the timing window of every input is measured.
 #pragma once
+#include <memory>
 #include "Sim.hpp"
 #include <atomic>
 #include <functional>
@@ -32,7 +33,15 @@ struct Section {
     double progress(State const& s) const { return s.turns * 1e6 + s.p1.x * s.p1.ahead(); }
 };
 
+// To look at from another thread while the search goes on.
+struct SearchLive {
+    std::atomic<long long> states{0};  // tried so far by the search for one way
+    std::atomic<int> farthest{0};      // step it has come to
+    std::atomic<bool> planned{false};  // the simulation has a way, which is tried in the game first
+    std::atomic<bool> found{false};    // there is a way; now all others are sorted into types
+};
 struct SearchOptions {
+    std::shared_ptr<SearchLive> live;
     int maxGroups = 60;
     int maxLayer = 4000;        // states kept per step before merging gets coarser
     int minLayer = 250;         // the same for long sections, which share `maxNodes`

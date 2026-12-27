@@ -41,7 +41,7 @@ public:
         bool hasBox, late, plainLate, off, offFor, gone, goneToo, flipX, flipY;
         bool operator==(Place const& o) const;
     };
-    struct Thing { GameObject* object; int index; float reach; std::vector<std::pair<int, Place>> places; bool near = false; };
+    struct Thing { GameObject* object; int index; float reach; std::vector<std::pair<int, Place>> places; bool nearby = false; };
     struct Step {
         double time[2] = {}; float inner = 0, update = 0, collide = 0, turn = 0; bool ignore = false, seen = false;
         float ground[2] = {}, gravity[2] = {}; bool locked[2] = {};

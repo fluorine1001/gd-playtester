@@ -278,14 +278,14 @@ void Recording::phase(PlayLayer* layer, float inner) {
     }
     const float x = layer->m_player1->getPositionX();
     for (auto& t : things) {
-        const bool near = std::fabs((float)t.object->m_positionX - x) < 900 + t.reach;
-        if (!near && !t.near && !t.places.empty()) continue;
+        const bool nearby = std::fabs((float)t.object->m_positionX - x) < 900 + t.reach;
+        if (!nearby && !t.nearby && !t.places.empty()) continue;
         const Place p = readPlace(t.object);
         if (t.places.empty() || !(t.places.back().second == p)) {
             t.places.push_back({m_tick, p});
             if ((m_stored += sizeof p) > (size_t)1 << 30) { problem = "too much moves"; things.clear(); return; }
         }
-        t.near = near;
+        t.nearby = nearby;
     }
 }
 
@@ -482,7 +482,7 @@ void Physics::put(int i, Place const& p) {
 
 // Puts everything that could be touched now to where it is in this step.
 void Physics::setThings(int tick, bool button, gdp::Activations const& acts) {
-    auto near = [&](PlayerObject* p) {
+    auto nearby = [&](PlayerObject* p) {
         const float x = p->getPositionX(), y = p->getPositionY();
         const bool any = p->m_isSpider || p->m_isSideways;           // looks far ahead
         for (int i : cell(x)) {
@@ -521,8 +521,8 @@ void Physics::setThings(int tick, bool button, gdp::Activations const& acts) {
             spot.place = c; spot.by = by;
         }
     };
-    near(m_layer->m_player1);
-    if (m_layer->m_gameState.m_isDualMode) near(m_layer->m_player2);
+    nearby(m_layer->m_player1);
+    if (m_layer->m_gameState.m_isDualMode) nearby(m_layer->m_player2);
     for (auto o : m_now.broken) o->m_isDisabled = o->m_isDisabled2 = true;
 }
 

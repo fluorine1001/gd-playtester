@@ -68,10 +68,28 @@ int main() {
         double last = .5;
         for (double log : {-0.02, -0.1, -0.3, -3.0}) {
             auto o = all({left, with(right, why, log)});
-            CHECK(o.shares[1] < last && o.shares[1] > 0.05, "%s: %f", reasonText(why), o.shares[1]); last = o.shares[1];
-            CHECK(log > -0.05 || (o.why[1] == why && o.why[0] == Reason::None), "%s is given as the reason", reasonText(why));
+            CHECK(o.shares[1] < last && o.shares[1] > 0.03, "%s: %f", reasonText(why), o.shares[1]); last = o.shares[1];
+            const bool finding = why == Reason::Objects || why == Reason::Outside; // these only cost a few tries unless they are strong
+            CHECK(log > (finding ? -1 : -0.05) || (o.why[1] == why && o.why[0] == Reason::None), "%s is given as the reason", reasonText(why));
         }
     }
+    // The easy way is the rule. What people like decides between ways that are about equally hard, however much of it comes together.
+    {
+        auto worst = right;
+        for (Reason why : {Reason::OffBeat, Reason::Danger, Reason::Effort}) worst = with(worst, why, -3);
+        const double liked = all({left, worst}).shares[1];
+        CHECK(std::fabs(liked - 1 / (1 + ChoiceOptions{}.most)) < 0.01, "all dislikes together: %f", liked);
+        const auto harder = way(0, 21, 8);
+        const double p = passChance(harder.d, DifficultyOptions{}.averagePerson * 10 / worst.d.rating);
+        const double taken = all({harder, worst}).shares[1];
+        printf("a disliked way against one that passes in %.0f %% instead of 50 %%: taken by %.0f %%\n", 100 * p, 100 * taken);
+        CHECK(p < 0.4 && taken > 0.6, "the easier way is taken although nothing speaks for it: %f", taken);
+    }
+    {
+        std::vector<Way> crowded(20, way(0, 12, 8)); crowded[0] = left; crowded.push_back(right); // an easy way among hard ones that look like it
+        CHECK(std::fabs(all(crowded).shares[0] - .5) < 0.02, "hard copies do not count against the easy way: %f", all(crowded).shares[0]);
+    }
+    CHECK(all({unseen(way(1, 24, 8), 0), left}).shares[0] > 1.5 * all({unseen(way(9, 24, 8), 0), left}).shares[0], "what is next to a known way is found by accident");
     auto same = all({left, with(left, Reason::OffBeat, -1)});
     CHECK(std::fabs(same.shares[0] - .5) < 1e-6, "where the ways do not part nothing is chosen: %f", same.shares[0]);
     double last = 0;
@@ -88,20 +106,20 @@ int main() {
 
     // The integral against going through all sets of known ways.
     {
-        std::vector<Way> const ways = {unseen(way(0, 27, 8), 0.4), unseen(way(60, 24, 2), 0.7), way(120, 22, 4)};
+        std::vector<Way> const ways = {unseen(way(0, 27, 8), 0.04), unseen(way(60, 26, 2), 0.1), way(120, 25, 4)};
         std::vector<RatedPlay> plays; for (auto const& w : ways) plays.push_back({&w.g, &w.d, &w.m});
         const auto w = compare(plays, {1, 1, 1}); const auto o = combine(plays, w);
         double p[3], sum[3] = {}, total = 0;
         for (int i = 0; i < 3; ++i) p[i] = passChance(ways[i].d, DifficultyOptions{}.averagePerson * 10 / o.rating);
         for (int i = 0; i < 3; ++i) for (int set = 0; set < 8; ++set) if (set >> i & 1) {
-            const double tries = -std::log2(p[i]), f = tries - std::floor(tries);
+            const double level = -std::log2(p[i]), f = level - std::floor(level), a = ChoiceOptions{}.favour();
             double chance = 1, weights = 0;
             for (int j = 0; j < 3; ++j) {
-                auto k = [&](double level) { return 1 - std::pow(1 - w.seen[j], std::pow(2, level)); };
-                const double known = k(std::floor(tries)) * (1 - f) + k(std::floor(tries) + 1) * f;
-                chance *= set >> j & 1 ? known : 1 - known; weights += set >> j & 1 ? p[j] * p[j] : 0;
+                auto k = [&](double l) { return 1 - 1 / (1 - ChoiceOptions{}.tries / 2 * std::pow(2, l) * std::log(1 - std::min(w.seen[j], 1 - 1e-9))); };
+                const double known = k(std::floor(level)) * (1 - f) + k(std::floor(level) + 1) * f;
+                chance *= set >> j & 1 ? known : 1 - known; weights += set >> j & 1 ? std::pow(p[j], a) : 0;
             }
-            sum[i] += chance * p[i] * p[i] / weights; total += chance * p[i] * p[i] / weights;
+            sum[i] += chance * std::pow(p[i], a) / weights; total += chance * std::pow(p[i], a) / weights;
         }
         for (int i = 0; i < 3; ++i) CHECK(std::fabs(sum[i] / total - o.shares[i]) < 0.01, "way %d: %f by hand, %f", i, sum[i] / total, o.shares[i]);
     }

@@ -286,34 +286,45 @@ to see it alone. The box in front of a type decides whether it takes part; all o
 first row switches all at once.
 
 The plain mean of the types would be wrong. Many of them differ by a hair, and nobody takes the one that is far harder
-than the rest, or one that nobody sees. So a type counts by the chance that a player takes it. Among the ways a player
-knows, each is taken in proportion to
+than the rest, or one that nobody sees. So a type counts by the chance that a player ends up with it. **The easy way is the
+rule.** A harder one is only taken if the easy one is hard to find, or if both are about equally hard. These are two
+questions, and each has reasons of its own.
 
-    u_i · p_i² · m_i
+**Does the player find the way?** One try shows a way with the chance *seen*, the product of
 
-and which ways a player knows is chance too. The share is the mean over all sets of known ways (choice sets, Manski 1977),
-as one integral, see `src/core/Overall.cpp`.
+| | Factor | Based on |
+| --- | --- | --- |
+| It is easy to miss | whether the least visible click of this way was seen coming (as in Readability) | |
+| It leaves out an orb, pad or portal that other ways use | 1 - 0.5 · seen · exp(-(distance / 2 blocks)²) | objects lead players; the size is assumed |
+| It leaves the structures (flying modes) | 0.8 per second with nothing above or nothing below for a screen | assumed |
+
+A slip on one way shows another one next to it: at least 0.003^(1 - s · exp(-d)) with *s* of the other way and *d* the blocks
+between them where they are furthest apart. *seen* is taken against the clearest way that works at least once in some 100 tries. After n
+tries 1 - 1 / (1 - n · ln(1 - seen)) of the players know the way: people differ in what they notice, so some take
+long (a mixture of exponentials). n = 15 / p of the way the player is on (assumed), so whoever is stuck finds the others.
+The share is the mean over all sets of known ways (choice sets, Manski 1977), as one integral, see `src/core/Overall.cpp`.
+
+**Which of the known ways do they take?** Each in proportion to
+
+    u_i · p_i^7 · m_i
 
 | | Meaning | Based on |
 | --- | --- | --- |
-| p | chance to pass with this type, for a player who passes the part in half of the attempts (see the pass rate setting) | of two options that win 70 % and 30 % of the time, people with practice take the better one in 79-87 % of the cases ([1](https://pmc.ncbi.nlm.nih.gov/articles/PMC5776328), [2](https://doi.org/10.3758/s13421-012-0268-3)). That is an exponent of 1.6-2.2 |
-| u | uniqueness of the path, 1 / sum_j exp(-d_ij). Ten near copies count like one | path size in models of route choice (Ben-Akiva & Bierlaire 1999), likeness: Shepard 1987. d: mean distance between two paths, in blocks |
-| known | 1 - (1 - seen)^tries. seen: whether the least visible click of this way was seen coming (as in Readability), compared with the clearest way that works at least once in some 100 tries. tries = 1 / p of the way the player is on, so whoever is stuck finds the others sooner | |
-| m | product of the factors below | |
+| p | chance to pass with this type, for a player who passes the part in half of the attempts (see the pass rate setting) | People [prefer the movement with the higher expected gain](https://www.psychologicalscience.org/journals/psychological-science/j.1467-9280.2006.01816.x/), close to the best choice, and more so [with feedback and long training](https://research.aston.ac.uk/en/publications/a-re-examination-of-probability-matching-and-rational-choice/). The exponent is not from there: it is the chance that a way did best in n tries of each, π / √6 · √n, with n = 30 (assumed). In the laboratory single choices between options that win 70 % and 30 % of the time are weaker, 1.6-2.2 ([1](https://pmc.ncbi.nlm.nih.gov/articles/PMC5776328), [2](https://doi.org/10.3758/s13421-012-0268-3)); here it is about the way a player settles on |
+| m | what people like or dislike about a way that works as well as another one. **All of it together makes a way at most 3 times as likely as another**, as much as a difference of 17 % in p | between tasks with the same outcome 61-73 % of the choices go to the one that takes less effort ([PMC2970648](https://pmc.ncbi.nlm.nih.gov/articles/PMC2970648)), 1.6-2.7 to 1 |
+| u | uniqueness of the path, 1 / sum_j exp(-d_ij) · min(1, weight_j / weight_i). Ten near copies count like one, and hard copies do not count against an easy way | path size in models of route choice (Ben-Akiva & Bierlaire 1999), without the ways nobody takes ([Duncan et al. 2020](https://eprints.whiterose.ac.uk/id/eprint/156992/)); likeness: Shepard 1987. d: mean distance between two paths, in blocks |
 
-An easy way can still be an unlikely one. These factors put a number on it:
+What goes into m:
 
 | Reason | Factor | Based on |
 | --- | --- | --- |
 | Clicks off the beat | per click (0.85 + 0.15 · fit / fit of a random click), so clicks on a note make a way likelier | 15 % of the clicks are led by the music: assumed |
-| Leaves out an orb, pad or portal that other ways use | 1 - 0.5 · seen · exp(-(distance / 2 blocks)²) | objects lead players; the size is assumed |
 | Runs close to spikes | 0.8 per half second right next to them, fading with exp(-distance / half a block) | people pick the side with more room around an obstacle, even on a longer path ([PMC8316463](https://pmc.ncbi.nlm.nih.gov/articles/PMC8316463/)); the size is assumed |
-| Leaves the structures (flying modes) | 0.8 per second with nothing above or nothing below for a screen | assumed |
 | More clicks | 0.9 per click, 0.8 for one that does nothing | people prefer the movement that costs less effort ([PMC3704797](https://pmc.ncbi.nlm.nih.gov/articles/PMC3704797/)); the size is assumed |
 
-Only moments at which the ways part count, and only against the mean of all ways. No reason alone makes a way more than
-about ten times as likely as another. The window shows for each type how many players take it and what holds it back most.
-**No data on which ways players really take went into this.** The directions are plausible, the sizes are not measured.
+Only moments at which the ways part count. The window shows for each type how many players take it and what holds it back
+most. **No data on which ways players really take went into this.** The directions are plausible, the sizes are not
+measured. Left out: ways known from videos of other players, and habits from other levels.
 
 * **Difficulty**: the least skill at which sum(share · p) reaches the pass rate. A much harder extra way hardly changes
   it, an easier one lowers it.

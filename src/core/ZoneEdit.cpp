@@ -516,6 +516,7 @@ bool ZoneEdit::marquee(Bounds& area) const {
 
 Point ZoneEdit::mark(bool end) const {
     if (end ? part.end.has_value() : part.start.has_value()) return end ? Point{part.end->x, part.end->y} : Point{part.start->x, part.start->y + kGroundY};
+    if (!end && atLevelStart()) return {levelStart->x, levelStart->y + kGroundY};
     if (route.empty()) return {0, 105};
     const Place p = exactly(route, end ? part.to : part.from);
     return {p.x, p.y};
@@ -620,7 +621,7 @@ void ZoneEdit::setStart(std::optional<StartAt> start) {
     part.start = std::move(start);
     if (part.start) part.spare.reset();
     if (part.start) { if (const int i = indexOf(route, *part.start); i >= 0) part.from = exactly(route, i, mark(false)).percent; }
-    else part.from = 0;
+    else part.from = begin;
     commit(before);
 }
 
@@ -635,6 +636,7 @@ void ZoneEdit::clearMark() {
 StartAt ZoneEdit::startNow() const {
     if (part.spare) return *part.spare;
     if (part.start) return *part.start;
+    if (atLevelStart()) return *levelStart;
     if (route.empty()) return {};
     const Place p = exactly(route, part.from);
     StartAt s = startFrom(route, atPercent(route, part.from));
@@ -683,7 +685,7 @@ void ZoneEdit::switchStart() {
     const Shot before{zones, part};
     part.spare = part.start;
     part.start = other;
-    part.from = 0;
+    part.from = begin;
     if (other) if (const int i = indexOf(route, *other); i >= 0) part.from = exactly(route, i, mark(false)).percent;
     commit(before);
 }

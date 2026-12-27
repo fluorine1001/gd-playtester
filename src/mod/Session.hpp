@@ -55,7 +55,9 @@ public:
     // --- called by the area editor ---
     bool searchAgain();                   // with the same scan, after the areas have changed; false if there is none
     gdp::Route route(PlayLayer* layer) const; // as far as the player has got, then along the portals
-    gdp::Part part() const { return {m_startAt, m_endAt, m_startPercent, m_endPercent, m_spareStart}; }
+    gdp::Part part(PlayLayer* layer) const;
+    std::optional<StartAt> levelStart(PlayLayer* layer) const; // the start position that is in the level itself
+    float levelStartPercent(PlayLayer* layer) const;           // where a play begins if nothing is chosen here
     void setPart(PlayLayer* layer, gdp::Part const& part);
     void setStartPercent(PlayLayer* layer, gdp::Route const& route, float percent); // like typing it in the editor
     bool readObject(GameObject* obj, gdp::Object& out) const; // false: cannot affect the player
@@ -64,7 +66,7 @@ public:
     // --- called by the hooks ---
     void levelOpened();
     void levelClosed();
-    void levelReset();
+    void levelReset(PlayLayer* layer);
     void beforeStep(PlayLayer* layer);
     void afterCommands(PlayLayer* layer);
     bool holdsBack(GameObject* trigger) const; // scans decide themselves when triggers go off
@@ -103,7 +105,8 @@ public:
     double seconds = 0;
     std::string message;                  // one line about the last analysis
     std::vector<std::string> notes;       // things in the part that are not simulated
-    float startPercent() const { return m_startPercent; }
+    float startPercent(PlayLayer* layer) const; // where the next analysis begins: the chosen start, a checkpoint, the level's start position
+    float percentNow(PlayLayer* layer) const;   // of the whole level, also when the play began in the middle
     float endPercent() const { return m_endPercent; }
 
 private:
@@ -172,6 +175,11 @@ private:
     bool m_wasLeft = false, m_wasSideways = false;
     std::vector<float> m_percent;         // level percentage at every step of the section
     float m_startPercent = 0, m_endPercent = 100;
+    double m_late = 0;                    // seconds that the clock of the game lacks after a start in the middle
+    static CheckpointObject* lastCheckpoint(PlayLayer* layer);
+    static double timeOf(PlayLayer* layer, StartPosObject* start);
+    static float percentOf(PlayLayer* layer, double time, float x);
+    double timeNow(PlayLayer* layer) const;
     std::vector<gdp::Player> m_flight;    // the player during the plain scan
     int m_tick = 0, m_extra = 0;
     bool m_waiting = false, m_ownInput = false, m_savedClickBetween = false;

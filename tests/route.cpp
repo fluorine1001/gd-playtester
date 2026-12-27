@@ -131,6 +131,20 @@ int main() {
         e.followRoute(); CHECK(e.part.start->mode == Mode::Ship && e.part.start->speed == 1 && e.part.start->x == 900 && !e.part.start->own, "follows the level");
         e.switchStart(); e.changeStart([](StartAt& s) { s.mini = true; }); CHECK(!e.part.start && e.part.spare->mini, "changed while off");
     }
+    { // an attempt from the middle: the way before it is filled in
+        Route all = walked({}, 3000), late(all.begin() + 100, all.begin() + 200), none;
+        lead(late, all); CHECK(late.size() == 200 && late[0].percent == 0 && late[150].x == all[150].x, "%zu", late.size());
+        lead(none, all); CHECK(none.size() == all.size(), "nothing flown");
+    }
+    { // the level has a start position of its own: that is where it starts, not at 0
+        ZoneEdit e; e.route = walked({}, 3000); e.choose(Tool::Section);
+        StartAt own; own.x = 900; own.y = 45; own.mode = Mode::Wave; e.levelStart = own; e.begin = e.part.from = 30;
+        CHECK(e.mark(false) == (Point{900, 135}) && e.startNow() == own, "shown");
+        e.placeAt(50); CHECK(close(e.part.start->x, 1500, .01f), "percent of the whole level: %f", e.part.start->x);
+        e.clearMark(); CHECK(!e.part.start && e.part.from == 30 && e.startNow() == own, "back to it");
+        e.placeAt(0); CHECK(e.part.start->x == 0 && e.part.from == 0, "the beginning can still be chosen");
+        e.switchStart(); CHECK(e.part.from == 30, "disabled");
+    }
     { // mirrored
         auto m = sign(Kind::Decoration, 600, 105); m.mirror = 1; auto n = m; n.mirror = 0; n.what.x = 900;
         auto r = walked({m, n}, 2000); CHECK(!startFrom(r, atPercent(r, 20)).mirror && startFrom(r, atPercent(r, 40)).mirror && !startFrom(r, atPercent(r, 60)).mirror, "mirror portals");

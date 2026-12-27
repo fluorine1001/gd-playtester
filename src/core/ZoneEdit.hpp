@@ -28,6 +28,8 @@ public:
 
     // The start and the end of the part that is analysed, with the section tool.
     Part part;
+    float begin = 0;                    // where the game starts if no start is chosen
+    std::optional<StartAt> levelStart;  // the start position of the level itself, if that is there
     Route route;                        // to know which moment a place stands for
     bool placingEnd = false;            // what a click on a free place sets
 
@@ -115,6 +117,7 @@ private:
     void commit(Shot before);
     bool onMark(Point p, bool end) const;
     void putMark(Point at, bool snap);
+    bool atLevelStart() const { return !part.start && levelStart && part.from == begin; }
     bool selected(int i) const;
     void select(int i);
     int zoneAt(Point p, int below) const;

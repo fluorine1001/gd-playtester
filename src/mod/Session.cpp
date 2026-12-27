@@ -285,10 +285,75 @@ void Session::levelOpened() {
     joinWorker();
     m_prover.reset(); m_flights.clear(); m_job.reset(); m_watch.clear(); m_startAt.reset(); m_spareStart.reset(); m_endAt.reset(); m_trip.clear(); m_farthest.clear(); m_startObject = m_ownStart = nullptr; m_ownTest = false; m_flown.clear(); attempt.reset(); m_moving.clear(); m_sources.clear(); m_runs.clear(); m_turns.clear(); m_flight.clear(); m_percent.clear();
     groups.clear(); groupsChanged(); notes.clear(); message.clear(); showOverall = true;
-    phase = Phase::Idle; m_waiting = false; selected = 0; m_startPercent = 0; m_endPercent = 100; m_tick = 0; complete = coarse = false;
+    phase = Phase::Idle; m_waiting = false; selected = 0; m_startPercent = 0; m_endPercent = 100; m_late = 0; m_tick = 0; complete = coarse = false;
 }
 void Session::levelClosed() { levelOpened(); }
-void Session::levelReset() { m_lost = m_locked = false; m_tick = 0; m_extra = 0; m_waiting = false; }
+void Session::levelReset(PlayLayer* layer) {
+    m_lost = m_locked = false; m_tick = 0; m_extra = 0; m_waiting = false;
+    if (Mark::busy || lastCheckpoint(layer)) return; // it goes on in the same flight
+    // From a start position the clock of the game may begin at 0, although the place lies later in the level.
+    m_late = layer->m_startPosObject && layer->m_gameState.m_levelTime < .05 ? timeOf(layer, layer->m_startPosObject) : 0;
+}
+
+// ---- percentages: always of the whole level, wherever the play began ------------------------------------
+
+CheckpointObject* Session::lastCheckpoint(PlayLayer* layer) {
+    if (!layer->m_isPracticeMode || !layer->m_checkpointArray || !layer->m_checkpointArray->count()) return nullptr;
+    return static_cast<CheckpointObject*>(layer->m_checkpointArray->lastObject());
+}
+
+// When the player comes to a start position, coming from the beginning of the level.
+double Session::timeOf(PlayLayer* layer, StartPosObject* start) {
+    if (start->getPositionX() <= 0) return 0;
+    auto settings = start->m_startSettings;
+    return std::max(0.f, layer->timeForPos(start->getPosition(), settings ? settings->m_targetOrder : 0, settings ? settings->m_targetChannel : 0, false, 0));
+}
+
+double Session::timeNow(PlayLayer* layer) const { return layer->m_gameState.m_levelTime + m_late; }
+
+// Levels that were verified in 2.2 count time, others the distance.
+float Session::percentOf(PlayLayer* layer, double time, float x) {
+    const double all = layer->m_level->m_timestamp > 0 ? layer->m_level->m_timestamp / (double)gdp::kTps : layer->m_levelLength;
+    return all > 0 ? (float)std::clamp((layer->m_level->m_timestamp > 0 ? time : x) / all * 100, 0., 100.) : 0;
+}
+
+float Session::percentNow(PlayLayer* layer) const {
+    if (m_late <= 0 || layer->m_level->m_timestamp <= 0) return layer->getCurrentPercent();
+    return std::clamp(layer->getCurrentPercent() + (float)(m_late * gdp::kTps / layer->m_level->m_timestamp * 100), 0.f, 100.f);
+}
+
+float Session::startPercent(PlayLayer* layer) const {
+    if (m_startAt) return m_startPercent;
+    if (auto point = lastCheckpoint(layer)) return percentOf(layer, point->m_gameState.m_levelTime + m_late, point->m_player1Checkpoint ? point->m_player1Checkpoint->m_position.x : 0);
+    if (auto start = layer->m_startPosObject) return percentOf(layer, timeOf(layer, start), start->getPositionX());
+    return 0;
+}
+
+std::optional<StartAt> Session::levelStart(PlayLayer* layer) const {
+    auto object = m_startAt ? m_ownStart.data() : layer->m_startPosObject;
+    if (!object || !object->m_startSettings) return {};
+    auto settings = object->m_startSettings;
+    StartAt at;
+    at.x = object->getPositionX(); at.y = object->getPositionY() - gdp::kGroundY;
+    static constexpr gdp::Mode modes[] = {gdp::Mode::Cube, gdp::Mode::Ship, gdp::Mode::Ball, gdp::Mode::Ufo, gdp::Mode::Wave, gdp::Mode::Robot, gdp::Mode::Spider, gdp::Mode::Swing};
+    at.mode = modes[std::clamp(settings->m_startMode, 0, 7)];
+    for (int i = 0; i < 5; ++i) if (kSpeeds[i] == settings->m_startSpeed) at.speed = i;
+    at.mini = settings->m_startMini; at.dual = settings->m_startDual; at.flipped = settings->m_isFlipped;
+    at.reverse = settings->m_reverseGameplay; at.sideways = settings->m_rotateGameplay; at.mirror = settings->m_mirrorMode;
+    at.order = settings->m_targetOrder; at.channel = settings->m_targetChannel; at.resetCamera = settings->m_resetCamera;
+#if GEODE_COMP_GD_VERSION >= 22090
+    at.freeMode = settings->m_freeMode; at.yVelocity = settings->m_yVelocity;
+#endif
+    return at;
+}
+
+float Session::levelStartPercent(PlayLayer* layer) const {
+    if (!m_startAt) return startPercent(layer);
+    auto object = m_ownStart.data();
+    return object ? percentOf(layer, timeOf(layer, object), object->getPositionX()) : 0;
+}
+
+gdp::Part Session::part(PlayLayer* layer) const { return {m_startAt, m_endAt, startPercent(layer), m_endPercent, m_spareStart}; }
 
 bool Session::setStart(PlayLayer* layer, std::string& error) {
     if (layer->m_player1->m_isDead) { error = "The player is dead. Resume and try again."; return false; }
@@ -296,7 +361,7 @@ bool Session::setStart(PlayLayer* layer, std::string& error) {
     if (!layer->m_isPracticeMode) layer->togglePracticeMode(true);
     setStartAt(layer, {});
     layer->markCheckpoint(); // the game itself restores this state for every scan and replay
-    m_startPercent = layer->getCurrentPercent();
+    m_startPercent = percentNow(layer);
     if (m_endPercent <= m_startPercent && !m_endAt) m_endPercent = 100;
     return true;
 }
@@ -349,12 +414,13 @@ void Session::setStartAt(PlayLayer* layer, std::optional<StartAt> const& at) {
         m_startObject = object;
         m_startPercent = layer->m_levelLength > 0 ? std::clamp(at->x / layer->m_levelLength * 100, 0.f, 100.f) : 0;
         if (m_endPercent <= m_startPercent && !m_endAt) m_endPercent = 100;
-    } else m_startPercent = 0;
+    }
     if (layer->m_startPosObject != m_startObject.data()) {
         if (m_startObject) m_startObject->retain();
         if (layer->m_startPosObject) layer->m_startPosObject->release();
         layer->m_startPosObject = m_startObject.data();
     }
+    if (!at) m_startPercent = startPercent(layer);
     layer->m_isTestMode = at.has_value() || m_ownTest; // nothing from here counts as progress
     layer->updateTestModeLabel();
 }
@@ -397,13 +463,13 @@ void Session::nextCheck() {
 
 bool Session::ready(PlayLayer* layer, std::string& error) const {
     if (layer->m_isPlatformer) { error = "Platformer levels are not supported."; return false; }
-    if (m_endAt ? gdp::passesUntil(route(layer), part()) < 1 : m_endPercent <= m_startPercent + 0.05f) { error = "The end must come after the start."; return false; }
+    if (m_endAt ? gdp::passesUntil(route(layer), part(layer)) < 1 : m_endPercent <= startPercent(layer) + 0.05f) { error = "The end must come after the start."; return false; }
     return true;
 }
 
 bool Session::analyze(PlayLayer* layer, std::string& error) {
     if (!ready(layer, error)) return false;
-    m_endPasses = gdp::passesUntil(route(layer), part());
+    m_endPasses = gdp::passesUntil(route(layer), part(layer));
     joinWorker();
     m_prover.reset(); m_flights.clear();
     m_job = std::make_shared<Job>();
@@ -463,10 +529,10 @@ void Session::captureStart(PlayLayer* layer) {
     ph.gravity[s.p1.speed] = (float)p->m_gravity;
     ph.xSpeed[s.p1.speed] = (float)(p->m_playerSpeed * p->m_speedMultiplier);
     ph.hangs = !layer->m_levelSettings->m_fixGravityBug;
-    m_startPercent = layer->getCurrentPercent();
-    m_job->rating.startTime = layer->m_gameState.m_levelTime;
+    m_startPercent = percentNow(layer);
+    m_job->rating.startTime = timeNow(layer);
     m_job->song = songFile(layer->m_level);
-    m_job->songStart = layer->m_gameState.m_levelTime + layer->m_levelSettings->m_songOffset;
+    m_job->songStart = timeNow(layer) + layer->m_levelSettings->m_songOffset;
 }
 
 void Session::collectObjects(PlayLayer* layer) {
@@ -760,7 +826,7 @@ void Session::beforeStep(PlayLayer* layer) {
             return;
         }
         m_watch.step(layer);
-        const float percent = layer->getCurrentPercent();
+        const float percent = percentNow(layer);
         m_percent.push_back(percent);
         m_flight.push_back(readPlayer(layer, layer->m_player1, false));
         auto const& p = m_flight.back();
@@ -891,7 +957,7 @@ bool Session::playerDied(PlayLayer* layer, GameObject* killer) {
         m_prover->died(seen, known ? &shape : nullptr);
         auto const& r = m_prover->result(play);
         std::string note = fmt::format("play {} died at flight {}, step {}, {:.3f}%, player at {:.2f} {:.2f}, {:.2f} units off the search", play + 1, r.flights, r.diedAt,
-            layer->getCurrentPercent(), layer->m_player1->m_position.x, layer->m_player1->m_position.y, r.drift);
+            percentNow(layer), layer->m_player1->m_position.x, layer->m_player1->m_position.y, r.drift);
         if (killer) note += fmt::format(", killed by id {} uid {} type {} at {:.2f} {:.2f}", (int)killer->m_objectID, (int)killer->m_uniqueID, (int)killer->m_objectType, (double)killer->m_positionX, (double)killer->m_positionY);
         if (known) note += fmt::format(", box {:.2f} {:.2f} {:.2f} {:.2f} radius {:.2f}", shape.x, shape.y, shape.w, shape.h, shape.radius);
         keepFlight(std::move(note));
@@ -901,7 +967,7 @@ bool Session::playerDied(PlayLayer* layer, GameObject* killer) {
     if (!current()) { finish(layer); return true; }
     auto& g = *current();
     g.check = RatedGroup::Check::Died;
-    g.checkPercent = layer->getCurrentPercent();
+    g.checkPercent = percentNow(layer);
     if (phase == Phase::Checking && selected + 1 < (int)groups.size()) {
         nextCheck();
     } else {
@@ -1266,22 +1332,29 @@ bool Session::readObject(GameObject* obj, gdp::Object& o) const { return readSha
 // Where the player has been, to know which moment a place stands for.
 void Session::record(PlayLayer* layer) {
     if (++m_steps % 4 || layer->m_player1->m_isDead) return;
-    const double now = layer->m_gameState.m_levelTime;
+    const double now = timeNow(layer);
     if (!m_trip.empty() && m_trip.back().time >= now) { // back at the beginning or at a checkpoint
         if (m_farthest.empty() || m_trip.back().time > m_farthest.back().time) m_farthest = m_trip;
         while (!m_trip.empty() && m_trip.back().time >= now) m_trip.pop_back();
     }
-    if (now - (m_trip.empty() ? 0 : m_trip.back().time) > .25) return; // started somewhere else: something would be missing
+    if (!m_trip.empty() && now - m_trip.back().time > .25) { // started somewhere else
+        if (m_farthest.empty() || m_trip.back().time > m_farthest.back().time) m_farthest = m_trip;
+        m_trip.clear();
+    }
     auto place = placeOf(readPlayer(layer, layer->m_player1, false));
-    place.time = now; place.percent = layer->getCurrentPercent();
+    place.time = now; place.percent = percentNow(layer);
     place.dual = layer->m_gameState.m_isDualMode; place.flown = true; place.lost = m_lost;
     m_trip.push_back(place);
 }
 
 gdp::Route Session::route(PlayLayer* layer) const {
     const bool current = m_farthest.empty() || (!m_trip.empty() && m_trip.back().time >= m_farthest.back().time);
-    gdp::Route route = current ? m_trip : m_farthest;
-    if (route.empty()) {
+    gdp::Route route = current ? m_trip : m_farthest, head;
+    if (route.empty() || route.front().time > .25) { // what comes before a start in the middle
+        head = current ? m_farthest : m_trip;
+        if (!head.empty() && head.front().time > .25) head.clear();
+    }
+    if (route.empty() || (route.front().time > .25 && head.empty())) {
         auto settings = layer->m_levelSettings;
         gdp::Place first;
         first.x = 0; first.y = gdp::kGroundY + 15;
@@ -1289,7 +1362,7 @@ gdp::Route Session::route(PlayLayer* layer) const {
         for (int i = 0; i < 5; ++i) if (kSpeeds[i] == settings->m_startSpeed) first.speed = (uint8_t)i;
         first.mini = settings->m_startMini; first.dual = settings->m_startDual; first.flipped = settings->m_isFlipped;
         first.left = settings->m_reverseGameplay; first.sideways = settings->m_rotateGameplay;
-        route.push_back(first);
+        head.push_back(first);
     }
     std::vector<gdp::Sign> signs;
     for (auto obj : CCArrayExt<GameObject*>(layer->m_objects)) {
@@ -1323,6 +1396,10 @@ gdp::Route Session::route(PlayLayer* layer) const {
     gdp::Journey journey;
     journey.length = layer->m_levelLength;
     if (layer->m_level->m_timestamp > 0) journey.seconds = layer->m_level->m_timestamp / (double)gdp::kTps;
+    if (!head.empty()) {
+        gdp::walk(head, signs, journey);
+        gdp::lead(route, head);
+    }
     gdp::walk(route, signs, journey);
     return route;
 }
@@ -1340,7 +1417,7 @@ void Session::setStartPercent(PlayLayer* layer, gdp::Route const& route, float p
     if (phase != Phase::Idle || route.empty()) return;
     gdp::ZoneEdit edit;
     edit.route = route;
-    edit.part = part();
+    edit.part = part(layer);
     const float x = gdp::exactly(route, percent).x;
     for (auto obj : CCArrayExt<GameObject*>(layer->m_objects)) { // what there is to stand on
         gdp::Object o;

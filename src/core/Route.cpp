@@ -49,6 +49,12 @@ int familyOf(Kind k) {
 }
 } // namespace
 
+void lead(Route& route, Route const& head) {
+    auto end = head.end();
+    if (!route.empty()) end = std::find_if(head.begin(), end, [&](Place const& p) { return p.time >= route.front().time; });
+    route.insert(route.begin(), head.begin(), end);
+}
+
 void walk(Route& route, std::vector<Sign> const& signs, Journey const& journey) {
     if (route.empty()) route.push_back({});
     // By column and by row, so that long levels do not take long.

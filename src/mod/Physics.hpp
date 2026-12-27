@@ -274,5 +274,6 @@ private:
         std::vector<char> spent; std::vector<std::pair<GameObject*, int>> gone; std::vector<unsigned> held; cocos2d::CCPoint ground[2]; bool performance, visible[2]; gdp::Mode mode[2]; bool mini[2];
     } m_before;
     std::string m_report; int m_wrong = 0, m_compared = 0, m_cut = 0, m_flights = 0, m_marked = 0, m_longer = 0, m_repeated = 0, m_unlike = 0, m_worlds = 0; bool m_faulty = false; long long m_flownSteps = 0; double m_loadTime = 0, m_placeTime = 0, m_playerTime = 0, m_storeTime = 0, m_placed = 0, m_parts[4] = {}; int m_timed = 0; bool m_timing = false; double m_checkTime = 0, m_flightTime = 0;
+    double m_openTime = 0, m_shutTime = 0; int m_turns = 0; std::chrono::steady_clock::time_point m_began; // of `serveFor`
     std::map<std::string, int> m_others;
 };

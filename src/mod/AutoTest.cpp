@@ -1,12 +1,14 @@
 // Runs analyses without anybody at the screen, to try the mod on real levels. Off unless the environment variable
 // GDP_AUTOTEST names a text file with one analysis per line:
 //
-//     level-id  from-percent  to-percent  [seconds | every [states] | regions [check]]
+//     level-id  from-percent  to-percent  [profile]  [seconds | every [states] | regions [check]]
 //
 // The level is downloaded by the game as usual. With a number of seconds the analysis is stopped after them, as with the button; else it takes as long as it takes.
 // With "regions" only the regions that get through are worked out, see gdp::regions; "check" asks
-// the game about every range that has been looked up, too. With "every" all plays are counted instead, see gdp::every, up to so many states at one step. What
+// the game about every range that has been looked up, too. With "every" all plays are counted instead, see gdp::every, up to so many states at one step.
+// "profile" adds which functions the time goes to, see Profile.hpp. What
 // happens is written to the same file name with ".log" added; its last line is "done".
+#include "Profile.hpp"
 #include "Session.hpp"
 #include <cstdlib>
 #include <deque>
@@ -18,7 +20,7 @@ using namespace geode::prelude;
 namespace {
 class AutoTest : public CCNode, public LevelDownloadDelegate {
     using Clock = std::chrono::steady_clock;
-    struct Task { int level = 0; float from = 0, to = 100; double limit = 0; int every = 0; };
+    struct Task { int level = 0; float from = 0, to = 100; double limit = 0; int every = 0; bool profile = false; };
     enum class State { Next, Loading, Opening, Running, Leaving, Done } m_state = State::Next;
     std::deque<Task> m_tasks;
     std::ofstream m_log;
@@ -66,6 +68,7 @@ class AutoTest : public CCNode, public LevelDownloadDelegate {
     void results(PlayLayer*) {
         auto& s = Session::get();
         say(fmt::format("result: {} ways, {}{}, search {:.2f} s, {}", s.groups.size(), s.complete ? "all of them" : "maybe not all", s.coarse ? ", coarse" : "", s.seconds, s.message));
+        if (m_tasks.front().profile) say("profile: " + profile::stop());
         say("game physics: " + s.physics());
         for (auto const& note : s.notes) say("note: " + note);
         for (auto const& g : s.groups) say(fmt::format("way: {} clicks, {} steps, rating {:.1f}, {}", g.play.clicks, g.play.steps, g.difficulty.rating, g.check == RatedGroup::Check::Passed ? "played through" : "found"));
@@ -81,7 +84,7 @@ public:
         std::ifstream in(file);
         for (std::string line; std::getline(in, line);) {
             std::istringstream words(line); Task t;
-            if (words >> t.level) { words >> t.from >> t.to; if (std::string what; words >> what) { if (what == "regions") { t.every = -1; if (words >> what && what == "check") t.every = -2; } else if (what == "every") { t.every = 50'000; words >> t.every; } else t.limit = std::atof(what.c_str()); } node->m_tasks.push_back(t); }
+            if (words >> t.level) { words >> t.from >> t.to; if (std::string what; words >> what && (what != "profile" || ((t.profile = true) && words >> what))) { if (what == "regions") { t.every = -1; if (words >> what && what == "check") t.every = -2; } else if (what == "every") { t.every = 50'000; words >> t.every; } else t.limit = std::atof(what.c_str()); } node->m_tasks.push_back(t); }
         }
         node->m_log.open(file + ".log");
         node->say(fmt::format("{} analyses, {}", node->m_tasks.size(), GEODE_GD_VERSION_STRING));
@@ -114,11 +117,12 @@ public:
                 std::string error;
                 m_stopped = false; m_phase = Session::Phase::Idle;
                 if (!s.analyze(layer, error)) { say("cannot analyse: " + error); go(State::Leaving); return; }
+                if (t.profile) profile::start();
                 go(State::Running);
                 return;
             }
             case State::Running: {
-                if (!layer) { skip("the level has closed"); return; }
+                if (!layer) { profile::stop(); skip("the level has closed"); return; }
                 if (s.phase != m_phase || Clock::now() - m_said > std::chrono::seconds(5)) {
                     m_phase = s.phase; m_said = Clock::now();
                     say(fmt::format("{} {:.1f} %{}", nameOf(s.phase), s.progress() * 100, s.searching().empty() ? "" : ", " + s.searching()));

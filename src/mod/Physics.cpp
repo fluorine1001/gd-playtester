@@ -1,4 +1,5 @@
 #include "Physics.hpp"
+#include "Profile.hpp"
 #include <algorithm>
 #include <bit>
 #include <cmath>
@@ -1509,9 +1510,17 @@ void Physics::flown(double seconds, std::string const& problem) {
 
 void Physics::serveFor(std::chrono::microseconds time) {
     if (closed()) return;
+    using Clock = std::chrono::steady_clock;
+    const auto begin = Clock::now();
+    if (!m_turns++) m_began = begin;
+    profile::busy = true;
     open();
-    serve(std::chrono::steady_clock::now() + time);
+    const auto opened = Clock::now();
+    serve(opened + time);
+    const auto served = Clock::now();
     shut();
+    profile::busy = false;
+    m_openTime += std::chrono::duration<double>(opened - begin).count(); m_shutTime += std::chrono::duration<double>(Clock::now() - served).count();
 }
 
 // ---- checking ----------------------------------------------------------------------------------------
@@ -1592,6 +1601,8 @@ std::string Physics::summary() const {
         (m_loadTime + m_placeTime + m_playerTime + m_storeTime) * 1e6 / std::max(1, m_timed), m_loadTime * 1e6 / std::max(1, m_timed), m_placeTime * 1e6 / std::max(1, m_timed), m_playerTime * 1e6 / std::max(1, m_timed), m_storeTime * 1e6 / std::max(1, m_timed));
     const double each = 1e6 / std::max(1, m_timed);
     out += fmt::format("; the player: {:.2f} before moving, {:.2f} moving, {:.2f} collisions, {:.2f} after", m_parts[0] * each, m_parts[1] * each, m_parts[2] * each, m_parts[3] * each);
+    if (m_turns) out += fmt::format("; of {:.2f} s in {} turns: {:.2f} for steps, {:.2f} waiting for the search, {:.2f} to take the level over, {:.2f} to give it back, {:.2f} for flights", std::chrono::duration<double>(std::chrono::steady_clock::now() - m_began).count(),
+        m_turns, busy(), idle(), m_openTime, m_shutTime, m_flightTime);
     out += m_report;
     if (!m_others.empty()) { out += "; also different:"; for (auto const& [name, n] : m_others) out += fmt::format(" {} {}x", name, n); }
     return out;

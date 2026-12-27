@@ -170,10 +170,13 @@ void Game::serve(std::chrono::steady_clock::time_point until) {
     m_stuck = false;
     while (!m_closed) {
         if (m_works.empty()) {
+            const auto since = Clock::now();
             lock.unlock();
             soon([&] { return m_waiting > 0 || m_closed; });
             lock.lock();
-            if (!m_asked.wait_until(lock, until, [&] { return !m_works.empty() || m_closed; }) || m_closed) break;
+            const bool asked = m_asked.wait_until(lock, until, [&] { return !m_works.empty() || m_closed; });
+            m_idle += std::chrono::duration<double>(Clock::now() - since).count();
+            if (!asked || m_closed) break;
         }
         // What starts at the same step or soon after it.
         auto after = [&](Work const* w) { const int d = w->tries[0].tick - m_at; return d >= 0 ? d : d + (1 << 28); };

@@ -254,7 +254,7 @@ std::string Session::searching() const {
     if (phase != Phase::Searching || !m_job || !m_job->options.live) return "";
     auto const& live = *m_job->options.live;
     if (live.found) return "Sorting the ways into types";
-    return fmt::format("Looking for a way: up to {:.1f}%, {} states{}", percentAt(live.farthest), live.states.load(), live.planned ? ", one is planned" : "");
+    return fmt::format("Looking for a way: up to {:.1f}%, {} states", percentAt(live.farthest), live.states.load());
 }
 
 void Session::showProgress(PlayLayer* layer) {
@@ -1002,20 +1002,6 @@ bool Session::playerDied(PlayLayer* layer, GameObject* killer) {
     return true;
 }
 
-void Session::clearStart() {
-    auto& world = m_job->world;
-    gdp::Simulator sim(world);
-    sim.physics = m_job->physics;
-    for (int i = 0; i < 40; ++i) {
-        gdp::StepInfo info;
-        gdp::State s = m_job->section.start;
-        sim.step(s, false, 0, &info);
-        if (!s.dead() || !info.killer) return;
-        for (auto& o : world.objects) if (o.uid == info.killer) o.kind = Kind::Decoration;
-        world.build();
-    }
-}
-
 std::filesystem::path Session::reports() { return std::filesystem::path(Mod::get()->getSaveDir().string()) / "reports"; }
 
 std::string Session::saveReport() {
@@ -1047,7 +1033,6 @@ void Session::startSearch() {
         return z.on && (z.players & 1) && z.from <= m_startPercent && z.to >= m_startPercent && gdp::touches(z.shape, p1.worldX(), p1.worldY(), p1.half());
     });
     job->world.build();
-    clearStart();
     job->options.live = std::make_shared<gdp::SearchLive>();
     job->options.maxGroups = (int)Mod::get()->getSettingValue<int64_t>("max-types");
     job->rating.passRate = Mod::get()->getSettingValue<int64_t>("pass-rate") / 100.0;

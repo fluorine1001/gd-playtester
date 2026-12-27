@@ -274,6 +274,25 @@ uint64_t Flight::course(int tick) const {
     return (level->known && tick >= level->still ? level->end : level->kind.load()) ^ led;
 }
 
+uint64_t Flight::exact() const {
+    uint64_t h = (uint64_t)(uintptr_t)level.get();
+    auto add = [&](uint64_t v) { h ^= v + 0x9E3779B97F4A7C15ull + (h << 6) + (h >> 2); h = (h ^ h >> 32) * 0xff51afd7ed558ccdull; h ^= h >> 29; };
+    for (uint64_t v : bits) add(v);
+    for (uint64_t v : words) add(v);
+    if (extra) {
+        auto list = [&](auto const& all) { add(all.size()); for (auto const& v : all) add(std::bit_cast<uint64_t>((double)v)); };
+        auto pointers = [&](auto const& all) { add(all.size()); for (auto v : all) add((uint64_t)(uintptr_t)v); };
+        for (int k = 0; k < 2; ++k) {
+            list(extra->touched[k]); list(extra->used[k]); list(extra->past[k]); pointers(extra->touching[k]);
+            add(extra->forces[k].size()); for (auto const& [id, on] : extra->forces[k]) add((uint64_t)(uint32_t)id << 1 | on);
+        }
+        add(extra->spent.size()); for (auto const& [o, who] : extra->spent) { add((uint64_t)(uintptr_t)o); add(who); }
+        pointers(extra->broken); list(extra->led);
+        add(extra->activated.size()); for (auto const& a : extra->activated) for (int v : a) add((uint32_t)v);
+    }
+    return h;
+}
+
 int Recording::Shared::passed(PlayerObject* p) const {
     auto const& all = p->m_isSideways ? up : across;
     const float at = p->m_isSideways ? p->getPositionY() : p->getPositionX();

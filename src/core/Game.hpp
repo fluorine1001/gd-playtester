@@ -21,6 +21,8 @@ namespace gdp {
 struct Shot {
     virtual ~Shot();
     virtual uint64_t course(int tick) const { (void)tick; return 0; } // tells apart plays for which the level goes on differently
+    // Tells apart any two that can go on differently: everything the game keeps about the play.
+    virtual uint64_t exact() const { return (uint64_t)(uintptr_t)this; }
     struct Ahead;
     mutable std::unique_ptr<Ahead> ahead[2];
 };
@@ -75,9 +77,10 @@ protected:
 
 private:
     struct Work { Try* tries; size_t count, next = 0, over = 0; int stage = 0, step = 0; bool held = false; After const* after; std::vector<char> ended; std::atomic<bool> done{false}; };
+    int under(Player const& p, int tick, Activations const& acts) const;
     void single(State& s, bool button, int tick, bool keep, StepInfo& info);
     bool piece(Work& w);                                   // does a little of it; true when it is done
-    Simulator m_like;                                      // keeps track of what the game does not show
+    Simulator m_like;                                      // the level, for what to call things; it takes no steps
     std::mutex m_mutex, m_known[64]; std::condition_variable m_asked;
     std::vector<Work*> m_works; std::atomic<int> m_waiting{0}; std::atomic<bool> m_closed{false};
     std::weak_ptr<Shot const> m_first;                     // most of what is remembered hangs on this one

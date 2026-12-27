@@ -163,7 +163,6 @@ private:
     std::vector<gdp::Flown> m_flown;      // the last play as the game ran it
     mutable float m_shown = 0;            // progress so far
     RatedGroup* current() { return selected < (int)groups.size() ? &groups[selected] : attempt ? &*attempt : nullptr; }
-    void clearStart();                    // ignores objects that would end every play in its first step
     std::thread m_thread;
     std::unique_ptr<gdp::Prover> m_prover;
     std::vector<gdp::Flight> m_flights;   // for the report

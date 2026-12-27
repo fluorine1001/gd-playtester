@@ -170,7 +170,7 @@ bool flyingMode(Mode m) {
 class Finder {
 public:
     Finder(Simulator const& sim, Section const& sec, SearchOptions const& opt, Progress const& prog, std::atomic<bool> const* cancel)
-        : m_sim(sim), m_model(sim), m_sec(sec), m_opt(opt), m_progress(prog), m_cancel(cancel) { m_model.game = nullptr; }
+        : m_sim(sim), m_sec(sec), m_opt(opt), m_progress(prog), m_cancel(cancel) {}
 
     // Plays that are known to work. They stay as they are in the exploration, whatever is merged around them, so
     // the end is always reached and at least their types are found.
@@ -210,7 +210,6 @@ public:
 
 private:
     Simulator const& m_sim;
-    Simulator m_model;                               // the same without the game
     Section const& m_sec;
     SearchOptions const& m_opt;
     Progress const& m_progress;
@@ -2062,18 +2061,12 @@ private:
     }
     // Whether such a play, changed between two steps, comes back to where it was. `tired`: also within the click limit.
     bool rejoins(std::vector<char> const& buttons, int from, int last, bool tired) const {
-        // Most of them do not, and the simulation is good enough to see which ones are worth asking the game about.
-        if (m_sim.game && !rejoins(m_model, false, buttons, from, last, tired)) return false;
-        return rejoins(m_sim, true, buttons, from, last, tired);
-    }
-    bool rejoins(Simulator const& sim, bool game, std::vector<char> const& buttons, int from, int last, bool tired) const {
         auto alike = [](Player const& a, Player const& b) {
             return std::fabs(a.x - b.x) < 0.5f && std::fabs(a.y - b.y) < 0.5f && std::fabs(a.vy - b.vy) < 0.1 && a.mode == b.mode && a.flipped == b.flipped && a.mini == b.mini && a.speed == b.speed
                 && a.button == b.button && a.grounded == b.grounded && a.dashing == b.dashing;
         };
         int t = from, count = m_counts[t];
         State s = m_states[t];
-        if (!game) s.shot.reset();
         if (!tired) s.p1.strain = s.p1.wait = 0;
         for (const int end = tired ? (int)buttons.size() : std::min<int>(last + kTps, (int)buttons.size()); t < end; ++t) {
             State const& was = m_states[t];
@@ -2081,7 +2074,7 @@ private:
                 if (count != m_counts[t]) return false;
                 if (!tired || (s.p1.strain <= was.p1.strain && s.p1.wait <= was.p1.wait)) return true;
             }
-            StepInfo info; Game::ahead = game ? std::min(same(buttons, t), end - t) : 1; sim.step(s, buttons[t], m_sec.startTick + t, &info);
+            StepInfo info; Game::ahead = std::min(same(buttons, t), end - t); m_sim.step(s, buttons[t], m_sec.startTick + t, &info);
             if (s.dead()) return false;
             if (m_sec.reached(s)) return tired && t + 1 == end && count == m_counts.back();
             if (!m_sec.reached(s, -m_opt.quietDistance)) for (int e = 0; e < info.count; ++e) count += defines(info.events[e]);

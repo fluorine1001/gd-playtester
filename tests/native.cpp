@@ -24,7 +24,16 @@ static void go(Other const& game, Simulator const& real, State& s, bool b, int t
 }
 
 class Fake : public Game {
-    struct Kept : Shot { State s; };
+    struct Kept : Shot {
+        State s;
+        uint64_t exact() const override {
+            uint64_t h = 7; auto add = [&](auto const& v) { uint64_t x = 0; std::memcpy(&x, &v, sizeof v); h = (h ^ x) * 0x9E3779B97F4A7C15ull; h ^= h >> 31; };
+            for (Player const* p : {&s.p1, &s.p2}) { add(p->x); add(p->y); add(p->vy); add(p->robotTime); add(p->dash); add(p->turn); add(p->slopeVy); add(p->slope); add(p->settling);
+                for (int u : p->used) add(u);
+                for (bool b : {p->grounded, p->rising, p->boosted, p->buffered, p->fresh, p->dashing, p->robotReleased, p->onSlope, p->flipped, p->mini, p->stood, p->whirls, p->noHold}) add(b); add(p->mode); add(p->speed); }
+            return h;
+        }
+    };
     Other const& m_other; Simulator m_real; State m_live;
     long long m_next = 5000;
     std::thread m_thread;

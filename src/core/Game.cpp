@@ -28,25 +28,37 @@ Shot::~Shot() {
 
 ShotPtr const& Game::live() { static const ShotPtr shot = std::make_shared<Shot>(); return shot; }
 
+// The object that a player stands on, by where it is; 0 for the ground.
+int Game::under(Player const& p, int tick, Activations const& acts) const {
+    int found = 0; float closest = 4;
+    const float foot = p.y - p.half() * p.dir();
+    m_like.world->around(p.x, p.y, tick, acts, p.sideways, [&](Object const& o) {
+        if ((o.kind != Kind::Solid && o.kind != Kind::Breakable && o.kind != Kind::Slope) || std::fabs(o.x - p.x) > o.w / 2 + p.half()) return;
+        const float off = o.kind == Kind::Slope ? (std::fabs(foot - o.y) <= o.h / 2 + 1 ? 2.f : 99.f) : std::fabs(foot - (o.y + o.h / 2 * p.dir()));
+        if (off < closest) { closest = off; found = o.kind == Kind::Slope ? o.uid : o.surface; }
+    });
+    return found;
+}
+
 void Game::single(State& s, bool button, int tick, bool keep, StepInfo& info) {
-    // The simulation only fills in what the game does not show: where it differs, the game is right.
-    State guess = s;
-    guess.p1.strain = guess.p1.wait = 0; guess.p1.dead = guess.p2.dead = false;
-    m_like.step(guess, button, tick);
-    if (guess.dead()) { guess = s; guess.p1.button = button; if (guess.dual) guess.p2.button = button; }
+    // Nothing here comes from the simulation. What the game does not show stays as it was.
     Seen seen;
-    seen.p1 = guess.p1; seen.p2 = guess.p2;
+    seen.p1 = s.p1; seen.p2 = s.p2;
+    seen.p1.button = seen.p2.button = button;
     ShotPtr shot = advance(s, button, tick, keep, seen);
     ++m_steps;
     const State before = s;
-    s = std::move(guess);
-    auto put = [](Player& p, Player const& g) {
+    s.p1.button = s.p2.button = button;
+    auto put = [&](Player& p, Player const& g) {
         const auto used = p.used; const auto usedPos = p.usedPos;
         const Player was = p;
         p = g;
-        p.used = used; p.usedPos = usedPos; p.surface = was.surface; p.slope = was.slope; p.slopeSide = was.slopeSide; p.settling = was.settling;
-        p.strain = was.strain; p.wait = was.wait; p.stood = was.stood; p.whirls = was.whirls; p.anchor = was.anchor;
-        p.fresh = was.fresh && g.fresh; p.dead = false;
+        p.used = used; p.usedPos = usedPos; p.surface = was.surface; p.strain = was.strain; p.wait = was.wait; p.dead = false;
+        // For how long a robot has been going up, and whether something has been stood on since the last jump.
+        p.robotTime = g.mode == Mode::Robot && g.rising ? (was.rising ? was.robotTime : 0) + 0.9f / kTps * 6 : 0;
+        p.robotReleased = g.rising && (was.robotReleased || !button);
+        p.stood = g.grounded || (was.stood && was.mode == g.mode && was.flipped == g.flipped);
+        if (g.grounded) p.surface = under(p, tick, s.acts);
     };
     s.dual = seen.dual;
     put(s.p1, seen.p1);

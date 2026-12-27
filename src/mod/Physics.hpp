@@ -25,6 +25,7 @@ struct Press { int tick; bool down; std::shared_ptr<Press const> before; }; // a
 // A player, stored as the difference to a common state, and what does not have a fixed size.
 struct Flight : gdp::Shot {
     uint64_t course(int tick) const override;
+    uint64_t exact() const override;
     Flight() = default;
     Flight(Flight const& o) : gdp::Shot(), bits(o.bits), words(o.words), extra(o.extra), led(o.led), level(o.level), presses(o.presses) {}
     struct Extra {

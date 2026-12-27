@@ -138,11 +138,10 @@ every state has two edges, button down and button up. The search goes through th
 It never drops a state for being *similar* to another one. Similar states are put off: a grid over height and speed is refined
 over seven levels, and a state waits on the first level whose cell is still empty. New places far ahead go first, finer
 differences and places further back later. Each waiting state has a cost and only finitely many are cheaper, so its turn
-comes, however long the part is. That makes the usual case fast (0.4 million states for 16 800 steps of a top level in the
-simulation) without ruling anything out.
+comes, however long the part is. That makes the usual case fast without ruling anything out.
 
 There are three ways to end: a way was found, which is the exact result of its inputs from the start; there is none,
-because nothing is left to try or something solid shuts the part off from floor to ceiling; or the user stopped it. There is no
+because nothing is left to try; or the user stopped it. There is no
 limit on time, length or states. When memory runs out, states are worked out again from their inputs instead of being given up.
 
 What this does not promise: a hard part without a way can keep the search going for longer than anybody waits, since
@@ -150,6 +149,9 @@ proving it takes trying everything that differs; then it says how far it has com
 mod are the game's own, and for clicks up to the chosen limit on steps of 1/240 s. Equal states are recognised by 64 bits, so a mix-up is
 possible in theory. And it is about one way: the **list of types** comes from the merging search, starts from the way that was found
 and says when it is not complete.
+
+In the mod nothing of this rests on the simulation in `Sim.cpp`: every step is one of the game, and two states only count as equal if
+everything the game keeps about the play is. The simulation is for tests without the game.
 
 `tests/reach.cpp` compares it with trying every input there is on 400 short parts, and with parts built around one
 narrow way, also with very little memory.

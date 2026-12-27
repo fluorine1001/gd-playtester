@@ -199,18 +199,9 @@ public:
         State start = m_section.start;
         if (!m_sim.game) start.shot.reset();
         add(start, -1, false, 0, 0);
-        if (m_sim.game && m_options.plan) m_planner = std::thread([this] {
-            Simulator model = m_sim; model.game = nullptr;
-            ReachOptions options; options.further = m_options.further; options.memory = m_options.memory / 4;
-            auto way = reach(model, m_section, options, &m_planned);
-            if (way.verdict != ReachResult::Verdict::Found) return;
-            m_plan = std::move(way.buttons); m_ready = true;
-            if (m_options.live) m_options.live->planned = true;
-        });
         while (m_result.verdict == ReachResult::Verdict::Stopped) {
             if (m_cancel && *m_cancel) break;
             if (m_options.tries && m_result.states > m_options.tries) break;
-            if (m_ready) { m_ready = false; play(m_plan); continue; }
             if (!m_first.empty() && m_result.states > m_enough) { m_result.buttons = m_first; m_result.verdict = ReachResult::Verdict::Found; break; }
             if ((++m_rounds & 255) == 0) {
                 if (used() > m_options.memory) relieve();
@@ -226,7 +217,6 @@ public:
             }
             if (m_alone) alone(m_batch[0]); else expand();
         }
-        if (m_planner.joinable()) { m_planned = true; m_planner.join(); }
         if (m_sim.game && m_sim.game->closed() && m_result.verdict == ReachResult::Verdict::Impossible) m_result.verdict = ReachResult::Verdict::Stopped;
         if (m_result.verdict != ReachResult::Verdict::Found) m_result.buttons = inputsOf(m_furthest);
         int most = 0;
@@ -270,22 +260,6 @@ private:
         m_result.buttons = std::move(way); m_result.further = true; m_result.verdict = ReachResult::Verdict::Found;
         return true;
     }
-    // Tries inputs that work in the simulation. What they lead to goes in line like everything else.
-    void play(std::vector<char> const& inputs) {
-        State s = m_section.start;
-        int from = 0;
-        for (size_t t = 0; t < inputs.size(); ++t) {
-            size_t same = t + 1; while (same < inputs.size() && same < t + 16 && inputs[same] == inputs[t]) ++same;
-            Game::ahead = (int)(same - t);
-            m_sim.step(s, inputs[t], m_section.startTick + (int)t);
-            if (s.dead()) break;
-            if (arrived(s, from, {inputs[t]}, (int)t + 1)) break;
-            add(s, from, inputs[t], (int)t + 1, 0, true);
-            from = (int)m_nodes.size() - 1;
-        }
-        Game::ahead = 1;
-    }
-    std::thread m_planner; std::atomic<bool> m_planned{false}, m_ready{false}; std::vector<char> m_plan;
     std::vector<char> m_first; long long m_enough = 0; // a way that is only known to reach the end itself
 
     int store(Player const& p, ShotPtr shot) {
@@ -410,20 +384,20 @@ private:
             keys[l] = mix(k, l);
         }
         uint64_t e = exactly(s.p1, h); if (s.dual) e = exactly(s.p2, e);
+        if (s.shot) e = mix(e, s.shot->exact()); // with the game: everything it keeps, not only what is known here
         for (int i = 0; i < s.acts.count; ++i) e = mix(e, (uint64_t)s.acts.tick[i]);
         keys[kLevels - 1] = mix(e, kLevels);
     }
 
-    // Puts a state in line unless it was there before. `least`: the first level at which it may count. `sure`: in any case, and first.
-    bool add(State const& s, int from, bool input, int tick, int least, bool sure = false) {
+    // Puts a state in line unless it was there before. `least`: the first level at which it may count.
+    bool add(State const& s, int from, bool input, int tick, int least) {
         std::array<uint64_t, kLevels> keys;
         keysOf(s, tick, keys);
-        if (!m_seen.add(keys[kLevels - 1], s.p1.strain, s.p1.wait) && !sure) return false;
+        if (!m_seen.add(keys[kLevels - 1], s.p1.strain, s.p1.wait)) return false;
         int level = 0;
         while (level < kLevels - 1 && m_keys.has(keys[level])) ++level;
         level = std::max(level, least);
         for (int l = level; l < kLevels - 1; ++l) m_keys.add(keys[l]);
-        if (sure) level = 0;
         const int n = (int)m_nodes.size();
         int acts = 0;
         if (s.acts.count) {
@@ -474,9 +448,10 @@ private:
 } // namespace
 
 ReachResult reach(Simulator const& sim, Section const& section, ReachOptions const& options, std::atomic<bool> const* cancel, std::function<void(float)> const& progress) {
-    if (!walled(sim, section)) return Search(sim, section, options, cancel, progress).run();
+    // The proof knows how the simulation treats solids, not how the game does.
+    if (sim.game || !walled(sim, section)) return Search(sim, section, options, cancel, progress).run();
     ReachOptions some = options; // only to show how far one gets
-    some.tries = options.tries ? std::min(options.tries, 200'000LL) : 200'000; some.plan = false;
+    some.tries = options.tries ? std::min(options.tries, 200'000LL) : 200'000; 
     ReachResult r = Search(sim, section, some, cancel, progress).run();
     if (r.verdict == ReachResult::Verdict::Stopped && !(cancel && *cancel)) r.verdict = ReachResult::Verdict::Impossible;
     return r;

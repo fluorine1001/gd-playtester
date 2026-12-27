@@ -1,4 +1,5 @@
 #include "Session.hpp"
+#include "../core/ZoneEdit.hpp"
 #include "Panel.hpp"
 #include "ZoneStore.hpp"
 #include "../core/Song.hpp"
@@ -1172,6 +1173,21 @@ void Session::setPart(PlayLayer* layer, gdp::Part const& part) {
     m_endAt = part.end;
     m_endPercent = part.to;
     m_spareStart = part.spare;
+}
+
+// The percentage alone does not say at which height and in which state, so the rest is what the player has there.
+void Session::setStartPercent(PlayLayer* layer, gdp::Route const& route, float percent) {
+    if (phase != Phase::Idle || route.empty()) return;
+    gdp::ZoneEdit edit;
+    edit.route = route;
+    edit.part = part();
+    const float x = gdp::exactly(route, percent).x;
+    for (auto obj : CCArrayExt<GameObject*>(layer->m_objects)) { // what there is to stand on
+        gdp::Object o;
+        if (obj && !obj->m_isNoTouch && std::fabs((float)obj->m_positionX - x) < 300 && isOn(obj) && readShape(obj, o)) edit.objects.push_back(o);
+    }
+    edit.placeAt(percent);
+    setPart(layer, edit.part);
 }
 
 gdp::Pose Session::whereMet(GameObject* obj, gdp::Pose const& now) const {

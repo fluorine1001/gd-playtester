@@ -193,7 +193,23 @@ void Panel::buildSetup() {
     auto layer = PlayLayer::get();
     const float y = 236;
     const bool idle = s.phase == Session::Phase::Idle;
-    text(fmt::format("Start {:.2f}%", s.startPercent()), "bigFont.fnt", .38f, {16, y}, {0, .5f}, 78);
+    text("Start", "bigFont.fnt", .38f, {10, y}, {0, .5f}, 30);
+    auto start = TextInput::create(58, "0", "bigFont.fnt");
+    start->setCommonFilter(CommonFilter::Float);
+    start->setMaxCharCount(7);
+    start->setString(fmt::format("{:.2f}", s.startPercent()));
+    start->setScale(.7f);
+    start->setPosition({64, y});
+    // Where the level goes is worked out once, with the first character.
+    start->setCallback([layer, route = gdp::Route()](std::string const& value) mutable {
+        auto v = numFromString<float>(value);
+        if (!v) return;
+        if (route.empty()) route = Session::get().route(layer);
+        Session::get().setStartPercent(layer, route, std::clamp(v.unwrap(), 0.f, 100.f));
+    });
+    start->setEnabled(idle);
+    m_content->addChild(start, 3);
+    text("%", "bigFont.fnt", .38f, {90, y});
     button("Set here", "GJ_button_04.png", .42f, {126, y}, [this, layer] {
         std::string error;
         Session::get().setStart(layer, error);
@@ -205,8 +221,8 @@ void Panel::buildSetup() {
     text("End", "bigFont.fnt", .38f, {172, y});
     m_end = TextInput::create(58, "100", "bigFont.fnt");
     m_end->setCommonFilter(CommonFilter::Float);
-    m_end->setMaxCharCount(6);
-    m_end->setString(fmt::format("{:.1f}", s.endPercent()));
+    m_end->setMaxCharCount(7);
+    m_end->setString(fmt::format("{:.2f}", s.endPercent()));
     m_end->setScale(.7f);
     m_end->setPosition({224, y});
     m_end->setCallback([](std::string const& value) {

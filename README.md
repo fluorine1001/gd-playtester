@@ -9,6 +9,7 @@ play through a part of a level, lets you watch each one, and rates how hard it i
    (this places a practice checkpoint). Without it, the part starts at the last checkpoint or the level start.
    **Start pos** instead opens the level, where the start can be put anywhere with any gamemode, speed and so on, like
    the start position object of the editor; Y counts from the ground.
+   The percentage can also be typed: the part then starts there in the state the player has at that moment.
 2. Type the end percentage, or pause there and press **Set here** next to *End*.
 3. **Analyze.** The game flies through the part once to record moving objects, and once more for every trigger
    orb and touch trigger to see what it does. Then the search runs. At last every play found is flown in the game

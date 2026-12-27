@@ -54,6 +54,7 @@ public:
     gdp::Route route(PlayLayer* layer) const; // as far as the player has got, then along the portals
     gdp::Part part() const { return {m_startAt, m_endAt, m_startPercent, m_endPercent, m_spareStart}; }
     void setPart(PlayLayer* layer, gdp::Part const& part);
+    void setStartPercent(PlayLayer* layer, gdp::Route const& route, float percent); // like typing it in the editor
     bool readObject(GameObject* obj, gdp::Object& out) const; // false: cannot affect the player
     gdp::Pose whereMet(GameObject* obj, gdp::Pose const& now) const;
 

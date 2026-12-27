@@ -1041,8 +1041,8 @@ std::string Session::around(PlayLayer* layer, int tick, float x, float y) const 
             std::string number;
             for (char c : parts[i + 1] + ".") { if (c != '.') { number += c; continue; } if (number.size() < 6 && !number.empty() && std::all_of(number.begin(), number.end(), [](char d) { return d >= '0' && d <= '9'; })) named |= groups.contains(std::stoi(number)); number.clear(); }
         }
-        const bool near = std::fabs((float)o->m_positionX - x) < 1200;
-        if ((!named && !near) || ++count > 400) continue;
+        const bool close = std::fabs((float)o->m_positionX - x) < 1200;
+        if ((!named && !close) || ++count > 400) continue;
         out += fmt::format("trigger {} id {} at {:.1f} {:.1f}, target {}, touch {}, spawn {}{} | ", o->m_uniqueID, o->m_objectID, o->m_positionX, o->m_positionY, e->m_targetGroupID, e->m_isTouchTriggered, e->m_isSpawnTriggered, named ? ", NAMES ONE" : "") + text + "\n";
     }
     return out;

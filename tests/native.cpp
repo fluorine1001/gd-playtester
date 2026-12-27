@@ -47,8 +47,12 @@ public:
     ~Fake() { close(); m_thread.join(); }
     static ShotPtr keep(State const& s) { auto k = std::make_shared<Kept>(); k->s = s; k->s.shot.reset(); return k; }
     ShotPtr lifted(State const& s, float y) const override { auto k = std::make_shared<Kept>(); k->s = static_cast<Kept const&>(*s.shot).s; k->s.p1.y = y; return k; }
-    ShotPtr carried(State const&, State const&, State const& b, State const&, State const& then, float y, int tick) const override {
-        auto k = std::make_shared<Kept>(); k->s = static_cast<Kept const&>(*b.shot).s; k->s.p1.y = y; k->s.p1.x = then.p1.x; return k;
+    ShotPtr carried(State const& from, State const&, State const& b, State const& first, State const& then, float y, int) const override {
+        auto of = [](State const& s) -> State const& { return static_cast<Kept const&>(*s.shot).s; };
+        if (of(from).p1.used != of(first).p1.used) return nullptr; // what it has used is forgotten on the way
+        auto k = std::make_shared<Kept>(); k->s = of(b); k->s.p1.y = y; k->s.p1.x = then.p1.x;
+        k->s.p1.used = of(then).p1.used; k->s.p1.usedPos = of(then).p1.usedPos;
+        return k;
     }
 protected:
     ShotPtr advance(State const& s, bool button, int tick, bool keepIt, Seen& seen) override {

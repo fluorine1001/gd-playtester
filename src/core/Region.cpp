@@ -4,6 +4,7 @@
 #include <chrono>
 #include <cstdio>
 #include <unordered_map>
+#include <utility>
 
 namespace gdp {
 namespace {
@@ -11,7 +12,7 @@ namespace {
 constexpr int kDead = -1, kThere = -2;
 constexpr float kFine = 2e-4f;       // how exactly an edge is known
 constexpr float kPad = 0.01f;        // around a single height, for rounding
-constexpr float kJoin = 2;           // ranges closer than this are looked at as one
+constexpr float kJoin = 12;           // ranges closer than this are looked at as one
 constexpr int kMostManners = 100'000; // at one step, until it is known how many the game has
 constexpr size_t kMostSamples = 240; // for one range of heights
 
@@ -62,20 +63,39 @@ void edges(World const& world, Player const& p, int tick, Activations const& act
         for (float r : {half, inner, half - 10}) { out.push_back(o.y + o.h / 2 + r); out.push_back(o.y - o.h / 2 - r); }
     };
     for (float y = lo; ; y += 15) { world.around(p.x, std::min(y, hi), tick, acts, p.sideways, see); if (y >= hi) break; }
-    out.push_back(p.floor + half); out.push_back(p.ceil - half);
+    for (float r : {half, half * 2, 15.f}) { out.push_back(p.floor + r); out.push_back(p.ceil - r); }
 }
 
-// What a player of these heights can touch in the next step: 0 nothing, 1 only the ground or the ceiling, 2 objects.
-int touches(World const& world, Player const& p, int tick, Activations const& acts, float lo, float hi) {
+// Takes a range apart by what a player there can touch in the next step: 0 nothing, 1 only the ground or the ceiling, 2 objects.
+struct Zone { Range at; int touch; };
+void zones(World const& world, Player const& p, int tick, Activations const& acts, Range range, std::vector<Zone>& out) {
+    out.clear();
     const float half = p.half(), apart = 5, high = std::fabs(p.vy) / 4 + 3;
-    bool met = false;
+    static thread_local std::vector<Range> met; met.clear();
     auto see = [&](Object const& o) {
-        if (met || o.kind == Kind::Decoration) return;
+        if (o.kind == Kind::Decoration) return;
         const float w = World::extent(o) + half + apart, h = World::tall(o) + half + high;
-        met = std::fabs(o.x - p.x) < w && o.y + h > lo && o.y - h < hi;
+        if (std::fabs(o.x - p.x) < w && o.y + h > range.lo && o.y - h < range.hi) met.push_back({o.y - h, o.y + h});
     };
-    for (float y = lo; !met; y += 15) { world.around(p.x, std::min(y, hi), tick, acts, p.sideways, see); if (y >= hi) break; }
-    return met ? 2 : lo - half - high < p.floor || hi + half + high > p.ceil ? 1 : 0;
+    for (float y = range.lo; ; y += 15) { world.around(p.x, std::min(y, range.hi), tick, acts, p.sideways, see); if (y >= range.hi) break; }
+    std::sort(met.begin(), met.end(), [](Range a, Range b) { return a.lo < b.lo; });
+    // The ground keeps some modes further away than their size.
+    const float room = std::max(half, 15.f) + high, low = p.floor + room, top = p.ceil - room;
+    auto free = [&](float lo, float hi) { // no object between these
+        if (lo < low) { const float to = std::min(hi, low); out.push_back({{lo, to}, 1}); if (to >= hi) return; lo = to; }
+        const float to = std::max(lo, std::min(hi, top));
+        if (to > lo || (to >= hi && lo == hi)) out.push_back({{lo, to}, 0});
+        if (hi > to) out.push_back({{to, hi}, 1});
+    };
+    float at = range.lo; bool open = true; // `open`: nothing has been said about `at` yet
+    for (size_t i = 0; i < met.size();) {
+        Range one = met[i++];
+        while (i < met.size() && met[i].lo <= one.hi) one.hi = std::max(one.hi, met[i++].hi);
+        const float lo = std::max(one.lo, range.lo), hi = std::min(one.hi, range.hi);
+        if (lo > at) free(at, lo);
+        out.push_back({{lo, hi}, 2}); at = hi; open = false;
+    }
+    if (at < range.hi || open) free(at, range.hi);
 }
 
 void unite(std::vector<Range>& all) {
@@ -122,13 +142,15 @@ class Search {
     struct First { State before, after; bool good = false; };
     std::unordered_map<uint64_t, First> m_first;
 
-    struct Job { int from; bool button; Range at; std::vector<Sample> samples, more; int touch = 2; uint64_t key = 0; bool done = false; std::vector<std::pair<float, State>> ends; };
+    struct End { float y; State state; int to; };
+    struct Job { int from; bool button; Range at; std::vector<Sample> samples, more; int touch = 2; uint64_t key = 0; bool done = false; std::vector<End> ends; float by = 0; };
     struct Ask { int from; bool button; float y; int to = kDead; float at = 0; Job* job = nullptr; };
     std::vector<Ask> m_asks;
 
     static uint64_t keyOf(State const& s, int tick) {
         uint64_t h = mix(std::bit_cast<uint32_t>(s.p1.x), (uint64_t)s.p1.button | (uint64_t)s.turns << 8);
         for (int k = 0; k < s.acts.count; ++k) h = mix(h, (uint64_t)s.acts.change[k] << 32 | (uint32_t)s.acts.tick[k]);
+        h = mix(h, bits(s.p1.floor) | (uint64_t)bits(s.p1.ceil) << 32);
         return mix(mix(h, s.shot->flat()), s.shot->course(tick));
     }
     static uint64_t along(State const& s, bool button) {
@@ -185,9 +207,10 @@ class Search {
                 a.at = s.p1.y;
                 if (a.job && a.job->touch < 2) {
                     if (auto& first = m_first[along(m_now[a.from].state, a.button)]; !first.good) first = {m_now[a.from].state, s, true};
-                    if (!m_table.contains(a.job->key)) a.job->ends.push_back({a.y, s});
+                    if (!m_table.contains(a.job->key)) a.job->ends.push_back({a.y, s, kDead});
                 }
                 a.to = settle(std::move(s), tick + 1);
+                if (a.job && !a.job->ends.empty() && a.job->ends.back().y == a.y) a.job->ends.back().to = a.to;
             }
         }
         return !stopped();
@@ -221,26 +244,25 @@ class Search {
 
     bool step(int tick) {
         World const& world = *m_sim.world;
-        std::vector<Job> jobs;
+        std::vector<Job> jobs; std::vector<Zone> parts;
         m_first.clear();
         // Of each group that moves on alike, one is asked first; it answers for the time and the way along the level.
         for (int i = 0; i < (int)m_now.size(); ++i) {
             Manner& m = m_now[i];
             unite(m.at);
-            const uint64_t loose = m.state.shot->loose();
-            for (Range range : m.at) {
-                const int touch = touches(world, m.state.p1, tick, m.state.acts, range.lo, range.hi);
+            const uint64_t loose = mix(m.state.shot->loose(), bits(m.state.p1.floor) | (uint64_t)bits(m.state.p1.ceil) << 32);
+            for (Range all : m.at) { zones(world, m.state.p1, tick, m.state.acts, all, parts); for (auto const& [range, touch] : parts) {
                 for (int b = 0; b < 2; ++b) {
                     Job j; j.from = i; j.button = b; j.at = range;
                     j.touch = touch;
                     if (touch < 2) {
                         j.key = mix(loose, (uint64_t)b << 1 | (uint64_t)touch);
-                        if (touch) j.key = mix(mix(mix(j.key, bits(range.lo) | (uint64_t)bits(range.hi) << 32), bits(m.state.p1.floor)), bits(m.state.p1.ceil));
+                        if (touch) j.key = mix(j.key, bits(range.lo) | (uint64_t)bits(range.hi) << 32);
                         m_first.try_emplace(along(m.state, b));
                     }
                     jobs.push_back(std::move(j));
                 }
-            }
+            } }
         }
         for (int stage = 0; stage < 2; ++stage) {
             // First what has to be asked anyway, and one for each group that has nothing of that; the rest is looked up, or asked.
@@ -288,12 +310,12 @@ class Search {
         Known k;
         for (Piece const& p : piecesOf(j)) {
             if (p.to < 0) return; // the end of the section is not everywhere
-            const auto end = std::find_if(j.ends.begin(), j.ends.end(), [&](auto const& e) { return e.first >= p.lo && e.first <= p.hi; });
+            const auto end = std::find_if(j.ends.begin(), j.ends.end(), [&](auto const& e) { return e.to == p.to && e.y >= p.lo && e.y <= p.hi; });
             if (end == j.ends.end()) return;
             State before = m_now[j.from].state;
-            if (before.p1.y != end->first) { before.shot = m_sim.game->lifted(before, end->first); before.p1.y = end->first; }
+            if (before.p1.y != end->y) { before.shot = m_sim.game->lifted(before, end->y); before.p1.y = end->y; }
             if (!before.shot) return;
-            k.parts.push_back({p, std::move(before), end->second});
+            k.parts.push_back({p, std::move(before), end->state});
         }
         m_table.emplace(j.key, std::move(k));
     }
@@ -320,9 +342,10 @@ class Search {
         if (!ask(tick)) return false;
         for (auto const& a : m_asks) {
             ++r.checked;
-            Piece const* p = nullptr;
-            for (auto const& q : m_now[a.from].pieces[a.button]) if (q.lo <= a.y && a.y <= q.hi) p = &q;
-            if (p ? p->to == a.to && std::fabs((p->fixed ? p->by : a.y + p->by) - a.at) < 2e-3f : a.to == kDead) continue;
+            // Where two pieces meet, either will do.
+            Piece const* p = nullptr; bool right = false;
+            for (auto const& q : m_now[a.from].pieces[a.button]) if (q.lo <= a.y && a.y <= q.hi) { p = &q; right |= q.to == a.to && std::fabs((q.fixed ? q.by : a.y + q.by) - a.at) < 2e-3f; }
+            if (right || (!p && a.to == kDead)) continue;
             if (++r.wrong <= 5) {
                 char text[240]; Player const& b = m_now[a.from].state.p1;
                 std::snprintf(text, sizeof text, " [step %d, mode %d, button %d, x %.3f y %.4f vy %.4f: to %d at %.4f, the game %d at %.4f]", tick - m_sec.startTick, (int)b.mode, (int)a.button, b.x, a.y, b.vy, p ? p->to : kDead, p ? p->fixed ? p->by : a.y + p->by : 0.f, a.to, a.at);
@@ -333,7 +356,29 @@ class Search {
         return true;
     }
 
+    // Where the outcome changes is a matter of where the player and the objects are, and hardly of how fast it moves. So among those of
+    // one shape at one place, the one with the widest range finds the edges, and the others look right there first.
+    struct Edges { Job* first = nullptr; float lo = 0, hi = 0; std::vector<float> before, after; }; // in heights before and after the step
+    static uint64_t shape(Player const& p, bool button) {
+        return mix(bits(p.x), (uint64_t)p.mode | (uint64_t)p.mini << 4 | (uint64_t)p.flipped << 5 | (uint64_t)p.grounded << 6 | (uint64_t)button << 7 | (uint64_t)p.speed << 8);
+    }
     bool ask(std::vector<Job>& jobs, int tick) {
+        std::unordered_map<uint64_t, Edges> found;
+        auto wide = [](Job const& j) { return j.at.hi - j.at.lo; };
+        for (auto& j : jobs) if (j.touch == 2 && !j.more.empty()) { auto& f = found[shape(m_now[j.from].state.p1, j.button)]; if (!f.first || wide(j) > wide(*f.first)) f.first = &j; }
+        std::vector<std::pair<Job*, std::vector<Sample>>> held;
+        for (auto& j : jobs) if (j.touch == 2 && !j.more.empty() && found[shape(m_now[j.from].state.p1, j.button)].first != &j) held.push_back({&j, std::exchange(j.more, {})});
+        if (!ask(jobs, tick, nullptr)) return false;
+        if (held.empty()) return true;
+        for (auto& [k, f] : found) {
+            Job const& j = *f.first;
+            f.lo = j.at.lo + j.by; f.hi = j.at.hi + j.by;
+            for (size_t i = 0; i + 1 < j.samples.size(); ++i) if (!alike(j.samples[i], j.samples[i + 1])) { const float y = (j.samples[i].y + j.samples[i + 1].y) / 2; f.before.push_back(y); f.after.push_back(y + j.by); }
+        }
+        for (auto& [j, more] : held) j->more = std::move(more);
+        return ask(jobs, tick, &found);
+    }
+    bool ask(std::vector<Job>& jobs, int tick, std::unordered_map<uint64_t, Edges>* found) {
         World const& world = *m_sim.world;
         std::vector<float> cuts;
         // The ends first. They tell how far a step goes, and with it where the edges of objects are met.
@@ -356,8 +401,13 @@ class Search {
                     float by = 0; bool moved = false;
                     for (auto const& s : j.samples) if (s.next >= 0 && !moved) { by = s.to - s.y; moved = true; }
                     if (!moved) by = (float)(m.state.p1.vy * 0.9 * m.state.p1.dir() / 4); // only where to look
+                    j.by = by;
+                    Edges const* known = found && j.touch == 2 ? &found->at(shape(m.state.p1, j.button)) : nullptr;
                     std::vector<float> ys;
-                    for (float c : cuts) for (float at : {c, c - by}) for (float side : {-.03f, .03f}) if (at + side > j.at.lo && at + side < j.at.hi) ys.push_back(at + side);
+                    for (float c : cuts) for (float at : {c, c - by}) for (float side : {-.03f, .03f})
+                        if (at + side > j.at.lo && at + side < j.at.hi && !(known && at + by > known->lo && at + by < known->hi)) ys.push_back(at + side);
+                    if (known) for (size_t e = 0; e < known->before.size(); ++e) for (float at : {known->before[e], known->after[e] - by}) for (float side : {-kFine, kFine})
+                        if (at + side > j.at.lo && at + side < j.at.hi) ys.push_back(at + side);
                     ys.push_back(j.at.lo); ys.push_back(j.at.hi); std::sort(ys.begin(), ys.end());
                     if (ys.size() > 2) for (size_t n = ys.size(), i = 0; i + 1 < n; ++i) { // and in between
                         const float gap = ys[i + 1] - ys[i]; const int parts = std::min(20, (int)std::ceil(gap / 8));
@@ -365,7 +415,7 @@ class Search {
                     }
                     std::sort(ys.begin(), ys.end());
                     float before = j.at.lo;
-                    for (float y : ys) if (y - before > .01f && j.at.hi - y > .01f) { j.more.push_back({y, 0, 0}); before = y; }
+                    for (float y : ys) if (y - before > kFine / 4 && j.at.hi - y > kFine / 4) { j.more.push_back({y, 0, 0}); before = y; }
                     if (!j.more.empty()) continue;
                 }
                 for (size_t i = 0; i + 1 < j.samples.size(); ++i) {

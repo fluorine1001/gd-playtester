@@ -339,7 +339,10 @@ and the result is stored: whether the player lives, and every member of the play
   The steps between the checkpoint and the branch have to come out bit for bit as they were recorded, or the flight is
   made from the start of the part instead. The first few and every sixteenth are flown from the start as well and
   compared up to their end; if one is different, the search starts over without checkpoints.
-* Objects that follow the player's height (trigger 1814) are moved by the game's function in every single play.
+* What moves with the player is somewhere else in every play, so the game's functions move it in every single one: groups
+  that follow the player's height, at once or later (trigger 1814), and groups that are locked to the player (move
+  trigger). A move trigger that aims at the player gets a flight of its own for every place it can go off at.
+* The report file says how long a step takes, and what of it.
 * Before the search, two recorded flights are flown again this way and compared with the recording step by step, bit for
   bit. If a single step comes out differently, nothing is searched, and the report file says where and in what.
 * While steps are only tried, everything else the game would do is held back: deaths, sounds, effects, items, triggers.
@@ -349,8 +352,8 @@ uses to tell states and types apart, and it stands in for the game in `tests/`.
 
 ## Limits
 
-* Move triggers locked to the player's height, triggers that target the player and height followers with a delay move
-  objects differently in every play, and here as in the scan. Plays found there are still flown in the game before they
+* Triggers that keep an eye on the player (rotation or area effects around the player, dynamic moves) or on the height of
+  the camera move objects differently in every play, and here as in the scan. Plays found there are still flown in the game before they
   are listed, but some ways may be missing; the window says so.
 * With 2.2081 on Windows, random triggers go the same way in every flight of the mod, but not in an attempt of yours.
   With 2.2091 they are not held still.

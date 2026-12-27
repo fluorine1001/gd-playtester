@@ -3,7 +3,6 @@
 
 namespace gdp {
 namespace {
-constexpr int kAhead = 8;             // steps flown at once for someone who asks for one after the other
 constexpr int kMostStored = 150'000;  // steps remembered, some 200 MB
 
 // Most answers take less time than putting a thread to sleep and waking it up.
@@ -171,10 +170,10 @@ void Game::step(State& s, bool button, int tick, StepInfo& info) {
         return true;
     };
     if (!known()) {
-        // Whoever holds or releases the button mostly does so for a while.
-        std::vector<Shot::Ahead> steps; steps.reserve(kAhead);
+        const int most = std::clamp(ahead, 1, 16);
+        std::vector<Shot::Ahead> steps; steps.reserve(most);
         State t = s;
-        Try one{&t, button, tick, kAhead, true};
+        Try one{&t, button, tick, most, true};
         fly(&one, 1, [&](size_t, int, StepInfo const& i) { steps.emplace_back(t, i); return true; });
         if (steps.empty()) { s.p1.dead = true; info = {}; return; } // closed
         if (Shot::Ahead::count > kMostStored) {

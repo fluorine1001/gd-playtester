@@ -169,7 +169,7 @@ bool flyingMode(Mode m) {
 class Finder {
 public:
     Finder(Simulator const& sim, Section const& sec, SearchOptions const& opt, Progress const& prog, std::atomic<bool> const* cancel)
-        : m_sim(sim), m_sec(sec), m_opt(opt), m_progress(prog), m_cancel(cancel) {}
+        : m_sim(sim), m_model(sim), m_sec(sec), m_opt(opt), m_progress(prog), m_cancel(cancel) { m_model.game = nullptr; }
 
     SearchResult& run(int count) {
         auto t0 = std::chrono::steady_clock::now();
@@ -205,6 +205,7 @@ public:
 
 private:
     Simulator const& m_sim;
+    Simulator m_model;                               // the same without the game
     Section const& m_sec;
     SearchOptions const& m_opt;
     Progress const& m_progress;
@@ -1740,6 +1741,7 @@ private:
                 if (attempt) { k = !k; wait = -1; if (v.next[k] == kDead) return false; }
                 moved = s;
                 for (int i = 0; i < l.length && !moved.dead() && !m_sec.reached(moved); ++i) {
+                    Game::ahead = l.length - i;
                     m_sim.step(moved, k, m_sec.startTick + l.tick + i);
                     buttons.push_back((char)k);
                 }
@@ -1819,7 +1821,7 @@ private:
             for (auto const& it : now) for (int k = 0; k < 2; ++k) {
                 Item n = it;
                 int used = 0;
-                for (; used < l.length && !n.s.dead() && !m_sec.reached(n.s); ++used) m_sim.step(n.s, k, m_sec.startTick + l.tick + used);
+                for (; used < l.length && !n.s.dead() && !m_sec.reached(n.s); ++used) Game::ahead = l.length - used, m_sim.step(n.s, k, m_sec.startTick + l.tick + used);
                 if (n.s.dead()) continue;
                 steps.push_back({it.history, (char)k, used});
                 n.history = (int)steps.size() - 1;
@@ -1885,6 +1887,7 @@ private:
                 g.clicks += down;
             }
             StepInfo info;
+            Game::ahead = same(buttons, i);
             m_sim.step(s, buttons[i], m_sec.startTick + (int)i, &info);
             int count = m_counts.back(); const bool quiet = m_sec.reached(s, -m_opt.quietDistance);
             for (int e = 0; e < info.count; ++e) { g.events.push_back(info.events[e]); g.eventTicks.push_back((int)i); count += !quiet && defines(info.events[e]); }
@@ -1998,6 +2001,14 @@ private:
         if (!g.steps) g.steps = (int)buttons.size();
     }
 
+    // Steps until the next layer.
+    int toLayer(int tick) const { const int l = layerAt(tick); return m_layers[l].tick + m_layers[l].length - tick; }
+    // For how long the button stays as it is.
+    static int same(std::vector<char> const& buttons, size_t from) {
+        size_t to = from + 1;
+        while (to < buttons.size() && to < from + 16 && buttons[to] == buttons[from]) ++to;
+        return (int)(to - from);
+    }
     // The play with one input moved, and the next one by `next` steps. All others are left as they are.
     static std::vector<char> withMoved(std::vector<char> buttons, InputTiming const& in, int at, int next = 0) {
         int turn = in.tick;
@@ -2010,12 +2021,18 @@ private:
     }
     // Whether such a play, changed between two steps, comes back to where it was. `tired`: also within the click limit.
     bool rejoins(std::vector<char> const& buttons, int from, int last, bool tired) const {
+        // Most of them do not, and the simulation is good enough to see which ones are worth asking the game about.
+        if (m_sim.game && !rejoins(m_model, false, buttons, from, last, tired)) return false;
+        return rejoins(m_sim, true, buttons, from, last, tired);
+    }
+    bool rejoins(Simulator const& sim, bool game, std::vector<char> const& buttons, int from, int last, bool tired) const {
         auto alike = [](Player const& a, Player const& b) {
             return std::fabs(a.x - b.x) < 0.5f && std::fabs(a.y - b.y) < 0.5f && std::fabs(a.vy - b.vy) < 0.1 && a.mode == b.mode && a.flipped == b.flipped && a.mini == b.mini && a.speed == b.speed
                 && a.button == b.button && a.grounded == b.grounded && a.dashing == b.dashing;
         };
         int t = from, count = m_counts[t];
         State s = m_states[t];
+        if (!game) s.shot.reset();
         if (!tired) s.p1.strain = s.p1.wait = 0;
         for (const int end = tired ? (int)buttons.size() : std::min<int>(last + kTps, (int)buttons.size()); t < end; ++t) {
             State const& was = m_states[t];
@@ -2023,7 +2040,7 @@ private:
                 if (count != m_counts[t]) return false;
                 if (!tired || (s.p1.strain <= was.p1.strain && s.p1.wait <= was.p1.wait)) return true;
             }
-            StepInfo info; m_sim.step(s, buttons[t], m_sec.startTick + t, &info);
+            StepInfo info; Game::ahead = game ? std::min(same(buttons, t), end - t) : 1; sim.step(s, buttons[t], m_sec.startTick + t, &info);
             if (s.dead()) return false;
             if (m_sec.reached(s)) return tired && t + 1 == end && count == m_counts.back();
             if (!m_sec.reached(s, -m_opt.quietDistance)) for (int e = 0; e < info.count; ++e) count += defines(info.events[e]);
@@ -2039,7 +2056,7 @@ private:
         int count = m_counts[t];
         std::vector<char> out(buttons.begin(), buttons.begin() + t), rest;
         auto run = [&](bool b) {
-            StepInfo info; m_sim.step(s, b, m_sec.startTick + t, &info); out.push_back(b); ++t;
+            StepInfo info; Game::ahead = b != in.press ? to - t : toLayer(t); m_sim.step(s, b, m_sec.startTick + t, &info); out.push_back(b); ++t;
             if (!m_sec.reached(s, -m_opt.quietDistance)) for (int e = 0; e < info.count; ++e) count += defines(info.events[e]);
             return !s.dead() && !m_sec.reached(s);
         };
@@ -2063,7 +2080,7 @@ private:
         State s = m_states[from]; int n = 0;
         for (int i = from; i < to; ++i) {
             const bool held = s.p1.button;
-            StepInfo info; m_sim.step(s, buttons[i], m_sec.startTick + i, &info);
+            StepInfo info; Game::ahead = std::min(same(buttons, i), to - i); m_sim.step(s, buttons[i], m_sec.startTick + i, &info);
             n += (bool)buttons[i] != held;
             if (held) for (int e = 0; e < info.count; ++e) n += 2 * (info.events[e].kind == EventKind::Jump);
         }
@@ -2086,13 +2103,13 @@ private:
                 State s = m_states[t];
                 // The click limit is about what a play needs, not about how exactly it must be timed.
                 s.p1.strain = s.p1.wait = 0;
-                for (; t < at; ++t) { m_sim.step(s, !in.press, m_sec.startTick + t); if (s.dead()) return false; if (m_sec.reached(s)) return true; }
+                for (; t < at; ++t) { Game::ahead = at - t; m_sim.step(s, !in.press, m_sec.startTick + t); if (s.dead()) return false; if (m_sec.reached(s)) return true; }
                 m_sim.step(s, in.press, m_sec.startTick + t);
                 if (s.dead()) return false;
                 if (m_sec.reached(s)) return true;
                 ++t;
                 for (; t < m_layers.back().tick && m_layers[layerAt(t)].tick != t; ++t) {
-                    m_sim.step(s, in.press, m_sec.startTick + t);
+                    Game::ahead = toLayer(t); m_sim.step(s, in.press, m_sec.startTick + t);
                     if (s.dead()) return false;
                     if (m_sec.reached(s)) return true;
                 }
@@ -2116,7 +2133,7 @@ private:
                     next.clear();
                     for (State const& from : now) for (int k = 0; k < 2; ++k) {
                         State n = from;
-                        for (int i = 0; i < l.length && !n.dead() && !m_sec.reached(n); ++i) m_sim.step(n, k, m_sec.startTick + l.tick + i);
+                        for (int i = 0; i < l.length && !n.dead() && !m_sec.reached(n); ++i) Game::ahead = l.length - i, m_sim.step(n, k, m_sec.startTick + l.tick + i);
                         if (n.dead()) continue;
                         if (m_sec.reached(n)) return true;
                         const bool copy = std::any_of(next.begin(), next.end(), [&](State const& o) { return std::fabs(o.p1.y - n.p1.y) < 1 && std::fabs(o.p1.vy - n.p1.vy) < 0.2 && o.p1.button == n.p1.button; });
@@ -2133,8 +2150,8 @@ private:
                 int t = std::min(at, in.tick);
                 State s = m_states[t];
                 s.p1.strain = s.p1.wait = 0;
-                for (; t < at; ++t) { m_sim.step(s, !in.press, m_sec.startTick + t); if (s.dead() || m_sec.reached(s)) return false; }
-                do { m_sim.step(s, in.press, m_sec.startTick + t); ++t; if (s.dead() || m_sec.reached(s)) return false; }
+                for (; t < at; ++t) { Game::ahead = at - t; m_sim.step(s, !in.press, m_sec.startTick + t); if (s.dead() || m_sec.reached(s)) return false; }
+                do { Game::ahead = toLayer(t); m_sim.step(s, in.press, m_sec.startTick + t); ++t; if (s.dead() || m_sec.reached(s)) return false; }
                 while (t < m_layers.back().tick && m_layers[layerAt(t)].tick != t);
                 const int around = stageAt[std::min<size_t>(t, stageAt.size() - 1)];
                 for (int d : {0, 1, -1, 2, -2}) if (around + d >= 0 && around + d < (int)m_stages.size() && lookup(s, t, around + d, false) >= 0) return true;

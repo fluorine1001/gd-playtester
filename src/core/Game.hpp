@@ -47,6 +47,7 @@ public:
     // For other threads. After `close` nothing moves any more: every play counts as over.
     void fly(Try* tries, size_t count, After const& after);
     void step(State& s, bool button, int tick, StepInfo& info); // clicks are not counted here
+    static inline thread_local int ahead = 1;              // how many steps the button is going to stay like that; flown at once
     void close();
     bool closed() const { return m_closed; }
 

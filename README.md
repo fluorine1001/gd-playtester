@@ -7,8 +7,8 @@ play through a part of a level, lets you watch each one, and rates how hard it i
 
 1. Play the level and pause where the part should start. Press **Playtest**, then **Set here** next to *Start*
    (this places a practice checkpoint). Without it, the part starts at the last checkpoint or the level start.
-   **Start pos** instead takes an exact position, mode, speed, size, gravity and direction, like the start
-   position object of the editor; Y counts from the ground.
+   **Start pos** instead opens the level, where the start can be put anywhere with any gamemode, speed and so on, like
+   the start position object of the editor; Y counts from the ground.
 2. Type the end percentage, or pause there and press **Set here** next to *End*.
 3. **Analyze.** The game flies through the part once to record moving objects, and once more for every trigger
    orb and touch trigger to see what it does. Then the search runs.

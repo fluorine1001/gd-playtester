@@ -24,9 +24,12 @@ play through a part of a level, lets you watch each one, and rates how hard it i
 drawn there is closed: a play whose hitbox touches an area does not count. After **Done** the search runs again at once,
 without another scan if there has been one. Areas are saved per level (levels that were never uploaded: by name).
 
+The screen is laid out like the game's editor. **Build** (1) has the tools that draw, **Edit** (2) those that select, move and
+flip, **Delete** (3) the eraser. As there, dragging beside everything moves the view unless **Swipe** (T) is on.
+
 | Key | Tool | |
 | --- | --- | --- |
-| V | Selection | click, or drag a frame; the handles scale (Shift: in proportion, Alt: from the centre) and rotate (Shift: 15° steps); Alt+drag copies |
+| V | Selection | click, or with Swipe or Shift drag a frame; the handles scale (Shift: in proportion, Alt: from the centre) and rotate (Shift: 15° steps); Alt+drag copies |
 | A | Direct selection | drags single points, several points or whole sides |
 | P | Pen | corner after corner; on a selected area it adds points to sides and removes points |
 | M, L | Rectangle, ellipse | snap to the grid and to the edges of blocks; a click fills one cell |
@@ -35,10 +38,13 @@ without another scan if there has been one. Areas are saved per level (levels th
 | S | Start and end | see below |
 | H, Space | Hand | |
 
-Ctrl+Z / Ctrl+Shift+Z, Ctrl+C / X / V, Ctrl+F (paste in place), Ctrl+D (copy next to it), Ctrl+A, Delete, arrow keys (Shift:
-one block). Wheel: up and down, with Shift sideways, with Ctrl zoom. The buttons at the bottom grow, shrink, unite, cut
+Ctrl+Z / Ctrl+Shift+Z, Ctrl+C / X / V, Ctrl+F (paste in place), Ctrl+D (copy next to it), Ctrl+A, Alt+D (deselect), Delete, arrow keys (Shift:
+one block). Wheel: up and down, with Shift sideways, with Ctrl zoom. The buttons under **Edit** grow, shrink, unite, cut
 out and mirror the selected areas. An area can be limited to one icon of a dual, and to a range of percentages, for levels that
 come back to the same place. Objects that move are drawn where the player meets them once the part has been scanned.
+
+The setting **Save editor screens** writes the layout of the game's editor and of this one to `ui/` in the save folder of the
+mod when they are opened: places, sizes and names of the pictures, not the pictures themselves.
 
 ### Start and end
 

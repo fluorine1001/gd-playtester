@@ -40,6 +40,7 @@ public:
     void release();
     void cancel();                      // back to how it was before the press; also drops an unfinished shape
     bool busy() const { return m_drag != Drag::None; }
+    bool framing() const { return m_drag == Drag::Marquee; } // nothing was hit, a frame is being drawn
 
     // --- commands for the selection; locked areas stay as they are ---
     void selectAll();

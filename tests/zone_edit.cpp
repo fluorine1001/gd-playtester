@@ -49,6 +49,8 @@ int main() {
         click(e, {180, 150}, kShift); CHECK(e.selection == std::vector<int>{0}, "take away");
         click(e, {500, 500}); CHECK(e.selection.empty(), "none");
         pull(e, {0, 100}, {40, 130}); CHECK(e.selection == (std::vector<int>{0, 2}), "marquee touches");
+        { const auto before = e.selection; e.press({250, 300}, 1, {}); CHECK(e.framing(), "beside everything"); e.cancel(); CHECK(!e.busy() && e.selection == before, "moving the view keeps the selection"); }
+        e.press({60, 150}, 1, {}); CHECK(!e.framing(), "on an area"); e.cancel();
         pull(e, {140, 100}, {220, 200}, kShift); CHECK(e.selection.size() == 3, "marquee adds");
         e.deselect(); e.zones[2].locked = true; click(e, {60, 150}); CHECK(e.selection == std::vector<int>{0}, "locked is skipped");
         e.selectAll(); CHECK(e.selection == (std::vector<int>{0, 1}), "all but locked"); CHECK(!e.canUndo(), "selecting is no step");

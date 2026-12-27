@@ -67,11 +67,12 @@ protected:
     bool m_straight = true;                             // the level never passes a place twice
     Drag m_drag = Drag::None;
     cocos2d::CCPoint m_pressed, m_last;                 // on screen
-    bool m_space = false;
+    bool m_space = false, m_moved = false;
     int m_page = 0;                                     // of the list
-    static inline bool s_decoration = true, s_list = true, s_snapToObjects = true;
+    static inline bool s_decoration = true, s_list = false, s_snapToObjects = true, s_swipe = false;
     static inline float s_grid = 30, s_brush = 10;
     static inline gdp::Tool s_tool = gdp::Tool::Box;
+    static inline gdp::Tool s_last[3] = {gdp::Tool::Box, gdp::Tool::Select, gdp::Tool::Eraser}; // of every tab
 
     static gdp::ZoneEdit::Keys keys();
     void goTo(int zone);                                // brings it into view
@@ -84,12 +85,17 @@ protected:
     void refresh();
     void buildTools();
     void buildList();
+    void buildHints();
     void buildProperties();
+    void openTab(int tab);
     void buildPart();
     bool overBars(cocos2d::CCPoint at) const;
     float listHeight() const;
     CCMenuItemSpriteExtra* button(char const* caption, char const* bg, float scale, cocos2d::CCPoint at, std::function<void()> action);
-    std::vector<cocos2d::CCLabelBMFont*> note(std::string const& words, float y, int opacity = 255);
+    float note(std::string const& words, float left, float y, int opacity = 255, bool warning = false);
+    CCMenuItemSpriteExtra* block(std::string const& caption, char const* bg, cocos2d::CCSize size, cocos2d::CCPoint at, std::function<void()> action);
+    void picture(char const* frame, char const* caption, cocos2d::CCPoint at, std::function<void()> action);
+    void action(char const* caption, cocos2d::CCPoint at, bool enabled, std::function<void()> action);
     void icon(char const* frame, float scale, cocos2d::CCPoint at, std::function<void()> action, bool enabled = true);
     cocos2d::CCNode* toolPicture(gdp::Tool tool);
     std::function<void(cocos2d::CCObject*)> afterClick(std::function<void()> action);

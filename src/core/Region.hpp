@@ -17,6 +17,7 @@
 // at the very edge of a region; then the other input is taken.
 #pragma once
 #include "Search.hpp"
+#include "Game.hpp"
 
 namespace gdp {
 
@@ -24,7 +25,11 @@ struct Regions {
     bool complete = false;           // false: cancelled, or something here cannot be put into ranges (`why`)
     std::string why;
     bool through = false;            // something gets from the start to the end
+    bool further = false;            // and survives for a while after it
     std::vector<char> buttons;       // one way, flown in the game
+    // Every step that has been worked out. From `start`, a search never has to ask the game: it can go to wherever the player can get.
+    std::shared_ptr<Atlas const> atlas; State start;
+    std::vector<float> trap;         // per step: share of the heights that can be reached but do not get through any more
     int retries = 0;                 // steps taken back on the way
     std::vector<int> width;          // manners at each step
     long long manners = 0, asked = 0, pieces = 0, ranges = 0, taken = 0, rough = 0; // steps of the game; edges left open
@@ -33,6 +38,6 @@ struct Regions {
     double forward = 0, backward = 0, flight = 0; // seconds
     std::string text() const;
 };
-Regions regions(Simulator const& sim, Section const& section, std::atomic<bool> const* cancel = nullptr, std::function<void(float)> const& progress = {});
+Regions regions(Simulator const& sim, Section const& section, float further = 0, std::atomic<bool> const* cancel = nullptr, std::function<void(float)> const& progress = {});
 
 } // namespace gdp

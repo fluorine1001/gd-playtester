@@ -365,10 +365,12 @@ private:
         if (!m_sim.game) for (int i = 0; i < 2 * count; ++i) { m_sim.step(states[i], inputOf(i), now, &infos[i]); lives[i] = !states[i].dead(); }
         else {
             Game::Try tries[2 * kBatch]; int whose[2 * kBatch], n = 0;
+            // Where every step is known, so is what gets through; without a play to come back to, how far the others get is of interest, too.
+            auto const* atlas = states[0].shot->atlas(); const bool through = m_options.along && atlas && atlas->clickCost == m_sim.clickCost;
             for (int i = 0; i < 2 * count; ++i) {
                 bool button = inputOf(i);
                 lives[i] = m_sim.press(states[i], button, now);
-                if (lives[i]) { whose[n] = i; tries[n++] = {&states[i], button, now, 1, true}; }
+                if (lives[i]) { whose[n] = i; tries[n++] = {&states[i], button, now, 1, true, through}; }
             }
             m_sim.game->fly(tries, n, [&](size_t k, int, StepInfo const& info) { infos[whose[k]] = info; return true; });
             for (int k = 0; k < n; ++k) lives[whose[k]] = !states[whose[k]].dead();

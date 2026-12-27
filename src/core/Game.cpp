@@ -198,6 +198,18 @@ void Game::resume() {
 
 void Game::fly(Try* tries, size_t count, After const& after) {
     if (!count) return;
+    if (tries[0].s->shot->atlas()) { // all of one search are
+        for (size_t i = 0; i < count && !m_closed; ++i) {
+            Try& t = tries[i];
+            for (int k = 0; k < t.steps; ++k) {
+                StepInfo info;
+                t.s->shot->atlas()->step(*t.s, t.button, t.tick + k, t.through, info); ++m_looked;
+                if (!after(i, k, info) || t.s->dead()) break;
+            }
+        }
+        if (m_closed) for (size_t i = 0; i < count; ++i) tries[i].s->p1.dead = true;
+        return;
+    }
     Work w; w.tries = tries; w.count = count; w.after = &after; w.ended.assign(count, 0);
     bool asked = false;
     {
@@ -220,6 +232,7 @@ void Game::close() {
 }
 
 void Game::step(State& s, bool button, int tick, StepInfo& info) {
+    if (auto const* atlas = s.shot->atlas()) { atlas->step(s, button, tick, false, info); ++m_looked; if (m_closed) s.p1.dead = true; return; }
     const uint8_t strain = s.p1.strain, wait = s.p1.wait;
     auto known = [&] {
         State next;

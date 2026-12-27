@@ -968,7 +968,7 @@ void Session::startSearch() {
     });
     job->world.build();
     job->options.live = std::make_shared<gdp::SearchLive>();
-    job->options.every = std::max(every, 0); job->options.regions = every < 0;
+    job->options.every = std::max(every, 0); job->options.regions = every == -1 || every == -2; job->options.atlas = every == -3;
     job->options.maxGroups = (int)Mod::get()->getSettingValue<int64_t>("max-types");
     job->rating.passRate = Mod::get()->getSettingValue<int64_t>("pass-rate") / 100.0;
     job->rating.nerve = -std::log(1 - Mod::get()->getSettingValue<double>("nerves") / 100) / 60;
@@ -1071,6 +1071,8 @@ void Session::rateAll(Job& job) {
     sim.clickCost = job.clickCost;
     sim.game = job.game.get();
     std::atomic<size_t> next{0};
+    gdp::Section section = job.section;
+    if (job.result.known.shot) section.start = job.result.known;
     gdp::JudgeMemory memory; // the plays are the same for most of a long level
     using Clock = std::chrono::steady_clock;
     const auto begin = Clock::now(); const long long before = job.game ? job.game->steps() : 0;
@@ -1078,7 +1080,7 @@ void Session::rateAll(Job& job) {
         for (size_t i; !job.cancel && (i = next++) < count;) {
             auto const& play = job.result.groups[i];
             job.difficulties[i] = gdp::rate(play, job.result, sim.physics, job.rating);
-            job.gameplay[i] = gdp::judge(play, job.result, job.difficulties[i], sim, job.section, job.onsets, &job.screen, {}, &memory);
+            job.gameplay[i] = gdp::judge(play, job.result, job.difficulties[i], sim, section, job.onsets, &job.screen, {}, &memory);
         }
     };
     std::vector<std::thread> helpers;

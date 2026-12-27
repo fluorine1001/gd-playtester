@@ -535,7 +535,7 @@ private:
                     if (button && !s.p1.button && !m_sim.rested(s.p1)) outcomes[i].killer = -1;
                     helds[i] = button && s.p1.button;
                     s.shot = shots[i / 2];
-                    if (m_sim.press(s, button, m_sec.startTick + cur.tick)) { tries.push_back({&s, button, m_sec.startTick + cur.tick, cur.length}); whose.push_back(i); }
+                    if (m_sim.press(s, button, m_sec.startTick + cur.tick)) { tries.push_back({&s, button, m_sec.startTick + cur.tick, cur.length, false, s.shot->atlas() && s.shot->atlas()->clickCost == m_sim.clickCost}); whose.push_back(i); }
                 }
                 m_sim.game->fly(tries.data(), tries.size(), [&](size_t at, int k, StepInfo const& info) {
                     const int i = whose[at]; State& s = states[i];
@@ -2516,11 +2516,50 @@ private:
     }
 };
 
+static SearchResult findIn(Simulator const& sim, Section const& section, SearchOptions const& options, Progress const& progress, std::atomic<bool> const* cancel, Regions const* known);
+
 SearchResult findPlays(Simulator const& sim, Section const& section, SearchOptions const& options,
                        Progress const& progress, std::atomic<bool> const* cancel) {
+    if (!options.atlas || !sim.game || options.every > 0 || options.regions) return findIn(sim, section, options, progress, cancel, nullptr);
+    // Everything the game would say first, and then the search in that.
+    float shown = 0;
+    const Regions all = regions(sim, section, options.beyondEnd, cancel, [&](float f) { if (progress) progress(shown = std::max(shown, 0.7f * f)); });
+    if (!all.complete) {
+        if (cancel && *cancel) { SearchResult none; none.cancelled = true; none.attempt = plainly({0}, sim, section); return none; }
+        SearchResult r = findIn(sim, section, options, [&](float f) { if (progress && f > shown) progress(shown = f); }, cancel, nullptr);
+        r.course = "without an atlas (" + all.text() + "); " + r.course;
+        return r;
+    }
+    Section mapped = section; mapped.start = all.start;
+    const long long asked = sim.game->steps(), looked = sim.game->looked();
+    SearchResult r = findIn(sim, mapped, options, [&](float f) { f = 0.7f + 0.3f * f; if (progress && f > shown) progress(shown = f); }, cancel, &all);
+    r.seconds += all.forward + all.backward + all.flight; r.known = all.start; r.trap = all.trap;
+    // An atlas is exact except for rounding. What is shown is what the game makes of the inputs.
+    auto kinds = [](Group const& g) { std::vector<Event> all = g.events; for (auto& e : all) if (!definesType(e.kind)) e.id = 0; return all; };
+    int lost = 0; const size_t count = r.groups.size();
+    for (size_t i = 0; i < r.groups.size() && !(cancel && *cancel);) {
+        Group& g = r.groups[i]; std::vector<char> buttons;
+        for (int t = 0; t < g.steps; ++t) buttons.push_back(g.path[t + 1].button);
+        Group real = plainly(buttons, sim, section);
+        if (real.steps == g.steps && kinds(real) == kinds(g)) {
+            std::copy(real.path.begin(), real.path.end(), g.path.begin());
+            std::copy(real.events.begin(), real.events.end(), g.events.begin()); // which block a jump begins on is not kept in an atlas
+            ++i;
+        }
+        else { ++lost; r.groups.erase(r.groups.begin() + i); }
+    }
+    if (r.groups.empty() && count && !all.buttons.empty()) { r.groups.push_back(plainly(all.buttons, sim, section)); r.groups[0].exact = true; }
+    if (lost) { r.unconfirmed += lost; r.complete = false; }
+    char text[160]; std::snprintf(text, sizeof text, "; %zu of %zu plays are the same in the game, %lld steps of the game after the atlas, %lld looked up; ", count - lost, count, sim.game->steps() - asked, sim.game->looked() - looked);
+    r.course += text + all.text();
+    return r;
+}
+
+static SearchResult findIn(Simulator const& sim, Section const& section, SearchOptions const& options,
+                           Progress const& progress, std::atomic<bool> const* cancel, Regions const* known) {
     if (options.every > 0) { SearchResult counted; counted.course = every(sim, section, options.every, cancel).text(); counted.attempt = plainly({0}, sim, section); return counted; }
     if (options.regions) {
-        const Regions all = regions(sim, section, cancel, progress);
+        const Regions all = regions(sim, section, 0, cancel, progress);
         SearchResult r; r.course = all.text(); r.reachable = all.through; r.attempt = plainly(all.buttons.empty() ? std::vector<char>{0} : all.buttons, sim, section);
         if (!all.buttons.empty()) { r.groups.push_back(plainly(all.buttons, sim, section)); r.groups[0].exact = true; }
         return r;
@@ -2530,7 +2569,9 @@ SearchResult findPlays(Simulator const& sim, Section const& section, SearchOptio
     // First of all one way, by a search that misses none (Reach.hpp). It alone decides whether there is a way.
     share = 0.5f;
     ReachOptions one; one.further = options.beyondEnd; one.live = options.live.get();
-    const ReachResult way = reach(sim, section, one, cancel, tell);
+    ReachResult way;
+    if (known && known->through && !known->buttons.empty()) { way.verdict = ReachResult::Verdict::Found; way.buttons = known->buttons; way.further = known->further; }
+    else way = reach(sim, section, one, cancel, tell);
     if (way.verdict != ReachResult::Verdict::Found) {
         SearchResult none;
         none.cancelled = way.verdict == ReachResult::Verdict::Stopped;

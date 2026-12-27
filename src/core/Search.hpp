@@ -53,6 +53,7 @@ struct SearchOptions {
     int flyingStep = 4;         // steps an input is held at least while searching ship/swing parts
     int every = 0;              // for tests: only count every play that gets through, with at most so many states per step (Reach.hpp)
     bool regions = false;      // for tests: only the regions that get through, see Region.hpp
+    bool atlas = false;        // work every step out first, see Region.hpp, and search in what is known then
     int whole = 1500;           // steps up to which all types of the section are told apart; in longer ones those along the way, see `along`
     float beyondEnd = 60;       // a play must also survive this distance after the end
     float quietDistance = 25;   // clicks this close to the end do not create new types
@@ -99,6 +100,7 @@ struct SearchResult {
     Group attempt;                   // if there is no way: a play up to the furthest point
     bool tooFast = false;            // there is no way because of the click limit only
     double seconds = 0;
+    State known;                    // with a shot: the start in an atlas of all steps, to go on looking around without the game
     std::string course;              // of a long section: what took how long, for the report
 };
 

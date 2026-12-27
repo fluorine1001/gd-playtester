@@ -21,6 +21,15 @@
 
 namespace gdp {
 
+struct Shot; class Game;
+// Steps that are known already (Region.hpp). A state whose shot belongs to one is never handed to the game.
+struct Atlas {
+    int clickCost = 0;                                      // for which `through` holds
+    virtual ~Atlas() = default;
+    // One step on. With `through`, a state that does not get to the end any more counts as dead.
+    virtual void step(State& s, bool button, int tick, bool through, StepInfo& info) const = 0;
+};
+
 // A player as the game keeps it. What has been tried from here before is remembered.
 struct Shot {
     virtual ~Shot();
@@ -34,6 +43,7 @@ struct Shot {
     virtual uint64_t flat() const { return alike(); }
     // And without how far along it is: what decides how it goes on where nothing can be touched.
     virtual uint64_t loose() const { return flat(); }
+    virtual Atlas const* atlas() const { return nullptr; }
     struct Ahead;
     mutable std::unique_ptr<Ahead> ahead[2];
 };
@@ -49,8 +59,8 @@ struct Shot::Ahead {
 class Game {
 public:
     // `State::shot` says where to go on; `s` ends up `steps` later, or where the player dies. Only the state after the
-    // last step can be gone on from, or every one with `all`.
-    struct Try { State* s; bool button; int tick, steps; bool all = false; };
+    // last step can be gone on from, or every one with `all`. `through`: only what gets to the end is of interest, see Atlas.
+    struct Try { State* s; bool button; int tick, steps; bool all = false; bool through = false; };
     // Called on the thread of the game after every step, also a deadly one; false ends this try: (which one, step
     // within it, what happened).
     using After = std::function<bool(size_t, int, StepInfo const&)>;
@@ -80,6 +90,7 @@ public:
     static inline bool study = false;
     std::string motions() const;
     long long steps() const { return m_steps; }
+    long long looked() const { return m_looked; }          // steps taken from an atlas
     double busy() const { return m_seconds; }              // spent on them
 
 protected:
@@ -112,7 +123,7 @@ private:
     void note(State const& before, State const& after, bool button, Seen const& seen);
     std::deque<std::weak_ptr<Shot const>> m_stored;        // where steps are remembered, the oldest first
     int m_at = 0; bool m_stuck = false;
-    std::atomic<long long> m_steps{0}; double m_seconds = 0;
+    std::atomic<long long> m_steps{0}, m_looked{0}; double m_seconds = 0;
     friend struct Shot;
     static inline std::mutex m_known[64];
     static std::mutex& known(Shot const* s) { return m_known[(reinterpret_cast<uintptr_t>(s) >> 6) % 64]; }

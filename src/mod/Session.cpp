@@ -1072,6 +1072,7 @@ void Session::rateAll(Job& job) {
     sim.game = job.game.get();
     std::atomic<size_t> next{0};
     gdp::JudgeMemory memory; // the plays are the same for most of a long level
+    using Clock = std::chrono::steady_clock;
     const auto begin = Clock::now(); const long long before = job.game ? job.game->steps() : 0;
     auto rate = [&] {
         for (size_t i; !job.cancel && (i = next++) < count;) {

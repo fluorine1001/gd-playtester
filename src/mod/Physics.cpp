@@ -255,10 +255,12 @@ gdp::Mode modeNow(PlayerObject* p) {
 
 } // namespace
 
+// The offset of the box is worked out by the game when it is needed for the first time, so whether that has happened
+// yet says more about earlier flights than about this one.
 bool Place::operator==(Place const& o) const {
     return x == o.x && y == o.y && xOffset == o.xOffset && yOffset == o.yOffset && xPlain == o.xPlain && yPlain == o.yPlain && turnX == o.turnX && turnY == o.turnY
         && xScale == o.xScale && yScale == o.yScale && nodeX == o.nodeX && nodeY == o.nodeY && rotationX == o.rotationX && rotationY == o.rotationY
-        && scaleX == o.scaleX && scaleY == o.scaleY && last.x == o.last.x && last.y == o.last.y && box.x == o.box.x && box.y == o.box.y && hasBox == o.hasBox && column == o.column && row == o.row
+        && scaleX == o.scaleX && scaleY == o.scaleY && last.x == o.last.x && last.y == o.last.y && (!hasBox || !o.hasBox || (box.x == o.box.x && box.y == o.box.y)) && column == o.column && row == o.row
         && late == o.late && plainLate == o.plainLate && off == o.off && offFor == o.offFor && gone == o.gone && goneToo == o.goneToo && flipX == o.flipX && flipY == o.flipY;
 }
 
@@ -324,6 +326,11 @@ void Recording::clear(Recording const& like) {
 void Recording::step(PlayLayer* layer, int tick, bool button) {
     m_tick = tick;
     if (!problem.empty()) return;
+    if (tick == 0) for (int k = 0; k < 2; ++k) { // a restart leaves this clock running, so every flight would have another time
+        auto& time = playerOf(layer, k)->m_totalTime;
+        if (shared->clocked) time = shared->clock[k]; else shared->clock[k] = time;
+    }
+    if (tick == 0) shared->clocked = true;
     const bool store = keep || (expected && tick == expectedAt);
     if (store) {
         std::vector<uint64_t> block; readBlock(layer, block, button);
@@ -649,8 +656,14 @@ std::string Recording::unlike(Recording const& real, int a, int b, bool& world) 
             Place const &p = mine[placeAt(mine, t)].second, &q = others[placeAt(others, t)].second;
             const float x = at(t).x, reach = 900 + things[i].reach;
             if (p == q || (std::fabs((float)p.x - x) >= reach && std::fabs((float)q.x - x) >= reach)) return {};
+            std::string what;
+            auto differ = [&](const char* name, auto const& a, auto const& b) { if (!(a == b)) what += fmt::format(" {} {}/{}", name, a, b); };
+#define DIFFER(field) differ(#field, p.field, q.field)
+            DIFFER(xOffset); DIFFER(yOffset); DIFFER(xPlain); DIFFER(yPlain); DIFFER(turnX); DIFFER(turnY); DIFFER(xScale); DIFFER(yScale); DIFFER(nodeX); DIFFER(nodeY);
+            DIFFER(rotationY); DIFFER(scaleX); DIFFER(scaleY); DIFFER(last.x); DIFFER(last.y); DIFFER(late); DIFFER(plainLate); DIFFER(offFor); DIFFER(gone); DIFFER(goneToo); DIFFER(flipX); DIFFER(flipY);
+#undef DIFFER
             return fmt::format("step {}: object {} at {} {} turned {} off {} square {} {} instead of {} {} turned {} off {} square {} {}", t, (int)things[i].object->m_objectID,
-                p.x, p.y, p.rotationX, p.off, p.column, p.row, q.x, q.y, q.rotationX, q.off, q.column, q.row);
+                p.x, p.y, p.rotationX, p.off, p.column, p.row, q.x, q.y, q.rotationX, q.off, q.column, q.row) + what;
         };
         if (auto bad = look(a); !bad.empty()) return bad;
         for (auto places : {&mine, &others}) for (auto const& [t, p] : *places) if (t > a && t < b) if (auto bad = look(t); !bad.empty()) return bad;

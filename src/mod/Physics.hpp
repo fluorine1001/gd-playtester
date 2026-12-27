@@ -98,6 +98,7 @@ public:
         bool unsure = false;                                         // one of them has moved in a way that is not understood
         std::vector<EnhancedGameObject*> usable;                     // orbs, pads and portals
         std::vector<GameObject*> breakable;
+        double clock[2] = {}; bool clocked = false;                  // m_totalTime of the players at the start
         bool events = false;                                         // something waits for what happens to the player
         int passed(PlayerObject* p) const;
     };
@@ -197,7 +198,11 @@ public:
     void used(EnhancedGameObject* object, PlayerObject* player);
     void broke(GameObject* object);
     void influenced(int uid) { m_influences.push_back(uid * 2 + m_second); } // the player has set something off
-    static bool mayTrigger(EffectGameObject* object) { return object->m_objectID == 1917 || object->m_objectID == 2900; }
+    // Those that only do something to the player, so a play that is only tried may set them off: reverse, rotate, speed.
+    static bool mayTrigger(EffectGameObject* object) {
+        const int id = object->m_objectID;
+        return id == 1917 || id == 2900 || (id >= 200 && id <= 203) || id == 1334;
+    }
     static bool aims(EffectGameObject* o) { return o->m_objectID == 901 && (o->m_targetPlayer1 || o->m_targetPlayer2) && !o->m_isDynamicMode; } // at the player, once
     static bool onlyLooks(int id);                                   // triggers that cannot change what a player can do
     static inline int touching = 0;                                  // a trigger that goes off now has been touched by the player

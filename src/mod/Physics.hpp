@@ -102,7 +102,7 @@ public:
         bool unsure = false;                                         // one of them has moved in a way that is not understood
         std::vector<EnhancedGameObject*> usable;                     // orbs, pads and portals
         std::vector<GameObject*> breakable;
-        double clock[2] = {}; bool clocked = false;                  // m_totalTime of the players at the start
+        double clock[2] = {}, levelClock = 0; bool clocked = false;  // m_totalTime of the players and of the level at the start
         bool events = false;                                         // something waits for what happens to the player
         int passed(PlayerObject* p) const;
     };

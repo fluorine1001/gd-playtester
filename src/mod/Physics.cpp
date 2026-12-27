@@ -407,7 +407,8 @@ void Recording::step(PlayLayer* layer, int tick, bool button) {
         auto& time = playerOf(layer, k)->m_totalTime;
         if (shared->clocked) time = shared->clock[k]; else shared->clock[k] = time;
     }
-    if (tick == 0) shared->clocked = true;
+    // The players take theirs over from the level at the next step.
+    if (tick == 0) { auto& time = layer->m_gameState.m_totalTime; if (shared->clocked) time = shared->levelClock; else shared->levelClock = time; shared->clocked = true; }
     const bool store = keep || (expected && tick == expectedAt);
     if (store) {
         std::vector<uint64_t> block; readBlock(layer, block, button);

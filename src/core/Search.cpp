@@ -2308,8 +2308,8 @@ class Alongside {
         return !s.dead();
     }
     // The inputs from step `at` to the end of the section. `gone`: there is no way on, or none for which 0.1 units more or less in
-    // height do not matter (0.5 with four `levels`) if `left` is not 0. A ship that is going to crash can be in more states than anybody could try.
-    std::vector<char> lead(State const& s, int at, long long tries, bool& gone, long long& left, int levels = 4) const {
+    // height do not matter (0.5 with two `levels`) if `left` is not 0. A ship that is going to crash can be in more states than anybody could try.
+    std::vector<char> lead(State const& s, int at, long long tries, bool& gone, long long& left, int levels = 2) const {
         std::vector<State> states;
         if (at < (int)m_way.size()) {
             std::vector<char> rest(m_way.begin() + at, m_way.end());
@@ -2377,11 +2377,11 @@ public:
         // A little effort for each at first, and more for the ones that are left. When all are settled that easily, once more
         // and finer for those that have not been proven to end.
         int left = (int)m_others.size(), unproven = 0;
-        for (int levels : {4, 5}) {
+        for (int levels : {2, 3}) {
             unproven = 0;
             std::vector<Other*> open;
             for (auto& o : m_others) if (!o.done) open.push_back(&o);
-            const float from = levels == 4 ? 0.8f : 0.9f; const size_t all = open.size();
+            const float from = levels == 2 ? 0.8f : 0.9f; const size_t all = open.size();
             for (long long tries = 20'000; !open.empty() && !stopped(); tries *= 4) for (size_t i = 0; i < open.size() && !stopped();) {
                 left = (int)open.size() + unproven;
                 if (m_opt.live) m_opt.live->open = left;

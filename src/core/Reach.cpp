@@ -11,7 +11,7 @@
 namespace gdp {
 namespace {
 
-constexpr int kLevels = 10;          // the last one is exact; one with a twin in the one before, see Shot::alike, comes last whatever the others say
+constexpr int kLevels = 8;           // the last one is exact; one with a twin in the one before, see Shot::alike, comes last whatever the others say
 
 uint64_t mix(uint64_t h, uint64_t v) {
     h ^= v + 0x9E3779B97F4A7C15ull + (h << 6) + (h >> 2);
@@ -396,21 +396,17 @@ private:
         };
         rough(s.p1); if (s.dual) rough(s.p2);
         if (coasts(s.p1.mode)) h = mix(h, m_sim.rested(s.p1));
-        // The first two are whole regions, up to half a block high: one state is enough to see whether a region leads anywhere, and that
-        // saves about two fifths of all steps. From kFine on, more than height and speed counts.
-        static constexpr double kFines[kLevels - 2] = {8, 2.5, 1, 1 / 4., 1 / 16., 1 / 64., 1 / 256., 1 / 1024.};
-        constexpr int kFine = 3;
-        for (int l = 0; l < kLevels - 2; ++l) {
-            const double fine = kFines[l];
+        double fine = 1;
+        for (int l = 0; l < kLevels - 2; ++l, fine /= 4) {
             uint64_t k = h;
             auto place = [&](Player const& p) {
                 k = mix(k, (uint64_t)cell(p.y, (coasts(p.mode) ? 2 : 0.5) * fine));
                 if (p.mode != Mode::Wave) k = mix(k, (uint64_t)cell(p.vy, (coasts(p.mode) ? 0.4 : 0.2) * fine));
-                if (l >= kFine) { k = mix(k, (uint64_t)cell(p.x, 1.5 * fine)); if (m_sim.world->tilted) k = mix(k, (uint64_t)cell(p.turn, fine)); }
+                if (l) { k = mix(k, (uint64_t)cell(p.x, 1.5 * fine)); if (m_sim.world->tilted) k = mix(k, (uint64_t)cell(p.turn, fine)); }
             };
             place(s.p1); if (s.dual) place(s.p2);
-            if (l >= kFine) for (int i = 0; i < s.acts.count; ++i) k = mix(k, (uint64_t)s.acts.tick[i] >> std::max(0, 2 + kFine - l));
-            if (l == kFine) k = mix(k, m_sim.rested(s.p1)); else if (l == kFine + 1) k = mix(k, (uint64_t)s.p1.wait); else if (l > kFine + 1) k = mix(k, (uint64_t)s.p1.wait << 8 | s.p1.strain);
+            if (l) for (int i = 0; i < s.acts.count; ++i) k = mix(k, (uint64_t)s.acts.tick[i] >> std::max(0, 3 - l));
+            if (l == 1) k = mix(k, m_sim.rested(s.p1)); else if (l == 2) k = mix(k, (uint64_t)s.p1.wait); else if (l > 2) k = mix(k, (uint64_t)s.p1.wait << 8 | s.p1.strain);
             keys[l] = mix(k, l);
         }
         uint64_t a = exactly(s.p1, h, false); if (s.dual) a = exactly(s.p2, a, false);

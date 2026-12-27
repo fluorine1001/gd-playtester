@@ -6,16 +6,25 @@ namespace gdp {
 
 namespace {
 
-double pullOf(Ways const& ways, size_t i) { double sum = 0; for (double p : ways.pulls[i]) sum += p; return sum; }
+constexpr Reason kLiking[] = {Reason::OffBeat, Reason::Danger, Reason::Effort}; // for choosing between known ways
+constexpr Reason kFinding[] = {Reason::Unseen, Reason::Objects, Reason::Outside}; // for knowing one
+
+template <size_t N> double sumOf(std::array<double, (int)Reason::Count> const& pulls, Reason const (&reasons)[N]) {
+    double sum = 0;
+    for (Reason r : reasons) sum += pulls[(int)r];
+    return sum;
+}
+// Share of the players who know a way after so many tries that show it with the chance `seen` each.
+double knownAfter(double tries, double seen) { return 1 - 1 / (1 - tries * std::log1p(-std::min(seen, 1 - 1e-9))); }
 
 // The mean share over all sets of known ways. With w the weight of a way inside a set,
 //
 //     share_i = integral over t from 0 of  u_i k_i w_i e^(-w_i t) / f_i(t) * product_j f_j(t)^u_j
-//     f_j(t) = 1 - k_j + k_j e^(-w_j t)            k_j = 1 - (1 - seen_j)^tries
+//     f_j(t) = 1 - k_j + k_j e^(-w_j t)            k_j = knownAfter(tries, seen_j)
 //
 // which is u_i w_i / sum(u_j w_j) if everything is known, and treats ten copies like one way. Who is stuck
-// on a hard way sees the part more often and finds the others sooner: tries = 1 / p_i.
-std::vector<double> sharesFor(std::vector<RatedPlay> const& plays, Ways const& ways, double c, DifficultyOptions const& o, double* pass) {
+// on a hard way sees the part more often and finds the others sooner: tries grow with 1 / p_i.
+std::vector<double> sharesFor(std::vector<RatedPlay> const& plays, Ways const& ways, double c, DifficultyOptions const& o, double* pass, std::vector<double>* knew = nullptr) {
     constexpr int kLevels = 8; // of tries, doubling from one to the next
     std::vector<double> shares(plays.size(), 0), chance(plays.size(), 0);
     struct One { size_t at; double u, w, level; std::array<double, kLevels> k; };
@@ -29,18 +38,25 @@ std::vector<double> sharesFor(std::vector<RatedPlay> const& plays, Ways const& w
     }
     for (size_t i = 0; i < plays.size(); ++i) if (ways.counts[i]) {
         const double seen = std::min(ways.seen[i] / clearest, 1.0);
-        const double w = ways.options.favour * std::log(chance[i]) + pullOf(ways, i);
-        One a{i, ways.unique[i], w, std::clamp(-std::log2(std::max(chance[i], 1e-9)), 0.0, kLevels - 1.0), {}};
-        for (int l = 0; l < kLevels; ++l) a.k[l] = std::min(1 - std::pow(1 - seen, 1 << l), 1 - 1e-12); // below 1, so that f stays above 0
+        const double w = ways.options.favour() * std::log(chance[i]) + sumOf(ways.pulls[i], kLiking);
+        One a{i, 0, w, std::clamp(-std::log2(std::max(chance[i], 1e-9)), 0.0, kLevels - 1.0), {}};
+        for (int l = 0; l < kLevels; ++l) a.k[l] = std::min(knownAfter(ways.options.tries / 2 * (1 << l), seen), 1 - 1e-12); // below 1, so that f stays above 0
         all.push_back(a);
         top = std::max(top, w);
         known &= seen > 1 - 1e-6;
     }
+    if (knew) knew->assign(plays.size(), 1);
+    if (knew) for (auto const& a : all) { const int l = (int)a.level; (*knew)[a.at] = a.k[l] + (a.level - l) * (a.k[std::min(l + 1, kLevels - 1)] - a.k[l]); }
     double least = 1;
     std::array<bool, kLevels> used{};
     for (auto& a : all) {
         a.w = std::exp(std::max(a.w - top, -30.0)); least = std::min(least, a.w);
         used[(int)a.level] = used[std::min((int)a.level + 1, kLevels - 1)] = true;
+    }
+    for (auto& a : all) {
+        double copies = 0;
+        for (auto const& b : all) copies += ways.alike[a.at][b.at] * std::min(1.0, b.w / a.w);
+        a.u = 1 / copies;
     }
     if (known) for (auto const& a : all) shares[a.at] = a.u * a.w;
     else {
@@ -84,11 +100,13 @@ Ways compare(std::vector<RatedPlay> const& plays, std::vector<char> const& count
     const size_t n = plays.size();
     Ways out{counts, std::vector<std::vector<float>>(n, std::vector<float>(n, 1)), std::vector<double>(n, 0), std::vector<double>(n, 1), {}, choice};
     out.pulls.resize(n);
+    std::vector<std::vector<double>> near(n, std::vector<double>(n, 1)); // exp(-d) where two ways are furthest apart
     for (size_t i = 0; i < n; ++i) for (size_t j = 0; j < i; ++j) {
         auto const& a = *plays[i].play; auto const& b = *plays[j].play;
         const int end = std::min(lastStep(a), lastStep(b)), stride = std::max(12, end / 150);
-        double sum = 0; int count = 0;
-        for (int t = 0; t <= end; t += stride, ++count) sum += apart(a, b, t);
+        double sum = 0, far = 0; int count = 0;
+        for (int t = 0; t <= end; t += stride, ++count) { const double d = apart(a, b, t); sum += d; far = std::max(far, d); }
+        near[i][j] = near[j][i] = std::exp(-far);
         out.alike[i][j] = out.alike[j][i] = (float)std::exp(-(count ? sum / count : 0));
     }
     for (size_t i = 0; i < n; ++i) if (counts[i]) {
@@ -109,20 +127,28 @@ Ways compare(std::vector<RatedPlay> const& plays, std::vector<char> const& count
             return -std::expm1(-*std::max_element(parted.begin() + from, parted.begin() + to + 1));
         };
         for (auto const& p : plays[i].gameplay->pulls) out.pulls[i][(int)p.why] += decides(p.tick) * p.log;
-        for (auto const& s : plays[i].gameplay->signs)
-            out.seen[i] = std::min(out.seen[i], 1 - decides(s.tick) * (1 - s.clear));
-        out.seen[i] = std::max(out.seen[i], choice.luck);
+        double clear = 1;
+        for (auto const& s : plays[i].gameplay->signs) clear = std::min(clear, 1 - decides(s.tick) * (1 - s.clear));
+        out.pulls[i][(int)Reason::Unseen] = std::log(std::max(clear, choice.luck));
+        out.seen[i] = std::exp(sumOf(out.pulls[i], kFinding));
     }
-    // Only what sets the ways apart matters.
+    // A slip on one way shows what is right next to it.
+    const auto seen = out.seen;
+    for (size_t i = 0; i < n; ++i) if (counts[i]) for (size_t j = 0; j < n; ++j) if (counts[j])
+        out.seen[i] = std::max(out.seen[i], std::pow(choice.luck, 1 - near[i][j] * seen[j]));
+
+    // What people like only matters where it sets the ways apart, and all of it together is bounded.
     double all = 0;
     std::array<double, (int)Reason::Count> mean{};
     for (size_t i = 0; i < n; ++i) if (counts[i]) {
         all += out.unique[i];
-        for (size_t r = 0; r < mean.size(); ++r) mean[r] += out.unique[i] * out.pulls[i][r];
+        for (Reason r : kLiking) mean[(int)r] += out.unique[i] * out.pulls[i][(int)r];
     }
     const double most = std::log(choice.most) / 2;
     for (size_t i = 0; i < n; ++i) if (counts[i]) {
-        for (size_t r = 0; r < mean.size(); ++r) out.pulls[i][r] = most * std::tanh((out.pulls[i][r] - mean[r] / all) / most);
+        for (Reason r : kLiking) out.pulls[i][(int)r] -= mean[(int)r] / all;
+        const double sum = sumOf(out.pulls[i], kLiking), kept = std::fabs(sum) > 1e-9 ? most * std::tanh(sum / most) / sum : 1;
+        for (Reason r : kLiking) out.pulls[i][(int)r] *= kept;
     }
     return out;
 }
@@ -166,15 +192,17 @@ Overall combine(std::vector<RatedPlay> const& plays, Ways const& ways, Difficult
         for (int k = 0; k < 18; ++k) { const double mid = (lo + hi) / 2; (enough(mid) ? hi : lo) = mid; }
     }
     out.rating = 10 * hi;
-    out.shares = sharesFor(plays, ways, o.averagePerson / std::max(hi, 1e-3), o, nullptr);
+    std::vector<double> knew;
+    out.shares = sharesFor(plays, ways, o.averagePerson / std::max(hi, 1e-3), o, nullptr, &knew);
 
     // What sets a type back most against the average player's.
     std::vector<std::array<double, (int)Reason::Count>> parts(plays.size());
     std::array<double, (int)Reason::Count> usual{};
     for (size_t i = 0; i < plays.size(); ++i) if (counts[i]) {
         parts[i] = ways.pulls[i];
-        parts[i][(int)Reason::Harder] = ways.options.favour * std::log(std::max(passChance(*plays[i].difficulty, o.averagePerson / std::max(hi, 1e-3), o), 1e-300));
-        parts[i][(int)Reason::Unseen] = std::log(ways.seen[i]);
+        parts[i][(int)Reason::Harder] = ways.options.favour() * std::log(std::max(passChance(*plays[i].difficulty, o.averagePerson / std::max(hi, 1e-3), o), 1e-300));
+        const double hidden = sumOf(ways.pulls[i], kFinding);
+        for (Reason r : kFinding) parts[i][(int)r] *= hidden < -1e-9 ? std::log(std::max(knew[i], 1e-300)) / hidden : 0;
         for (size_t r = 0; r < usual.size(); ++r) usual[r] += out.shares[i] * parts[i][r];
     }
     out.why.assign(plays.size(), Reason::None);

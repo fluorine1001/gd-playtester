@@ -97,7 +97,7 @@ private:
     void single(State& s, bool button, int tick, bool keep, StepInfo& info);
     bool piece(Work& w);                                   // does a little of it; true when it is done
     Simulator m_like;                                      // the level, for what to call things; it takes no steps
-    std::mutex m_mutex, m_known[64]; std::condition_variable m_asked;
+    std::mutex m_mutex; std::condition_variable m_asked;
     std::vector<Work*> m_works; std::atomic<int> m_waiting{0}; std::atomic<bool> m_closed{false};
     struct Outcome { double vy = 0; float dx = 0, dy = 0, spread = 0; uint32_t flags = 0; bool touched = false; long long times = 0; };
     std::unordered_map<uint64_t, std::vector<Outcome>> m_motions[8];
@@ -105,7 +105,9 @@ private:
     std::deque<std::weak_ptr<Shot const>> m_stored;        // where steps are remembered, the oldest first
     int m_at = 0; bool m_stuck = false;
     std::atomic<long long> m_steps{0}; double m_seconds = 0;
-    std::mutex& known(Shot const* s) { return m_known[(reinterpret_cast<uintptr_t>(s) >> 6) % 64]; }
+    friend struct Shot;
+    static inline std::mutex m_known[64];
+    static std::mutex& known(Shot const* s) { return m_known[(reinterpret_cast<uintptr_t>(s) >> 6) % 64]; }
 };
 
 } // namespace gdp

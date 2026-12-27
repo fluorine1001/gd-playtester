@@ -13,16 +13,16 @@ template <class Ready> bool soon(Ready const& ready) {
 }
 }
 
-// Long chains must not be taken down by recursion.
+// Long chains must not be taken down by recursion. `ahead` is only touched with the lock: another thread can still get hold of
+// a shot that nobody else seems to have, through the list of what is stored.
 Shot::~Shot() {
-    std::vector<ShotPtr> rest;
-    auto take = [&](Shot const& s) {
-        for (auto& a : s.ahead) if (a && a->s.shot) { rest.push_back(std::move(a->s.shot)); }
-    };
-    take(*this);
+    std::vector<std::unique_ptr<Ahead>> rest;
+    for (auto& a : ahead) if (a) rest.push_back(std::move(a));
     while (!rest.empty()) {
-        ShotPtr s = std::move(rest.back()); rest.pop_back();
-        if (s.use_count() == 1) take(*s);
+        const ShotPtr s = std::move(rest.back()->s.shot); rest.pop_back();
+        if (!s || s.use_count() != 1) continue;
+        std::lock_guard lock(Game::known(s.get()));
+        for (auto& a : s->ahead) if (a) rest.push_back(std::move(a));
     }
 }
 
@@ -222,12 +222,14 @@ void Game::close() {
 void Game::step(State& s, bool button, int tick, StepInfo& info) {
     const uint8_t strain = s.p1.strain, wait = s.p1.wait;
     auto known = [&] {
-        std::lock_guard lock(this->known(s.shot.get()));
-        auto const& a = s.shot->ahead[button];
-        if (!a) return false;
-        info = a->info;
-        State next = a->s; // `a` may belong to the shot that is given up here
-        s = std::move(next);
+        State next;
+        {
+            std::lock_guard lock(Game::known(s.shot.get()));
+            auto const& a = s.shot->ahead[button];
+            if (!a) return false;
+            info = a->info; next = a->s;
+        }
+        s = std::move(next); // may give up the shot, which needs the locks
         return true;
     };
     if (!known()) {
@@ -242,15 +244,17 @@ void Game::step(State& s, bool button, int tick, StepInfo& info) {
             { std::lock_guard lock(m_mutex); if (m_stored.empty()) break; first = m_stored.front().lock(); m_stored.pop_front(); }
             if (first) {
                 std::unique_ptr<Shot::Ahead> gone[2]; // what hangs on it goes without the lock
-                std::lock_guard lock(this->known(first.get()));
+                std::lock_guard lock(Game::known(first.get()));
                 for (int b = 0; b < 2; ++b) gone[b] = std::move(first->ahead[b]);
             }
         }
         ShotPtr at = s.shot;
         std::vector<std::weak_ptr<Shot const>> added;
         for (auto const& a : steps) {
-            std::lock_guard lock(this->known(at.get()));
-            if (!at->ahead[button]) { at->ahead[button] = std::make_unique<Shot::Ahead>(a); added.push_back(at); }
+            {
+                std::lock_guard lock(Game::known(at.get()));
+                if (!at->ahead[button]) { at->ahead[button] = std::make_unique<Shot::Ahead>(a); added.push_back(at); }
+            }
             if (a.s.dead()) break;
             at = a.s.shot;
         }

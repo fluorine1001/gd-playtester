@@ -1,0 +1,51 @@
+// Finds a way through a section whenever there is one.
+//
+// The layered search (Search.hpp) merges states that are nearly equal. That makes it fast and lets it sort all plays into
+// types, but the one input that fits through a gap can be merged into its neighbour and lost. This search
+// never throws anything away except what cannot make a difference:
+//
+//   * a state that was reached before, bit for bit in everything the next steps depend on, and
+//   * a state in which a player is dead.
+//
+// Everything else that looks like a state already seen is only put off. How long depends on how alike they are: a grid
+// over height and speed is refined level by level, and a state belongs to the first level at which its cell
+// is still empty. States that are new on a coarse level go first, the ones furthest ahead before the others. When
+// those are used up, finer ones follow, near the furthest point first and then further and further back.
+//
+// Why it is complete: the states up to any step are finitely many, since every step has two inputs. Each one that can be
+// reached is either expanded or equal to one that was. Each waiting state has a cost, and only finitely many are
+// cheaper, so its turn comes. If the search ends by itself without a way, there is none. There is no limit on
+// time, length or the number of states: only `cancel` stops it, and then it says so (`Stopped`).
+//
+// Memory is limited, though. When it runs out, only what can be worked out again is given up: first the states
+// themselves (they follow from the inputs), then the knowledge of what was there before (which costs time, not ways). In the
+// end every waiting state is searched on its own, which takes no more memory than one play. See `Search::relieve`.
+//
+// Why a way it finds is right: it is not put together from merged states. Every state is the exact result of
+// the inputs that lead to it from the start.
+#pragma once
+#include "Search.hpp"
+
+namespace gdp {
+
+struct ReachOptions {
+    size_t memory = size_t(1500) << 20;      // bytes, roughly
+    float further = 0;                       // better if the play survives this distance after the end, too
+    bool plan = true;                        // with a game: lets the simulation look for a way at the same time, to try it first
+    long long tries = 0;                     // for a guess that may stay open: stop after so many states; 0 = never
+};
+struct ReachResult {
+    enum class Verdict { Found, Impossible, Stopped } verdict = Verdict::Stopped;
+    std::vector<char> buttons;       // the way, or the inputs up to the furthest point
+    bool further = false;            // it survives `ReachOptions::further` as well
+    long long states = 0;            // expanded
+    int furthestTick = 0; float furthestX = 0;
+    int level = 0;                   // finest level that was needed
+    int relieved = 0;                // how often memory ran out
+    int blocker = 0;                 // uid of what ends most tries at the furthest point
+    double seconds = 0;
+};
+ReachResult reach(Simulator const& sim, Section const& section, ReachOptions const& options = {},
+                  std::atomic<bool> const* cancel = nullptr, std::function<void(float)> const& progress = {});
+
+} // namespace gdp

@@ -88,12 +88,12 @@ struct Effect { int change; Track track; }; // the track starts at 0 when the pl
 
 // Triggers the player has set off so far, with the step from which they act.
 struct Activations {
-    static constexpr int kMax = 12;
+    static constexpr int kMax = 20;
     std::array<int, kMax> tick{};
-    std::array<uint8_t, kMax> change{};
+    std::array<uint16_t, kMax> change{};
     uint8_t count = 0;
     bool has(int c) const { for (int i = 0; i < count; ++i) if (change[i] == c) return true; return false; }
-    void add(int c, int t) { if (count < kMax && !has(c)) { change[count] = (uint8_t)c; tick[count++] = t; } }
+    void add(int c, int t) { if (c >= 0 && count < kMax && !has(c)) { change[count] = (uint16_t)c; tick[count++] = t; } }
     bool operator==(Activations const&) const = default;
 };
 

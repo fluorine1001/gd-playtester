@@ -626,9 +626,14 @@ void Simulator::pad(State& s, Player& p, Object const& o, int tick, StepInfo& in
     }
     if (o.kind == Kind::GravityPad && o.flipped != p.flipped) return; // already pulled that way
     if (o.reverse) turnAround(s, p);
-    double v = o.kind == Kind::PinkPad ? 10.4 : o.kind == Kind::RedPad ? 20.0 : o.kind == Kind::GravityPad ? 12.8 : 16.0;
-    if (p.mini) v *= 0.8;
-    if (p.mode == Mode::Ball || p.mode == Mode::Spider || p.mode == Mode::Swing) v *= 0.6;
+    // The game's own table of strengths (measured by PathWeaver, MIT licence).
+    const bool ship = p.mode == Mode::Ship, ufo = p.mode == Mode::Ufo, ball = p.mode == Mode::Ball || p.mode == Mode::Spider;
+    float strength = 1;
+    if (o.kind == Kind::PinkPad) strength = ship ? 0.35f : ufo ? 0.4f : ball ? 0.7f : 0.65f;
+    else if (o.kind == Kind::RedPad) strength = ship ? (p.mini ? 0.95f : 0.63f) : ufo ? (p.mini ? 0.98f : 0.6f) : 1.25f;
+    else if (o.kind == Kind::GravityPad) strength = 0.8f;
+    double v = strength * 16.f * (p.mini ? 0.8f : 1.f);
+    if (ball || p.mode == Mode::Swing) v *= 0.6f;
     launch(p, v);
     p.boosted = o.kind == Kind::RedPad;
     if (o.kind == Kind::GravityPad) { flipGravity(p, !p.flipped); info.turned = true; }

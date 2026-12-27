@@ -261,6 +261,7 @@ private:
     struct Spot { Recording::Places const* of = nullptr; int place = -1; bool moved = false; Recording::Place before; };
     std::vector<Spot> m_spots; std::vector<int> m_touched, m_cursor;
     std::unordered_map<std::shared_ptr<std::vector<int> const>, geode::Ref<cocos2d::CCArray>> m_groups; // things that are moved together
+    std::vector<GameObject*> m_ours;                                 // put into one of these since `open`
     struct Gate { EffectGameObject* object; float x; };              // goes off when the player passes it
     std::vector<Gate> m_gates;
 

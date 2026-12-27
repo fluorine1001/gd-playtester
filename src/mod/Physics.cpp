@@ -917,11 +917,14 @@ void Physics::shut() {
     for (size_t i = 0; i < m_usable.size(); ++i) { m_usable[i]->m_activatedByPlayer1 = b.spent[i] & 1; m_usable[i]->m_activatedByPlayer2 = b.spent[i] & 2; }
     if (l->m_groundLayer) l->m_groundLayer->setPosition(b.ground[0]);
     if (l->m_groundLayer2) l->m_groundLayer2->setPosition(b.ground[1]);
-    // Pointers have been copied without counting them. Whatever else holds an object by now still counts.
+    // Pointers have been copied without counting them. Whatever else holds an object by now still counts, and what is held from here for sure.
+    for (auto o : m_ours) --o->m_uReference;
     for (size_t i = 0; i < m_all.size(); ++i) {
         const unsigned now = m_all[i]->m_uReference, more = now > kHeld ? now - kHeld : 0;
         m_all[i]->m_uReference = std::max(b.held[i], more);
     }
+    for (auto o : m_ours) ++o->m_uReference;
+    m_ours.clear();
     GameManager::get()->m_performanceMode = b.performance;
     active = nullptr;
 }
@@ -1073,7 +1076,7 @@ void Physics::lead(int tick) {
         }
         if (x == 0 && y == 0) continue;
         auto& group = m_groups[lead.things];
-        if (!group) { group = CCArray::create(); for (int k : *lead.things) group->addObject(object(k)); }
+        if (!group) { group = CCArray::create(); for (int k : *lead.things) { group->addObject(object(k)); m_ours.push_back(object(k)); } }
         m_layer->moveObjects(group, x, y, lead.lock);
     }
     shift(r.shifts, (int)r.leads.size());

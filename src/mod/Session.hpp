@@ -27,6 +27,7 @@ public:
     enum class Phase { Idle, Scanning, Searching, Playing, Checking };
 
     static Session& get();
+    int every = 0;                        // see gdp::SearchOptions, set by AutoTest
 
     // --- called by the panel ---
     bool setStart(PlayLayer* layer, std::string& error);

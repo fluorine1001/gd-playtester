@@ -86,7 +86,55 @@ void Game::single(State& s, bool button, int tick, bool keep, StepInfo& info) {
     info.killer = seen.killer;
     if (const int area = seen.dead ? 0 : m_like.forbidden(s, tick)) { seen.dead = true; info.killer = area; }
     if (seen.dead) s.p1.dead = true;
+    if (study) note(before, s, button, seen);
     s.shot = std::move(shot);
+}
+
+static uint32_t manner(Player const& p) {
+    return (uint32_t)p.mode | (uint32_t)p.speed << 4 | (uint32_t)p.mini << 8 | (uint32_t)p.flipped << 9 | (uint32_t)p.grounded << 10 | (uint32_t)p.rising << 11 | (uint32_t)p.boosted << 12
+        | (uint32_t)p.buffered << 13 | (uint32_t)p.fresh << 14 | (uint32_t)p.dashing << 15 | (uint32_t)p.onSlope << 16 | (uint32_t)p.left << 17 | (uint32_t)p.sideways << 18;
+}
+
+void Game::note(State const& before, State const& after, bool button, Seen const& seen) {
+    Player const &a = before.p1, &b = after.p1;
+    uint64_t h = (uint64_t)manner(a) | (uint64_t)a.button << 32 | (uint64_t)button << 33 | (uint64_t)before.dual << 34;
+    for (uint64_t v : {std::bit_cast<uint64_t>(a.vy == 0 ? 0. : a.vy), (uint64_t)std::bit_cast<uint32_t>(a.robotTime) | (uint64_t)std::bit_cast<uint32_t>(a.dash) << 32, (uint64_t)std::bit_cast<uint32_t>(a.slopeVy)}) {
+        h ^= v + 0x9E3779B97F4A7C15ull + (h << 6) + (h >> 2); h = (h ^ h >> 32) * 0xff51afd7ed558ccdull; h ^= h >> 29;
+    }
+    bool touched = seen.dead || a.grounded != b.grounded || a.mode != b.mode || a.speed != b.speed || a.mini != b.mini || a.floor != b.floor || a.ceil != b.ceil;
+    for (int i = 0; i < seen.count; ++i) touched |= seen.events[i].kind != EventKind::Jump && seen.events[i].kind != EventKind::Flip;
+    const float dx = b.x - a.x, dy = b.y - a.y; const uint32_t flags = manner(b);
+    auto& all = m_motions[(int)a.mode & 7][h];
+    for (auto& o : all) if (o.touched == touched && o.flags == flags && (seen.dead || (o.vy == b.vy && std::fabs(o.dy - dy) < 0.001f && std::fabs(o.dx - dx) < 0.001f))) {
+        ++o.times; o.spread = std::max(o.spread, std::fabs(o.dy - dy)); return;
+    }
+    if (all.size() < 32) all.push_back({b.vy, dx, dy, 0, flags, touched, 1}); else ++all.back().times;
+}
+
+std::string Game::motions() const {
+    std::string out;
+    for (int m = 0; m < 8; ++m) {
+        if (m_motions[m].empty()) continue;
+        long long steps = 0, usual = 0, touched = 0, odd = 0, split = 0; float spread = 0; std::string odds;
+        for (auto const& [h, all] : m_motions[m]) {
+            Outcome const* main = nullptr;
+            for (auto const& o : all) { steps += o.times; if (!o.touched && (!main || o.times > main->times)) main = &o; }
+            for (auto const& o : all) {
+                if (&o == main) { usual += o.times; spread = std::max(spread, o.spread); }
+                else if (o.touched) touched += o.times;
+                else {
+                    odd += o.times; ++split;
+                    char text[200];
+                    if (split <= 4) { std::snprintf(text, sizeof text, " [dy %.5f vy %.5f flags %x x%lld, usual dy %.5f vy %.5f flags %x x%lld]", o.dy, o.vy, o.flags, o.times, main->dy, main->vy, main->flags, main->times); odds += text; }
+                }
+            }
+        }
+        char text[260];
+        std::snprintf(text, sizeof text, "; motion %s: %lld steps, %zu ways to begin, %lld as usual (dy within %.6f), %lld with contact, %lld different without (%lld kinds)",
+            modeName((Mode)m), steps, m_motions[m].size(), usual, spread, touched, odd, split);
+        out += text + odds;
+    }
+    return out;
 }
 
 bool Game::piece(Work& w) {

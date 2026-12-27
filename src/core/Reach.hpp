@@ -53,4 +53,20 @@ struct ReachResult {
 ReachResult reach(Simulator const& sim, Section const& section, ReachOptions const& options = {},
                   std::atomic<bool> const* cancel = nullptr, std::function<void(float)> const& progress = {});
 
+// The other question: every play that gets through, without listing them. Step by step it keeps all states there are, equal ones once,
+// and which of them each input leads to. What does not get to the end is taken away from the back. The paths of what remains are exactly
+// the inputs that work, and counting them takes one pass. Nothing that is only similar is put together, so how far this goes depends on how
+// many different states a level allows at one moment. This is what it measures.
+struct Every {
+    std::vector<int> width;          // states at each step
+    long long steps = 0;             // tried
+    bool complete = false;           // false: more than `most` at one step, or cancelled
+    long long useful = 0;            // states that lead to the end
+    double inputs = 0;               // log10 of the number of inputs that get through, -1 if there is none
+    int crowd = 0;                   // the most useful states at one step
+    double seconds = 0;
+    std::string text() const;
+};
+Every every(Simulator const& sim, Section const& section, int most, std::atomic<bool> const* cancel = nullptr);
+
 } // namespace gdp

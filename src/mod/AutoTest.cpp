@@ -1,9 +1,10 @@
 // Runs analyses without anybody at the screen, to try the mod on real levels. Off unless the environment variable
 // GDP_AUTOTEST names a text file with one analysis per line:
 //
-//     level-id  from-percent  to-percent  [seconds]
+//     level-id  from-percent  to-percent  [seconds | every [states]]
 //
-// The level is downloaded by the game as usual. With a number of seconds the analysis is stopped after them, as with the button; else it takes as long as it takes. What
+// The level is downloaded by the game as usual. With a number of seconds the analysis is stopped after them, as with the button; else it takes as long as it takes.
+// With "every" all plays are counted instead, see gdp::every, up to so many states at one step. What
 // happens is written to the same file name with ".log" added; its last line is "done".
 #include "Session.hpp"
 #include <cstdlib>
@@ -16,7 +17,7 @@ using namespace geode::prelude;
 namespace {
 class AutoTest : public CCNode, public LevelDownloadDelegate {
     using Clock = std::chrono::steady_clock;
-    struct Task { int level = 0; float from = 0, to = 100; double limit = 0; };
+    struct Task { int level = 0; float from = 0, to = 100; double limit = 0; int every = 0; };
     enum class State { Next, Loading, Opening, Running, Leaving, Done } m_state = State::Next;
     std::deque<Task> m_tasks;
     std::ofstream m_log;
@@ -74,11 +75,12 @@ class AutoTest : public CCNode, public LevelDownloadDelegate {
 public:
     static AutoTest* create(std::string const& file) {
         auto node = new AutoTest();
+        gdp::Game::study = true;
         node->init(); // kept for as long as the game runs
         std::ifstream in(file);
         for (std::string line; std::getline(in, line);) {
             std::istringstream words(line); Task t;
-            if (words >> t.level) { words >> t.from >> t.to >> t.limit; node->m_tasks.push_back(t); }
+            if (words >> t.level) { words >> t.from >> t.to; if (std::string what; words >> what) { if (what == "every") { t.every = 50'000; words >> t.every; } else t.limit = std::atof(what.c_str()); } node->m_tasks.push_back(t); }
         }
         node->m_log.open(file + ".log");
         node->say(fmt::format("{} analyses, {}", node->m_tasks.size(), GEODE_GD_VERSION_STRING));
@@ -107,6 +109,7 @@ public:
                 auto const& t = m_tasks.front();
                 if (t.from > 0) s.setStartPercent(layer, s.route(layer), t.from);
                 s.setEnd(t.to);
+                s.every = t.every;
                 std::string error;
                 m_stopped = false; m_phase = Session::Phase::Idle;
                 if (!s.analyze(layer, error)) { say("cannot analyse: " + error); go(State::Leaving); return; }

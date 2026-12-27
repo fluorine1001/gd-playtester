@@ -489,4 +489,73 @@ ReachResult reach(Simulator const& sim, Section const& section, ReachOptions con
     return r;
 }
 
+Every every(Simulator const& sim, Section const& section, int most, std::atomic<bool> const* cancel) {
+    const auto begin = std::chrono::steady_clock::now();
+    constexpr int kDead = -1, kThere = -2;
+    struct Next { int to[2]; };
+    std::vector<std::vector<Next>> graph;
+    std::vector<State> now{section.start}, next;
+    if (!sim.game) now[0].shot.reset();
+    Every r;
+    for (int tick = 0; !now.empty(); ++tick) {
+        r.width.push_back((int)now.size());
+        if ((int)now.size() > most || (cancel && *cancel)) break;
+        std::unordered_map<uint64_t, int> known; known.reserve(2 * now.size());
+        auto& links = graph.emplace_back(now.size()); next.clear();
+        for (size_t first = 0; first < now.size() && !(cancel && *cancel); first += 16) {
+            const int count = (int)std::min<size_t>(16, now.size() - first);
+            State states[32]; bool lives[32]; Game::Try tries[32]; int n = 0;
+            for (int i = 0; i < 2 * count; ++i) {
+                states[i] = now[first + i / 2];
+                if (!sim.game) { sim.step(states[i], i & 1, section.startTick + tick); continue; }
+                bool button = i & 1;
+                if ((lives[i] = sim.press(states[i], button, section.startTick + tick))) tries[n++] = {&states[i], button, section.startTick + tick, 1, true};
+                else states[i].p1.dead = true;
+            }
+            if (sim.game) sim.game->fly(tries, n, [](size_t, int, StepInfo const&) { return true; });
+            r.steps += 2 * count;
+            for (int i = 0; i < 2 * count; ++i) {
+                State& s = states[i]; int& to = links[first + i / 2].to[i & 1];
+                if (s.dead()) { to = kDead; continue; }
+                if (section.reached(s)) { to = kThere; continue; }
+                uint64_t h = mix(flags(s.p1), (uint64_t)s.dual | (uint64_t)s.turns << 8 | (uint64_t)s.p1.strain << 16 | (uint64_t)s.p1.wait << 24);
+                h = exactly(s.p1, h, false); if (s.dual) h = exactly(s.p2, mix(h, flags(s.p2)), false);
+                for (int k = 0; k < s.acts.count; ++k) h = mix(h, (uint64_t)s.acts.change[k] << 32 | (uint32_t)s.acts.tick[k]);
+                if (s.shot) h = mix(mix(h, s.shot->alike()), s.shot->course(section.startTick + tick + 1));
+                auto [it, fresh] = known.try_emplace(h, (int)next.size());
+                if (fresh) next.push_back(std::move(s));
+                to = it->second;
+            }
+        }
+        now.swap(next);
+    }
+    r.complete = now.empty() && !(cancel && *cancel);
+    if (r.complete) { // from the back: how many inputs lead from each state to the end, as value * 2^exponent
+        std::vector<double> after, ways; int exponent = 0;
+        for (size_t t = graph.size(); t-- > 0; after.swap(ways)) {
+            ways.assign(graph[t].size(), 0); double top = 0; int alive = 0;
+            for (size_t i = 0; i < ways.size(); ++i) {
+                for (int to : graph[t][i].to) ways[i] += to == kThere ? std::ldexp(1., -exponent) : to == kDead ? 0 : after[to];
+                top = std::max(top, ways[i]); alive += ways[i] > 0;
+            }
+            r.useful += alive; r.crowd = std::max(r.crowd, alive);
+            if (top > 1e100) { const int e = std::ilogb(top); for (double& w : ways) w = std::ldexp(w, -e); exponent += e; }
+        }
+        r.inputs = after[0] > 0 ? std::log10(after[0]) + exponent * std::log10(2.) : -1;
+    }
+    r.seconds = std::chrono::duration<double>(std::chrono::steady_clock::now() - begin).count();
+    return r;
+}
+
+std::string Every::text() const {
+    std::string out = "every play: " + std::to_string(steps) + " steps, ";
+    char part[160];
+    if (complete) std::snprintf(part, sizeof part, "10^%.1f inputs get through, %lld useful states, at most %d at one step", inputs, useful, crowd);
+    else std::snprintf(part, sizeof part, "stopped at step %zu", width.size());
+    out += part; std::snprintf(part, sizeof part, ", %.1f s; states", seconds); out += part;
+    const size_t every = std::max<size_t>(1, width.size() / 40);
+    for (size_t i = 0; i < width.size(); i += every) out += " " + std::to_string(i) + ":" + std::to_string(width[i]);
+    return out + " last:" + std::to_string(width.empty() ? 0 : width.back());
+}
+
 } // namespace gdp

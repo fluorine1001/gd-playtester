@@ -2325,11 +2325,11 @@ class Alongside {
             if (replay(s, at, rest, states) && m_sec.reached(states.back())) return rest;
         }
         // What has worked from a place like this one often works from here.
-        std::vector<std::pair<double, Tail const*>> near;
-        for (auto const& t : m_tails) if (t.at == at) if (const double d = apart(s, t.from); d < 1) near.push_back({d, &t});
-        std::sort(near.begin(), near.end());
-        for (size_t i = 0; i < std::min<size_t>(near.size(), 6) && !stopped(); ++i)
-            if (replay(s, at, near[i].second->buttons, states) && m_sec.reached(states.back())) { ++m_reused; return near[i].second->buttons; }
+        std::vector<std::pair<double, Tail const*>> alike;
+        for (auto const& t : m_tails) if (t.at == at) if (const double d = apart(s, t.from); d < 1) alike.push_back({d, &t});
+        std::sort(alike.begin(), alike.end());
+        for (size_t i = 0; i < std::min<size_t>(alike.size(), 6) && !stopped(); ++i)
+            if (replay(s, at, alike[i].second->buttons, states) && m_sec.reached(states.back())) { ++m_reused; return alike[i].second->buttons; }
         Section from = m_sec; from.start = s; from.startTick = m_sec.startTick + at;
         const Along along{&m_states, &m_way, at};
         ReachOptions o; o.along = &along; o.tries = tries; o.levels = levels; o.memory = size_t(400) << 20;
@@ -2517,6 +2517,7 @@ private:
 
 SearchResult findPlays(Simulator const& sim, Section const& section, SearchOptions const& options,
                        Progress const& progress, std::atomic<bool> const* cancel) {
+    if (options.every > 0) { SearchResult counted; counted.course = every(sim, section, options.every, cancel).text(); counted.attempt = plainly({0}, sim, section); return counted; }
     float shown = 0, from = 0, share = 1;
     const Progress tell = [&](float f) { if (float at = from + share * f; progress && at > shown) progress(shown = at); }; // never goes back
     // First of all one way, by a search that misses none (Reach.hpp). It alone decides whether there is a way.

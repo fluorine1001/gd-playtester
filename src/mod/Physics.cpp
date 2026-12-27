@@ -37,7 +37,7 @@ using namespace play;
 namespace {
 
 constexpr unsigned kHeld = 1u << 20;     // references that keep the objects of the level alive meanwhile
-constexpr int kMostLevels = 2000;         // recordings for one search
+constexpr size_t kMostLevels = 2000;      // recordings before the ones that no play is in any more are given up
 constexpr float kCell = 100, kNear = 300; // the game looks at the squares of 100 units around the player
 
 struct Nodes { float x, y, turnX, turnY, scaleX, scaleY; int held, down; }; // of a player, stored in front of its members
@@ -143,6 +143,48 @@ void play::writeBlock(GJBaseGameLayer* layer, std::vector<uint64_t> const& block
     for (auto const& f : l.own) std::memcpy((char*)&layer->m_gameState + f.from, (char const*)(block.data() + 2 * l.playerWords) + f.at, f.size);
 }
 
+uint64_t play::core(std::vector<uint64_t> const& block) {
+    // By name, so that those that a version of the game does not have are passed over. The ones of slopes and dashes keep their
+    // last values for ever and only count during one.
+    static const std::set<std::string_view> always = {"m_position", "m_yVelocity", "m_isOnGround", "m_isOnGround2", "m_isUpsideDown", "m_isShip", "m_isBird", "m_isBall", "m_isDart",
+        "m_isRobot", "m_isSpider", "m_isSwing", "m_vehicleSize", "m_playerSpeed", "m_isDashing", "m_isGoingLeft", "m_isSideways", "m_isOnSlope", "m_wasOnSlope", "m_jumpBuffered",
+        "m_stateRingJump", "m_wasJumpBuffered", "m_wasRobotJump", "m_stateJumpBuffered", "m_stateRingJump2", "m_touchedRing", "m_touchedCustomRing", "m_touchedGravityPortal", "m_touchedPad",
+        "m_accelerationOrSpeed", "m_gravity", "m_speedMultiplier", "m_isAccelerating", "m_isCollidingWithSlope", "m_maybeIsBoosted", "m_isLocked", "m_controlsDisabled", "m_isDead",
+        "m_maybeIsFalling", "m_padRingRelated", "m_ringJumpRelated", "m_blackOrbRelated", "m_groundYVelocity", "m_wasTeleported", "m_fixGravityBug", "m_objectSnappedTo", "m_reverseRelated",
+        "m_stateOnGround", "m_stateNoStickX", "m_stateNoStickY", "m_stateBoostX", "m_stateBoostY", "m_stateScale", "m_stateFlipGravity", "m_stateForce",
+        "m_portalY", "m_lastModeHeight", "m_isFreeMode", "m_isDualMode", "m_unlinkDualGravity", "m_gravityRelated"};
+    static const std::set<std::string_view> slopes = {"m_yVelocityBeforeSlope", "m_slopeStartTime", "m_slopeAngle", "m_slopeAngleRadians", "m_currentSlope", "m_currentSlope2", "m_slopeVelocity",
+        "m_currentSlopeYVelocity", "m_maybeUpsideDownSlope", "m_isCurrentSlopeTop", "m_slopeFlipGravityRelated"};
+    static const std::set<std::string_view> dashes = {"m_dashX", "m_dashY", "m_dashAngle", "m_dashStartTime", "m_dashRing"};
+    struct Part { int at, size; bool real; };
+    static const auto chosen = [](std::vector<Field> const& fields, std::set<std::string_view> const& names) {
+        std::vector<Part> out;
+        for (auto const& f : fields) if (names.contains(f.name)) for (int k = 0; k < f.size; k += 8) out.push_back({f.at + k, std::min(8, f.size - k), f.real});
+        return out;
+    };
+    auto const& l = layout();
+    static const auto some = chosen(l.player, always), slope = chosen(l.player, slopes), dash = chosen(l.player, dashes), own = chosen(l.own, always);
+    static const auto flag = [&](std::string_view name) { for (auto const& f : l.player) if (f.name == name) return f.at; return -1; };
+    static const int onSlope = flag("m_isOnSlope"), wasOnSlope = flag("m_wasOnSlope"), dashing = flag("m_isDashing");
+    static const int dual = [&] { for (auto const& f : l.own) if (std::string_view(f.name) == "m_isDualMode") return f.at; return -1; }();
+    uint64_t h = 0;
+    auto add = [&](char const* from, std::vector<Part> const& parts) {
+        for (auto const& p : parts) { uint64_t v = 0; std::memcpy(&v, from + p.at, p.size); h ^= v + 0x9E3779B97F4A7C15ull + (h << 6) + (h >> 2); h = (h ^ h >> 32) * 0xff51afd7ed558ccdull; h ^= h >> 29; }
+    };
+    auto const base = (char const*)(block.data() + 2 * l.playerWords);
+    add(base, own);
+    for (int k = 0; k < (dual >= 0 && base[dual] ? 2 : 1); ++k) {
+        auto const from = (char const*)(block.data() + k * l.playerWords);
+        Nodes n; std::memcpy(&n, from, sizeof n);
+        const float x[2] = {n.x, n.y}; uint64_t v; std::memcpy(&v, x, 8);
+        h = (h ^ v) * 0xff51afd7ed558ccdull; h ^= h >> 31; h += n.held;
+        add(from, some);
+        if ((onSlope >= 0 && from[onSlope]) || (wasOnSlope >= 0 && from[wasOnSlope])) add(from, slope);
+        if (dashing >= 0 && from[dashing]) add(from, dash);
+    }
+    return h;
+}
+
 void play::readExtra(GJBaseGameLayer* layer, Extra& e) {
     for (int k = 0; k < 2; ++k) {
         auto p = playerOf(layer, k);
@@ -222,6 +264,7 @@ gdp::ShotPtr pack(std::vector<uint64_t> const& block, std::vector<uint64_t> cons
     f->words.reserve(n);
     for (size_t i = 0; i < block.size(); ++i) if (block[i] != common[i]) f->words.push_back(block[i]);
     if (extra) for (size_t i = 1; i < extra->led.size(); i += 2) f->led = (f->led ^ (uint64_t)(int64_t)std::floor(extra->led[i] / 2)) * 0x9E3779B97F4A7C15ull + 1;
+    f->core = play::core(block);
     f->extra = std::move(extra);
     return f;
 }
@@ -290,6 +333,21 @@ uint64_t Flight::exact() const {
         pointers(extra->broken); list(extra->led);
         add(extra->activated.size()); for (auto const& a : extra->activated) for (int v : a) add((uint32_t)v);
     }
+    return h;
+}
+
+uint64_t Flight::alike() const {
+    uint64_t h = core ^ led;
+    if (!extra) return h;
+    auto add = [&](uint64_t v) { h ^= v + 0x9E3779B97F4A7C15ull + (h << 6) + (h >> 2); h = (h ^ h >> 32) * 0xff51afd7ed558ccdull; h ^= h >> 29; };
+    for (int k = 0; k < 2; ++k) {
+        for (int v : extra->touched[k]) add((uint32_t)v);
+        add(extra->touching[k].size()); for (auto o : extra->touching[k]) add((uint64_t)(uintptr_t)o);
+        for (auto const& [id, on] : extra->forces[k]) add((uint64_t)(uint32_t)id << 1 | on);
+    }
+    for (auto const& [o, who] : extra->spent) add((uint64_t)(uintptr_t)o ^ (uint64_t)who << 56);
+    for (auto o : extra->broken) add((uint64_t)(uintptr_t)o);
+    for (double v : extra->led) add(std::bit_cast<uint64_t>(v));
     return h;
 }
 
@@ -1206,8 +1264,13 @@ std::shared_ptr<Recording> Physics::branch(std::shared_ptr<Recording const> cons
     if (aim) { set = true; h ^= aim; }
     for (int w : what) if (w >= -1 && w < (1 << 30)) { set = true; h = (h ^ (uint64_t)(uint32_t)w) * 0x100000001B3ull; }
     found->kind = set ? (h ^ (uint64_t)(tick / 2)) * 0x9E3779B97F4A7C15ull : level->kind.load();
-    if ((int)m_branches.size() > kMostLevels) found->refused = true;
-    return found;
+    auto made = found;
+    if (m_branches.size() > m_room) {
+        // They are flown again if they should be needed after all. None is refused: that could cost a way.
+        for (bool more = true; more;) more = std::erase_if(m_branches, [&](auto const& b) { return b.second.use_count() == 1 && !b.second->wanted; }) > 0;
+        m_room = std::max(kMostLevels, m_branches.size() * 3 / 2);
+    }
+    return made;
 }
 
 // The game has to repeat the step in which something is set off, so the play is needed as it was before.

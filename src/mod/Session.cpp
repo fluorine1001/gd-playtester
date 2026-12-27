@@ -254,7 +254,7 @@ std::string Session::searching() const {
     if (phase != Phase::Searching || !m_job || !m_job->options.live) return "";
     auto const& live = *m_job->options.live;
     if (live.enough) return "Finishing";
-    if (live.found) return fmt::format("A way was found in {:.1f} s, looking for other types", live.took.load());
+    if (live.found) return fmt::format("A way was found in {:.1f} s, {} types so far{}", live.took.load(), live.types.load(), live.open ? fmt::format(", {} being led to the end", live.open.load()) : "");
     return fmt::format("Looking for a way: up to {:.1f}%, {} states", percentAt(live.farthest), live.states.load());
 }
 
@@ -1076,7 +1076,7 @@ bool Session::takeOver() {
     auto start = std::make_shared<Flight>(static_cast<Flight const&>(*job.plain->seen[0]));
     start->level = job.plain;
     job.section.start.shot = start;
-    job.options.maxSeconds = 300;
+    job.options.maxWork = std::numeric_limits<long long>::max();
     return plain && other;
 }
 

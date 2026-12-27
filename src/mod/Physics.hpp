@@ -26,8 +26,9 @@ struct Press { int tick; bool down; std::shared_ptr<Press const> before; }; // a
 struct Flight : gdp::Shot {
     uint64_t course(int tick) const override;
     uint64_t exact() const override;
+    uint64_t alike() const override;
     Flight() = default;
-    Flight(Flight const& o) : gdp::Shot(), bits(o.bits), words(o.words), extra(o.extra), led(o.led), level(o.level), presses(o.presses) {}
+    Flight(Flight const& o) : gdp::Shot(), bits(o.bits), words(o.words), extra(o.extra), led(o.led), core(o.core), level(o.level), presses(o.presses) {}
     struct Extra {
         std::vector<int> touched[2], used[2];                        // orbs, by unique id
         std::vector<std::pair<int, bool>> forces[2];
@@ -42,6 +43,7 @@ struct Flight : gdp::Shot {
     };
     std::vector<uint64_t> bits, words;                               // which words differ, and what they are
     std::shared_ptr<Extra const> extra; uint64_t led = 0;            // and roughly where the things are that it takes along
+    uint64_t core = 0;                                               // of what decides how the play goes on, see `alike`
     std::shared_ptr<Recording const> level;                          // how the level goes on from here
     std::shared_ptr<Press const> presses;                            // since the start
 };
@@ -50,6 +52,7 @@ struct Flight : gdp::Shot {
 namespace play {
 void readBlock(GJBaseGameLayer* layer, std::vector<uint64_t>& block, bool down);
 void writeBlock(GJBaseGameLayer* layer, std::vector<uint64_t> const& block);
+uint64_t core(std::vector<uint64_t> const& block);                   // hash of the members that decide how the play goes on
 void readExtra(GJBaseGameLayer* layer, Flight::Extra& e);            // what is touched; not what has been used up
 void writeExtra(GJBaseGameLayer* layer, Flight::Extra const& e);
 void keep(GJBaseGameLayer* layer);                                   // objects the players point to stay, however the game counts them
@@ -237,7 +240,7 @@ private:
 
     PlayLayer* m_layer; gdp::World const& m_world; std::shared_ptr<Recording const> m_plain, m_level;
     std::map<std::pair<Recording const*, std::pair<int, What>>, std::shared_ptr<Recording>> m_branches;
-    std::vector<std::shared_ptr<Recording>> m_wanted;
+    std::vector<std::shared_ptr<Recording>> m_wanted; size_t m_room = 2000;
     What m_influences; bool m_second = false;
     std::shared_ptr<Press const> m_presses;
     int m_first = 0;

@@ -39,6 +39,7 @@ struct SearchLive {
     std::atomic<int> farthest{0};      // step it has come to
     std::atomic<bool> found{false};    // there is a way; now all others are sorted into types
     std::atomic<float> took{0};        // seconds until then
+    std::atomic<int> types{0}, open{0}; // so far; places at which it is not known yet whether another way gets through
     std::atomic<bool> enough{false};   // set from outside: what there is will do
 };
 struct SearchOptions {
@@ -48,8 +49,9 @@ struct SearchOptions {
     int minLayer = 250;         // the same for long sections, which share `maxNodes`
     int maxNodes = 4'000'000;
     long long maxWork = 40'000'000; // states tried in total, including the second looks at tight spots
-    double maxSeconds = 0;      // time for the search; 0 = 30 seconds and as long as the section takes to play
+    double maxSeconds = 0;      // for tests only: time for sorting the ways into types; 0 = no limit
     int flyingStep = 4;         // steps an input is held at least while searching ship/swing parts
+    int whole = 1500;           // steps up to which all types of the section are told apart; in longer ones those along the way, see `along`
     float beyondEnd = 60;       // a play must also survive this distance after the end
     float quietDistance = 25;   // clicks this close to the end do not create new types
     int stallTicks = kTps * 4;  // give up when the end keeps moving away

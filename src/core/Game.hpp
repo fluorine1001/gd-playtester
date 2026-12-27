@@ -23,6 +23,9 @@ struct Shot {
     virtual uint64_t course(int tick) const { (void)tick; return 0; } // tells apart plays for which the level goes on differently
     // Tells apart any two that can go on differently: everything the game keeps about the play.
     virtual uint64_t exact() const { return (uint64_t)(uintptr_t)this; }
+    // The same without what the game only remembers of the way here, such as when the last jump was or at which angle the icon
+    // is. Two plays alike in this hardly ever go on differently; whether they can is never taken for granted, they are only tried last.
+    virtual uint64_t alike() const { return exact(); }
     struct Ahead;
     mutable std::unique_ptr<Ahead> ahead[2];
 };

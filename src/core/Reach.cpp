@@ -11,7 +11,7 @@
 namespace gdp {
 namespace {
 
-constexpr int kLevels = 7;           // the last one is exact
+constexpr int kLevels = 8;           // the last one is exact; one with a twin in the one before, see Shot::alike, comes last whatever the others say
 
 uint64_t mix(uint64_t h, uint64_t v) {
     h ^= v + 0x9E3779B97F4A7C15ull + (h << 6) + (h >> 2);
@@ -89,9 +89,9 @@ uint64_t bits(float x) { return std::bit_cast<uint32_t>(x == 0 ? 0.f : x); }
 uint64_t bits(double x) { return std::bit_cast<uint64_t>(x == 0 ? 0. : x); }
 
 // Everything about a player that changes what comes next, bit for bit, without how tired the finger is. With another member in Player, this has to grow.
-uint64_t exactly(Player const& p, uint64_t h) {
+uint64_t exactly(Player const& p, uint64_t h, bool turned = true) {
     h = mix(h, bits(p.x) | bits(p.y) << 32); h = mix(h, bits(p.vy)); h = mix(h, bits(p.floor) | bits(p.ceil) << 32);
-    h = mix(h, bits(p.slopeVy) | bits(p.dash) << 32); h = mix(h, bits(p.robotTime) | bits(p.turn) << 32); h = mix(h, bits(p.anchor));
+    h = mix(h, bits(p.slopeVy) | bits(p.dash) << 32); h = mix(h, bits(p.robotTime) | bits(turned ? p.turn : 0.f) << 32); h = mix(h, bits(p.anchor));
     for (size_t i = 0; i < p.used.size(); ++i) h = mix(h, (uint64_t)(uint32_t)p.used[i]);
     h = mix(h, (uint64_t)(uint32_t)p.surface | (uint64_t)(uint32_t)p.slope << 32);
     h = mix(h, (uint64_t)p.usedPos | (uint64_t)(uint8_t)p.slopeSide << 24 | (uint64_t)p.settling << 32);
@@ -212,7 +212,7 @@ public:
             if (m_batch.empty() && m_cut) { m_cut = false; m_limit *= 2; m_seen.clear(); m_batch.push_back(0); } // once more from the start, and further
             if (m_batch.empty()) { // nothing is left that has not been tried
                 m_result.verdict = m_first.empty() ? ReachResult::Verdict::Impossible : ReachResult::Verdict::Found;
-                m_result.buttons = m_first;
+                m_result.buttons = m_first; m_result.left = m_open;
                 break;
             }
             if (m_alone) alone(m_batch[0]); else expand();
@@ -238,7 +238,7 @@ private:
     Seen m_seen;
     std::vector<std::vector<int>> m_waiting[kLevels]; // by level and step
     int m_top[kLevels] = {}, m_late[kLevels] = {};         // the last step where any wait, up to the usual length; the first one after it
-    long long m_open = 0; int m_front = 0, m_usual = 0, m_furthest = 0; double m_best = -1e18;
+    long long m_open = 0, m_count[kLevels] = {}; int m_front = 0, m_usual = 0, m_furthest = 0; double m_best = -1e18;
     unsigned m_rounds = 0; int m_spacing = 64; bool m_alone = false, m_cut = false; int m_limit = 0; // steps, when nodes are searched by themselves
     std::vector<int> m_batch;
     std::unordered_map<int, int> m_killers;
@@ -249,9 +249,35 @@ private:
         std::reverse(inputs.begin(), inputs.end());
         return inputs;
     }
+    std::vector<char> m_tried; // steps at which going on like the known play has been tried
+    bool rejoined(State const& s, int from, std::vector<char> const& rest, int tick) {
+        Along const& a = *m_options.along;
+        const size_t at = a.from + tick;
+        if (at >= a.buttons->size() || (at < m_tried.size() && m_tried[at])) return false;
+        State const& was = (*a.states)[at];
+        auto alike = [](Player const& p, Player const& q) {
+            return std::fabs(p.x - q.x) < 0.5f && std::fabs(p.y - q.y) < 1 && std::fabs(p.vy - q.vy) < 0.25 && p.mode == q.mode && p.flipped == q.flipped && p.mini == q.mini && p.speed == q.speed && p.grounded == q.grounded;
+        };
+        if (!alike(s.p1, was.p1) || s.dual != was.dual || (s.dual && !alike(s.p2, was.p2)) || s.turns != was.turns) return false;
+        m_tried.resize(a.buttons->size()); m_tried[at] = 1;
+        State t = s;
+        for (size_t k = at; k < a.buttons->size(); ++k) {
+            size_t same = k + 1; while (same < a.buttons->size() && same < k + 16 && (*a.buttons)[same] == (*a.buttons)[k]) ++same;
+            Game::ahead = (int)(same - k);
+            m_sim.step(t, (*a.buttons)[k], m_section.startTick + tick + (int)(k - at));
+            if (t.dead() || m_section.reached(t)) break;
+        }
+        Game::ahead = 1;
+        if (t.dead() || !m_section.reached(t)) return false;
+        m_result.buttons = inputsOf(from);
+        m_result.buttons.insert(m_result.buttons.end(), rest.begin(), rest.end());
+        m_result.buttons.insert(m_result.buttons.end(), a.buttons->begin() + at, a.buttons->end());
+        m_result.furthestTick = tick; m_result.verdict = ReachResult::Verdict::Found;
+        return true;
+    }
     // Whether this state ends the search. The way to it: the inputs to node `from`, then `rest`.
     bool arrived(State const& s, int from, std::vector<char> const& rest, int tick) {
-        if (!m_section.reached(s)) return false;
+        if (!m_section.reached(s)) return m_options.along && rejoined(s, from, rest, tick);
         const bool further = m_section.reached(s, m_options.further);
         if (!further && !m_first.empty()) return false;
         auto way = inputsOf(from); way.insert(way.end(), rest.begin(), rest.end());
@@ -315,7 +341,7 @@ private:
             State s = at.s;
             m_sim.step(s, input, m_section.startTick + tick);
             if (s.dead()) continue;
-            if (m_section.reached(s)) { auto rest = inputs; rest.push_back(input); if (arrived(s, n, rest, tick + 1)) return; }
+            if (m_section.reached(s) || m_options.along) { auto rest = inputs; rest.push_back(input); if (arrived(s, n, rest, tick + 1)) return; }
             if (m_seen.bytes() > std::max<size_t>(m_options.memory / 8, 1 << 22)) m_seen.clear();
             std::array<uint64_t, kLevels> keys; keysOf(s, tick + 1, keys);
             if (!m_seen.add(keys[kLevels - 1], s.p1.strain, s.p1.wait)) continue;
@@ -371,7 +397,7 @@ private:
         rough(s.p1); if (s.dual) rough(s.p2);
         if (coasts(s.p1.mode)) h = mix(h, m_sim.rested(s.p1));
         double fine = 1;
-        for (int l = 0; l < kLevels - 1; ++l, fine /= 4) {
+        for (int l = 0; l < kLevels - 2; ++l, fine /= 4) {
             uint64_t k = h;
             auto place = [&](Player const& p) {
                 k = mix(k, (uint64_t)cell(p.y, (coasts(p.mode) ? 2 : 0.5) * fine));
@@ -383,6 +409,10 @@ private:
             if (l == 1) k = mix(k, m_sim.rested(s.p1)); else if (l == 2) k = mix(k, (uint64_t)s.p1.wait); else if (l > 2) k = mix(k, (uint64_t)s.p1.wait << 8 | s.p1.strain);
             keys[l] = mix(k, l);
         }
+        uint64_t a = exactly(s.p1, h, false); if (s.dual) a = exactly(s.p2, a, false);
+        if (s.shot) a = mix(mix(a, s.shot->alike()), s.shot->course(m_section.startTick + tick));
+        for (int i = 0; i < s.acts.count; ++i) a = mix(a, (uint64_t)s.acts.tick[i]);
+        keys[kLevels - 2] = mix(mix(a, (uint64_t)s.p1.wait << 8 | s.p1.strain), kLevels - 2);
         uint64_t e = exactly(s.p1, h); if (s.dual) e = exactly(s.p2, e);
         if (s.shot) e = mix(e, s.shot->exact()); // with the game: everything it keeps, not only what is known here
         for (int i = 0; i < s.acts.count; ++i) e = mix(e, (uint64_t)s.acts.tick[i]);
@@ -395,6 +425,7 @@ private:
         keysOf(s, tick, keys);
         if (!m_seen.add(keys[kLevels - 1], s.p1.strain, s.p1.wait)) return false;
         int level = 0;
+        if (m_keys.has(keys[kLevels - 2])) level = kLevels - 1;
         while (level < kLevels - 1 && m_keys.has(keys[level])) ++level;
         level = std::max(level, least);
         for (int l = level; l < kLevels - 1; ++l) m_keys.add(keys[l]);
@@ -413,7 +444,7 @@ private:
         if ((int)waiting.size() <= tick) waiting.resize(tick + 256);
         waiting[tick].push_back(n);
         if (tick <= m_usual) m_top[level] = std::max(m_top[level], tick); else m_late[level] = m_late[level] ? std::min(m_late[level], tick) : tick;
-        ++m_open;
+        ++m_open; ++m_count[level];
         m_front = std::max(m_front, std::min(tick, m_usual)); // what `pick` measures distances from
         return true;
     }
@@ -421,7 +452,7 @@ private:
     // The cheapest states in line, all at the same step.
     void pick() {
         m_batch.clear();
-        if (!m_open) return;
+        if (!m_open || (m_options.levels && !m_cut && !std::any_of(m_count, m_count + std::min(m_options.levels, kLevels), [](long long n) { return n > 0; }))) return;
         int best = -1, at = 0; double least = 1e300;
         for (int l = 0; l < kLevels; ++l) {
             auto& waiting = m_waiting[l];
@@ -441,6 +472,7 @@ private:
         const int count = m_alone ? 1 : std::min<int>(m_sim.game ? kBatch : 1, (int)list.size());
         m_batch.assign(list.end() - count, list.end());
         list.resize(list.size() - count); m_open -= count;
+        m_count[best] -= count;
         m_result.level = std::max(m_result.level, best);
     }
 };

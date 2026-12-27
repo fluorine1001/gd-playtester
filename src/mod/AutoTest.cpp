@@ -1,9 +1,9 @@
 // Runs analyses without anybody at the screen, to try the mod on real levels. Off unless the environment variable
 // GDP_AUTOTEST names a text file with one analysis per line:
 //
-//     level-id  from-percent  to-percent  seconds
+//     level-id  from-percent  to-percent  [seconds]
 //
-// The level is downloaded by the game as usual. After that many seconds the analysis is stopped, as with the button. What
+// The level is downloaded by the game as usual. With a number of seconds the analysis is stopped after them, as with the button; else it takes as long as it takes. What
 // happens is written to the same file name with ".log" added; its last line is "done".
 #include "Session.hpp"
 #include <cstdlib>
@@ -16,7 +16,7 @@ using namespace geode::prelude;
 namespace {
 class AutoTest : public CCNode, public LevelDownloadDelegate {
     using Clock = std::chrono::steady_clock;
-    struct Task { int level = 0; float from = 0, to = 100; double limit = 600; };
+    struct Task { int level = 0; float from = 0, to = 100; double limit = 0; };
     enum class State { Next, Loading, Opening, Running, Leaving, Done } m_state = State::Next;
     std::deque<Task> m_tasks;
     std::ofstream m_log;
@@ -94,7 +94,7 @@ public:
                 if (waited() < 2) return;
                 if (m_tasks.empty()) { say("done"); go(State::Done); return; }
                 auto const& t = m_tasks.front();
-                say(fmt::format("level {} from {} to {} %, at most {} s", t.level, t.from, t.to, t.limit));
+                say(fmt::format("level {} from {} to {} %{}", t.level, t.from, t.to, t.limit > 0 ? fmt::format(", at most {} s", t.limit) : ""));
                 go(State::Loading);
                 auto manager = GameLevelManager::get();
                 manager->m_levelDownloadDelegate = this;
@@ -121,7 +121,7 @@ public:
                     say(fmt::format("{} {:.1f} %{}", nameOf(s.phase), s.progress() * 100, s.searching().empty() ? "" : ", " + s.searching()));
                 }
                 if (s.phase == Session::Phase::Idle && !s.waiting()) { results(layer); go(State::Leaving); return; }
-                if (waited() > m_tasks.front().limit && !m_stopped) { m_stopped = true; say("time is up"); s.stop(); }
+                if (m_tasks.front().limit > 0 && waited() > m_tasks.front().limit && !m_stopped) { m_stopped = true; say("time is up"); s.stop(); }
                 return;
             }
             case State::Leaving:

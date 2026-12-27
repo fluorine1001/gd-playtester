@@ -28,7 +28,11 @@
 
 namespace gdp {
 
+// A play that is known to work, to come back to: arriving where it is counts as a way if the rest of its inputs does work from there.
+struct Along { std::vector<State> const* states; std::vector<char> const* buttons; int from; }; // state `from` is as old as the start
 struct ReachOptions {
+    Along const* along = nullptr;
+    int levels = 0;                          // for a guess as well: only the first ones of the grid, `Impossible` then means up to that fineness; 0 = all
     size_t memory = size_t(1000) << 20;      // bytes, roughly
     float further = 0;                       // better if the play survives this distance after the end, too
     SearchLive* live = nullptr;
@@ -41,6 +45,7 @@ struct ReachResult {
     long long states = 0;            // expanded
     int furthestTick = 0; float furthestX = 0;
     int level = 0;                   // finest level that was needed
+    long long left = 0;              // with `levels`: states that were too much like others to be tried; 0 if it is proven
     int relieved = 0;                // how often memory ran out
     int blocker = 0;                 // uid of what ends most tries at the furthest point
     double seconds = 0;

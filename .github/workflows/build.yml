@@ -14,7 +14,6 @@ jobs:
       - run: g++ -std=c++20 -O2 -pthread -Wall -Wextra tests/zone_edit.cpp src/core/*.cpp -o run-zone-edit && ./run-zone-edit
       - run: g++ -std=c++20 -O2 -pthread -Wall -Wextra tests/route.cpp src/core/*.cpp -o run-route && ./run-route
       - run: g++ -std=c++20 -O2 -pthread -Wall -Wextra tests/overall.cpp src/core/*.cpp -o run-overall && ./run-overall
-      - run: g++ -std=c++20 -O2 -pthread -Wall -Wextra tests/prove.cpp src/core/*.cpp -o run-prove && ./run-prove
       - run: g++ -std=c++20 -O2 -pthread -Wall -Wextra tests/native.cpp src/core/*.cpp -o run-native && ./run-native
       - run: g++ -std=c++20 -O2 -pthread -Wall -Wextra tests/reach.cpp src/core/*.cpp -o run-reach && ./run-reach
       - run: g++ -std=c++20 -O2 -pthread -Wall -Wextra tests/saved.cpp src/core/*.cpp -o run-saved && ./run-saved

@@ -35,7 +35,6 @@ class AutoTest : public CCNode, public LevelDownloadDelegate {
         switch (phase) {
             case Session::Phase::Scanning: return "scanning";
             case Session::Phase::Searching: return "searching";
-            case Session::Phase::Proving: return "trying plays";
             default: return "idle";
         }
     }
@@ -67,7 +66,7 @@ class AutoTest : public CCNode, public LevelDownloadDelegate {
         say(fmt::format("result: {} ways, {}{}, search {:.2f} s, {}", s.groups.size(), s.complete ? "all of them" : "maybe not all", s.coarse ? ", coarse" : "", s.seconds, s.message));
         say("game physics: " + s.physics());
         for (auto const& note : s.notes) say("note: " + note);
-        for (auto const& g : s.groups) say(fmt::format("way: {} clicks, {} steps, rating {:.1f}, {}", g.play.clicks, g.play.steps, g.difficulty.rating, g.check == RatedGroup::Check::Passed ? "passed in the game" : "not tried"));
+        for (auto const& g : s.groups) say(fmt::format("way: {} clicks, {} steps, rating {:.1f}, {}", g.play.clicks, g.play.steps, g.difficulty.rating, g.check == RatedGroup::Check::Passed ? "played through" : "found"));
         if (s.attempt) say(fmt::format("farthest: {} steps", s.attempt->play.steps));
         say("report: " + s.saveReport());
     }

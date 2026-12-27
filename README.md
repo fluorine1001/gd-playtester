@@ -16,10 +16,10 @@ play through a part of a level, lets you watch each one, and rates how hard it i
 3. **Analyze.** The game flies through the part once to record moving objects, and once more for every trigger
    orb and touch trigger to see what it does, and once with the button going up and down, to compare the physics
    with. Then the search runs, and the game's own functions work out every step of it (see *The game's physics*). The
-   level stands still meanwhile, except for flights that the search needs. At last every play found is flown once more like any other attempt; what does not get
-   through is left out. (Mod settings: *Try plays in the game*.)
-4. Pick a type on the left. **Play** shows it in the game. Green ones got through in the game; **Check all**
-   flies them all again at a speed one can watch.
+   level stands still meanwhile, except for flights that the search needs. What it finds
+   is listed at once: every step of a play has already been worked out by the game, so it is not flown again to check it.
+4. Pick a type on the left. **Play** shows it in the game. **Check all**
+   flies them one after the other at a speed one can watch; those that got through turn green.
 5. If there is no way through, the window says where every play ends, at which object, and whether it is only a
    matter of clicking faster than the limit. **Watch furthest try** shows how far one gets. A report of the part
    is saved in the mod's folder `reports` (**Open report**); `tests/replay.cpp` repeats the search from it.
@@ -111,11 +111,6 @@ area closes them.
   The play shown for a type is the one with the least superfluous input, and every input is put in the middle of its
   timing window where that costs no other input.
 * **Game** - the game's own physics in place of **Sim**, see below. The search threads hand in what they want to try.
-* **Prove** - flies the plays in the game. The mod only flies them, once, and leaves out what dies. The rest of it
-  is for plays that a simulation has found: the simulated player follows the real one; when they come apart, the next
-  second is looked at from there and the inputs lead back to the planned way, with the same orbs and portals. A death
-  the simulation did not expect makes that place deadly for all plays, and the inputs before it change. If nothing gets
-  through, the search runs once more with those places. The flights that went differently are saved in the report.
 * **Locked controls** - where the level switches the controls off (Options trigger), the scan records it, and no play
   clicks there.
 * **Click limit** - 15 clicks per second kept up; two or three may come faster, as in a double click. The limit is

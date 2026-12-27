@@ -76,14 +76,7 @@ void Panel::tick(float) {
         s.serve(PlayLayer::get());
         if (m_status) m_status->setString(fmt::format("Analyzing... {}%{}", (int)(s.progress() * 100), s.stuck() ? " (goes on when the level is resumed)" : "").c_str());
     }
-    const auto news = s.update();
-    if (news == Session::News::Finished) refresh();
-    else if (news == Session::News::Proving) {
-        // The game has to run for this.
-        auto layer = PlayLayer::get();
-        onClose(nullptr);
-        if (layer) s.prove(layer);
-    }
+    if (s.update()) refresh();
 }
 
 CCLabelBMFont* Panel::text(std::string const& str, char const* font, float scale, CCPoint at, CCPoint anchor, float maxWidth) {
@@ -146,7 +139,7 @@ void Panel::refresh() {
     if (m_error.empty()) m_error = std::exchange(s.trouble, {});
     if (s.groups.empty()) {
         const bool busy = s.phase == Session::Phase::Searching;
-        std::string line = s.phase == Session::Phase::Proving ? s.provingText() + ". Resume to go on." : busy ? fmt::format("Analyzing... {}%", (int)(s.progress() * 100)) : !s.message.empty() ? s.message : "Pick a start and an end, then press Analyze.";
+        std::string line = busy ? fmt::format("Analyzing... {}%", (int)(s.progress() * 100)) : !s.message.empty() ? s.message : "Pick a start and an end, then press Analyze.";
         m_status = text(line, "bigFont.fnt", .35f, {kGraph.getMidX(), kGraph.getMidY()}, {.5f, .5f}, kGraph.size.width - 16);
     } else {
         buildList();
@@ -157,7 +150,7 @@ void Panel::refresh() {
     // Bottom row
     auto layer = PlayLayer::get();
     const bool any = !s.groups.empty();
-    if (s.phase == Session::Phase::Searching || s.phase == Session::Phase::Proving) {
+    if (s.phase == Session::Phase::Searching) {
         button("Stop", "GJ_button_06.png", .55f, {40, 23}, [this] { Session::get().stop(); refresh(); });
     } else if (any) {
         button("Play", "GJ_button_01.png", .55f, {40, 23}, [this, layer] {

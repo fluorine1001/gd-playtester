@@ -90,14 +90,11 @@ class $modify(PlaytesterGame, GJBaseGameLayer) {
         }
         const int repeat = PlayLayer::get() == static_cast<GJBaseGameLayer*>(this) ? session.stepsPerFrame() : 1;
         const auto phase = session.phase;
-        // Plays are tried as fast as the computer allows, with some 30 pictures per second.
-        const auto begin = std::chrono::steady_clock::now();
         const bool ours = PlayLayer::get() == static_cast<GJBaseGameLayer*>(this);
         for (int i = 0; i < repeat && session.phase == phase; ++i) {
             // Every recorded flight has the same frames.
             GJBaseGameLayer::update(ours && phase == Session::Phase::Scanning ? 1 / 60.f : dt);
             if (ours) session.frameOver(PlayLayer::get());
-            if (ours && phase == Session::Phase::Proving && (session.waiting() || std::chrono::steady_clock::now() - begin > std::chrono::milliseconds(28))) break;
         }
         if (auto layer = PlayLayer::get(); layer && layer == static_cast<GJBaseGameLayer*>(this)) session.showProgress(layer);
     }

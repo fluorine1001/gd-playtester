@@ -100,13 +100,13 @@ Ways compare(std::vector<RatedPlay> const& plays, std::vector<char> const& count
     const size_t n = plays.size();
     Ways out{counts, std::vector<std::vector<float>>(n, std::vector<float>(n, 1)), std::vector<double>(n, 0), std::vector<double>(n, 1), {}, choice};
     out.pulls.resize(n);
-    std::vector<std::vector<double>> near(n, std::vector<double>(n, 1)); // exp(-d) where two ways are furthest apart
+    std::vector<std::vector<double>> closest(n, std::vector<double>(n, 1)); // exp(-d) where two ways are furthest apart
     for (size_t i = 0; i < n; ++i) for (size_t j = 0; j < i; ++j) {
         auto const& a = *plays[i].play; auto const& b = *plays[j].play;
         const int end = std::min(lastStep(a), lastStep(b)), stride = std::max(12, end / 150);
-        double sum = 0, far = 0; int count = 0;
-        for (int t = 0; t <= end; t += stride, ++count) { const double d = apart(a, b, t); sum += d; far = std::max(far, d); }
-        near[i][j] = near[j][i] = std::exp(-far);
+        double sum = 0, widest = 0; int count = 0;
+        for (int t = 0; t <= end; t += stride, ++count) { const double d = apart(a, b, t); sum += d; widest = std::max(widest, d); }
+        closest[i][j] = closest[j][i] = std::exp(-widest);
         out.alike[i][j] = out.alike[j][i] = (float)std::exp(-(count ? sum / count : 0));
     }
     for (size_t i = 0; i < n; ++i) if (counts[i]) {
@@ -135,7 +135,7 @@ Ways compare(std::vector<RatedPlay> const& plays, std::vector<char> const& count
     // A slip on one way shows what is right next to it.
     const auto seen = out.seen;
     for (size_t i = 0; i < n; ++i) if (counts[i]) for (size_t j = 0; j < n; ++j) if (counts[j])
-        out.seen[i] = std::max(out.seen[i], std::pow(choice.luck, 1 - near[i][j] * seen[j]));
+        out.seen[i] = std::max(out.seen[i], std::pow(choice.luck, 1 - closest[i][j] * seen[j]));
 
     // What people like only matters where it sets the ways apart, and all of it together is bounded.
     double all = 0;

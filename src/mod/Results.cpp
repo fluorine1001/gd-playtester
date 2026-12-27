@@ -13,7 +13,8 @@ const CCRect kList{12, 40, 336, 148};
 std::string when(int64_t seconds) {
     const std::time_t t = (std::time_t)seconds;
     char text[32] = "";
-    if (auto parts = std::localtime(&t)) std::strftime(text, sizeof text, "%Y-%m-%d %H:%M", parts);
+    std::tm parts{};
+    if (!localtime_s(&parts, &t)) std::strftime(text, sizeof text, "%Y-%m-%d %H:%M", &parts);
     return text;
 }
 } // namespace
@@ -153,11 +154,11 @@ void Results::save() {
 
 void Results::load(ResultFile const& file) {
     auto& s = Session::get();
-    if (!s.any() || !s.name.empty()) { show(file); return; }
-    createQuickPopup("Load", "The result shown now has <cr>not been saved</c>. Replace it?", "Cancel", "Replace", [self = Ref(this), file](auto, bool yes) { if (yes) self->show(file); });
+    if (!s.any() || !s.name.empty()) { replaceWith(file); return; }
+    createQuickPopup("Load", "The result shown now has <cr>not been saved</c>. Replace it?", "Cancel", "Replace", [self = Ref(this), file](auto, bool yes) { if (yes) self->replaceWith(file); });
 }
 
-void Results::show(ResultFile const& file) {
+void Results::replaceWith(ResultFile const& file) {
     auto layer = PlayLayer::get();
     auto saved = readResult(file.path);
     if (!layer || !saved) { say("The file is damaged or from a newer version.", true); return; }

@@ -14,7 +14,7 @@ protected:
     void refresh();
     void save();
     void load(ResultFile const& file);
-    void show(ResultFile const& file);
+    void replaceWith(ResultFile const& file);
     void clear();
     void say(std::string const& text, bool bad);
     CCMenuItemSpriteExtra* button(char const* caption, char const* bg, float scale, cocos2d::CCPoint at, std::function<void()> action, bool enabled = true);

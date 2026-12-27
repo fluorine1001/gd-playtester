@@ -26,7 +26,7 @@ struct Press { int tick; bool down; std::shared_ptr<Press const> before; }; // a
 struct Flight : gdp::Shot {
     uint64_t course(int tick) const override;
     Flight() = default;
-    Flight(Flight const& o) : gdp::Shot(), bits(o.bits), words(o.words), extra(o.extra), level(o.level), presses(o.presses) {}
+    Flight(Flight const& o) : gdp::Shot(), bits(o.bits), words(o.words), extra(o.extra), led(o.led), level(o.level), presses(o.presses) {}
     struct Extra {
         std::vector<int> touched[2], used[2];                        // orbs, by unique id
         std::vector<std::pair<int, bool>> forces[2];
@@ -34,12 +34,13 @@ struct Flight : gdp::Shot {
         std::vector<std::pair<EnhancedGameObject*, int>> spent;      // which player has used them (1, 2, 3)
         std::vector<GameObject*> broken;
         std::vector<std::array<int, 3>> activated;                   // object, player, when: touched right now
-        std::vector<double> heights;                                 // of the things that follow the player
+        std::vector<double> led;                                     // x and y of the things that the player takes along
+        std::vector<float> past[2];                                  // where the players have been, if something follows them later
         bool operator==(Extra const&) const = default;
         bool empty() const { return *this == Extra{}; }
     };
     std::vector<uint64_t> bits, words;                               // which words differ, and what they are
-    std::shared_ptr<Extra const> extra;
+    std::shared_ptr<Extra const> extra; uint64_t led = 0;            // and roughly where the things are that it takes along
     std::shared_ptr<Recording const> level;                          // how the level goes on from here
     std::shared_ptr<Press const> presses;                            // since the start
 };
@@ -68,15 +69,23 @@ public:
     };
     using Places = std::vector<std::pair<int, Place>>;               // from which step on
     struct Thing { GameObject* object; int index; float reach; std::shared_ptr<Places> places; bool nearby = false; int met = -1; }; // when it was last near the player
+    // One movement of things that the player takes along: which, by their place in `led`; the game's call that did it.
+    struct Lead {
+        std::shared_ptr<std::vector<int> const> things;
+        std::vector<GroupCommandObject2> follows; float dt = 0;      // processPlayerFollowActions with these commands ...
+        struct Part { double x, y, byX, byY; };
+        std::vector<Part> parts; double x = 0, y = 0; bool lock = false, narrow = false; // ... or moveObjects; parts of it go along with the player's own movement
+    };
+    struct Shift { int before; int thing; double x, y; };            // what else has moved them, before which of these
     struct Step {
         double time[2] = {}; float inner = 0, update = 0, collide = 0, turn = 0; bool ignore = false, seen = false;
         bool settled = false;                                        // a frame has ended before this step
         int passed = 0;                                              // triggers the player has left behind before this step
-        float x = 0, ground[2] = {}, gravity[2] = {}; bool locked[2] = {};
+        float x = 0, y = 0, ground[2] = {}, gravity[2] = {}; bool locked[2] = {};
         std::shared_ptr<std::vector<uint8_t>> world;
         std::vector<std::pair<int, uint64_t>> own;                   // what the level itself has changed of the player's
-        // Things that follow the player's height: where they were before and after that, and what made them move.
-        std::vector<double> before, after; std::vector<GroupCommandObject2> follows; float follow = 0;
+        std::vector<Lead> leads; std::vector<Shift> shifts, late;    // the last ones when the player has moved
+        bool aims = false;                                           // a trigger has gone off that looks where the player is
     };
     // The same for all recordings of a part.
     struct Shared {
@@ -84,7 +93,9 @@ public:
         std::vector<GameObject*> gone;                               // switched off when the part begins
         std::vector<float> across, up;                               // where triggers go off when the player passes
         std::vector<std::pair<EffectGameObject*, float>> clicks;     // triggers that wait for the button, and from where on
-        std::vector<int> followers;                                  // things that follow the player's height
+        std::vector<int> led; std::vector<char> natural;             // things that move with the player; whether their square is where they are
+        bool delayed = false;                                        // some of them later
+        bool unsure = false;                                         // one of them has moved in a way that is not understood
         std::vector<EnhancedGameObject*> usable;                     // orbs, pads and portals
         std::vector<GameObject*> breakable;
         bool events = false;                                         // something waits for what happens to the player
@@ -133,6 +144,9 @@ public:
     // From the hooks.
     void phase(PlayLayer* layer, float inner);
     void following(PlayLayer* layer, float dt, bool done);           // around GJBaseGameLayer::processPlayerFollowActions
+    void moving(PlayLayer* layer, bool done);                        // around GJBaseGameLayer::processMoveActions
+    void moves(PlayLayer* layer, cocos2d::CCArray* objects, double x, double y, bool lock, bool done); // around moveObjects
+    void aimed() { if (auto s = now()) s->aims = true; }
     void updated(float dt) { if (auto s = now()) s->update = dt; }
     void collided(PlayLayer* layer, float dt, bool ignore);
     void turned(float dt) { if (auto s = now()) s->turn = dt; }
@@ -148,6 +162,10 @@ private:
     std::vector<std::vector<int>> m_cells; float m_left = 0;
     Step* now() { return m_tick >= from && m_tick - from < (int)steps.size() ? &steps[m_tick - from] : nullptr; }
     void index();
+    std::vector<double> m_led; std::unordered_map<void*, std::shared_ptr<std::vector<int> const>> m_members;
+    bool m_moves = false; std::vector<GroupCommandObject2 const*> m_locked; // while the game moves things; what goes along with the player
+    void shifted(std::vector<Shift>& to, int before);
+    std::shared_ptr<std::vector<int> const> const& members(cocos2d::CCArray* objects);
 };
 
 class Physics : public gdp::Game {
@@ -159,6 +177,7 @@ public:
     // Flies a recorded flight once more. True if every step comes out the same as in the game.
     bool check(std::shared_ptr<Recording const> const& flight);
     std::string const& report() const { return m_report; }
+    bool unsure() const { return m_plain->shared->unsure; }          // things go along with the player in some other way
     bool hears() const { return m_plain->shared->events; }
     bool exact() const { return !m_wrong; }                          // so far
     int cut() const { return m_cut; }                                // ways that were not followed because there were too many
@@ -179,6 +198,7 @@ public:
     void broke(GameObject* object);
     void influenced(int uid) { m_influences.push_back(uid * 2 + m_second); } // the player has set something off
     static bool mayTrigger(EffectGameObject* object) { return object->m_objectID == 1917 || object->m_objectID == 2900; }
+    static bool aims(EffectGameObject* o) { return o->m_objectID == 901 && (o->m_targetPlayer1 || o->m_targetPlayer2) && !o->m_isDynamicMode; } // at the player, once
     static bool onlyLooks(int id);                                   // triggers that cannot change what a player can do
     static inline int touching = 0;                                  // a trigger that goes off now has been touched by the player
 
@@ -196,9 +216,9 @@ private:
     void setThings(int tick);
     void put(int thing, Recording::Place const& p);
     void enter(std::shared_ptr<Recording const> const& level, int tick);
-    void follow(int tick);                                           // the game moves what follows this player
+    void lead(int tick);                                             // the game moves what goes along with this player
     void step(int tick, bool button);
-    std::shared_ptr<Recording> branch(std::shared_ptr<Recording const> const& level, int tick, What const& what);
+    std::shared_ptr<Recording> branch(std::shared_ptr<Recording const> const& level, int tick, What const& what, uint64_t aim = 0);
     bool have(std::shared_ptr<Recording const> const& level, int tick, std::shared_ptr<Press const> const& presses); // or orders it
     void prepare(Recording& flight, std::shared_ptr<Recording const> const& source, int limit, bool whole);
     void rewind(Recording& level, bool button);                      // finds the play as it was before the last step
@@ -226,6 +246,7 @@ private:
     // Things that move: where they have been put, for the ones that have been touched since `open`.
     struct Spot { Recording::Places const* of = nullptr; int place = -1; bool moved = false; Recording::Place before; };
     std::vector<Spot> m_spots; std::vector<int> m_touched, m_cursor;
+    std::unordered_map<std::shared_ptr<std::vector<int> const>, geode::Ref<cocos2d::CCArray>> m_groups; // things that are moved together
     struct Gate { EffectGameObject* object; float x; };              // goes off when the player passes it
     std::vector<Gate> m_gates;
 
@@ -236,6 +257,6 @@ private:
         std::vector<uint64_t> block; Flight::Extra extra; std::unique_ptr<GJGameState> state;
         std::vector<char> spent; std::vector<std::pair<GameObject*, int>> gone; std::vector<unsigned> held; cocos2d::CCPoint ground[2]; bool performance, visible[2]; gdp::Mode mode[2]; bool mini[2];
     } m_before;
-    std::string m_report; int m_wrong = 0, m_compared = 0, m_cut = 0, m_flights = 0, m_marked = 0, m_longer = 0, m_repeated = 0, m_unlike = 0, m_worlds = 0; bool m_faulty = false; long long m_flownSteps = 0; double m_checkTime = 0, m_flightTime = 0;
+    std::string m_report; int m_wrong = 0, m_compared = 0, m_cut = 0, m_flights = 0, m_marked = 0, m_longer = 0, m_repeated = 0, m_unlike = 0, m_worlds = 0; bool m_faulty = false; long long m_flownSteps = 0; double m_loadTime = 0, m_placeTime = 0, m_playerTime = 0, m_storeTime = 0, m_placed = 0; int m_timed = 0; bool m_timing = false; double m_checkTime = 0, m_flightTime = 0;
     std::map<std::string, int> m_others;
 };

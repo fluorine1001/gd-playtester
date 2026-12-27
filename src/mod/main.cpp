@@ -134,6 +134,18 @@ class $modify(PlaytesterGame, GJBaseGameLayer) {
         GJBaseGameLayer::processPlayerFollowActions(dt);
         if (recording) recording->following(PlayLayer::get(), dt, true);
     }
+    void processMoveActions() {
+        auto recording = PlayLayer::get() == static_cast<GJBaseGameLayer*>(this) ? Recording::active : nullptr;
+        if (recording) recording->moving(PlayLayer::get(), false);
+        GJBaseGameLayer::processMoveActions();
+        if (recording) recording->moving(PlayLayer::get(), true);
+    }
+    void moveObjects(CCArray* objects, double x, double y, bool lock) {
+        auto recording = PlayLayer::get() == static_cast<GJBaseGameLayer*>(this) ? Recording::active : nullptr;
+        if (recording) recording->moves(PlayLayer::get(), objects, x, y, lock, false);
+        GJBaseGameLayer::moveObjects(objects, x, y, lock);
+        if (recording) recording->moves(PlayLayer::get(), objects, x, y, lock, true);
+    }
     // True if the player's touch must not do anything to the level now.
     static bool heldBack(int uid) {
         if (Physics::active) { Physics::active->influenced(uid); return true; }
@@ -202,6 +214,7 @@ class $modify(EffectGameObject) {
             if (Physics::active) { Physics::active->influenced(m_uniqueID); return; }
             if (Recording::active && Physics::touching && Recording::active->holds()) return;
         }
+        if (Recording::active && Physics::aims(this)) Recording::active->aimed();
         EffectGameObject::triggerObject(layer, id, keys);
     }
 };

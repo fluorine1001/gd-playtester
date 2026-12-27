@@ -552,10 +552,10 @@ void Session::collectObjects(PlayLayer* layer) {
             world.objects[m.index].heldFrom = (float)touch->m_positionX;
         }
     }
-    // What follows the player's height is somewhere else in every play.
+    // What keeps an eye on the player is somewhere else in every play. The rest of it is dealt with in Physics.
     for (auto obj : CCArrayExt<GameObject*>(layer->m_objects)) {
         auto effect = typeinfo_cast<EffectGameObject*>(obj);
-        if (!effect || !((obj->m_objectID == 1814 && effect->m_followYDelay > 0) || effect->m_lockToPlayerY || effect->m_targetPlayer1 || effect->m_targetPlayer2)) continue;
+        if (!effect || !(effect->m_lockToCameraY || ((effect->m_targetPlayer1 || effect->m_targetPlayer2) && !Physics::aims(effect)))) continue;
         auto group = layer->getGroup(effect->m_targetGroupID);
         if (group && std::any_of(m_moving.begin(), m_moving.end(), [&](Moving const& m) { return group->containsObject(m.object); })) { found.insert("every way past objects that follow the player"); break; }
     }
@@ -990,6 +990,7 @@ bool Session::takeOver() {
     job.game = std::make_unique<Physics>(PlayLayer::get(), like, job.world, job.plain);
     const bool plain = job.game->check(job.plain), other = job.game->check(job.other);
     job.checked = job.game->summary();
+    if (job.game->unsure()) { const std::string note = "every way past objects that move with the player"; if (std::find(notes.begin(), notes.end(), note) == notes.end()) notes.push_back(note); }
     auto start = std::make_shared<Flight>(static_cast<Flight const&>(*job.plain->seen[0]));
     start->level = job.plain;
     job.section.start.shot = start;

@@ -167,6 +167,7 @@ void play::writeExtra(GJBaseGameLayer* layer, Extra const& e) {
             if (p->m_touchingRings->count()) p->m_touchingRings->removeAllObjects();
             for (auto o : e.touching[k]) p->m_touchingRings->addObject(o);
         }
+        if (auto& past = p->m_playerFollowFloats; !e.past[k].empty() && past.size() == e.past[k].size()) std::copy(e.past[k].begin(), e.past[k].end(), past.begin());
     }
     auto& activated = layer->m_gameState.m_activatedObjectIDs;
     if (!activated.empty()) activated.clear();
@@ -201,9 +202,16 @@ void play::bucket(GJBaseGameLayer* layer, GameObject* o, int column, int row) {
 
 namespace {
 
-void readHeights(Extra& e, Recording const& level) {
-    e.heights.clear();
-    for (int i : level.shared->followers) e.heights.push_back(level.things[i].object->m_positionY);
+void readLed(GJBaseGameLayer* layer, Extra& e, Recording const& level) {
+    e.led.clear();
+    for (int i : level.shared->led) { auto o = level.things[i].object; e.led.push_back(o->m_positionX); e.led.push_back(o->m_positionY); }
+    if (level.shared->delayed) for (int k = 0; k < 2; ++k) { auto const& past = playerOf(layer, k)->m_playerFollowFloats; e.past[k].assign(past.begin(), past.end()); }
+}
+
+// How far the player has come in the last step, as GJBaseGameLayer::update hands it on to what goes along.
+CCPoint movement(PlayerObject* p) {
+    const CCPoint at = p->getPosition();
+    return {at.x - p->m_lastPosition.x, p->m_wasTeleported ? 0 : at.y - p->m_lastPosition.y};
 }
 
 gdp::ShotPtr pack(std::vector<uint64_t> const& block, std::vector<uint64_t> const& common, std::shared_ptr<Extra const> extra) {
@@ -213,6 +221,7 @@ gdp::ShotPtr pack(std::vector<uint64_t> const& block, std::vector<uint64_t> cons
     for (size_t i = 0; i < block.size(); ++i) if (block[i] != common[i]) { f->bits[i / 64] |= 1ull << (i % 64); ++n; }
     f->words.reserve(n);
     for (size_t i = 0; i < block.size(); ++i) if (block[i] != common[i]) f->words.push_back(block[i]);
+    if (extra) for (size_t i = 1; i < extra->led.size(); i += 2) f->led = (f->led ^ (uint64_t)(int64_t)std::floor(extra->led[i] / 2)) * 0x9E3779B97F4A7C15ull + 1;
     f->extra = std::move(extra);
     return f;
 }
@@ -259,10 +268,8 @@ Recording* Recording::active = nullptr;
 
 uint64_t Flight::course(int tick) const {
     if (!level) return 0;
-    uint64_t other = 0; // things that follow the player are part of how it stands
-    if (extra) for (double y : extra->heights) other = (other ^ (uint64_t)(int64_t)std::floor(y / 2)) * 0x9E3779B97F4A7C15ull + 1;
     // A level that has come to rest is the same however it got there.
-    return (level->known && tick >= level->still ? level->end : level->kind.load()) ^ other;
+    return (level->known && tick >= level->still ? level->end : level->kind.load()) ^ led;
 }
 
 int Recording::Shared::passed(PlayerObject* p) const {
@@ -291,13 +298,16 @@ void Recording::begin(PlayLayer* layer, std::vector<std::pair<GameObject*, int>>
         CCRect const& r = object->getObjectRect();
         things.push_back({object, index, std::max(r.size.width, r.size.height) / 2, std::make_shared<Places>()});
     }
-    std::set<int> followed;
-    for (auto o : CCArrayExt<GameObject*>(layer->m_objects))
-        if (o && o->m_objectID == 1814) if (auto e = typeinfo_cast<EffectGameObject*>(o)) followed.insert(e->m_targetGroupID);
-    for (int g : followed) if (auto group = layer->getGroup(g))
-        for (int i = 0; i < (int)things.size(); ++i) if (group->containsObject(things[i].object)) shared->followers.push_back(i);
-    std::sort(shared->followers.begin(), shared->followers.end());
-    shared->followers.erase(std::unique(shared->followers.begin(), shared->followers.end()), shared->followers.end());
+    std::set<int> followed, locked;
+    for (auto o : CCArrayExt<GameObject*>(layer->m_objects)) if (auto e = o ? typeinfo_cast<EffectGameObject*>(o) : nullptr) {
+        if (o->m_objectID == 1814) { followed.insert(e->m_targetGroupID); shared->delayed |= e->m_followYDelay > 0; }
+        if (e->m_lockToPlayerX || e->m_lockToPlayerY) locked.insert(e->m_targetGroupID);
+    }
+    auto in = [&](std::set<int> const& groups, GameObject* o) { return std::any_of(groups.begin(), groups.end(), [&](int g) { auto group = layer->getGroup(g); return group && group->containsObject(o); }); };
+    if (!followed.empty() || !locked.empty()) for (int i = 0; i < (int)things.size(); ++i) {
+        const bool follows = in(followed, things[i].object);
+        if (follows || in(locked, things[i].object)) { shared->led.push_back(i); shared->natural.push_back(!follows); }
+    }
 }
 
 void Recording::like(Recording const& other) {
@@ -307,7 +317,7 @@ void Recording::like(Recording const& other) {
 
 void Recording::clear(Recording const& like) {
     steps.clear(); things.clear(); marks.clear(); problem.clear(); came.reset(); buttons.clear(); deaths.clear();
-    m_after.clear(); m_stored = 0; m_tick = 0;
+    m_after.clear(); m_led.clear(); m_stored = 0; m_tick = 0;
     this->like(like);
 }
 
@@ -317,13 +327,14 @@ void Recording::step(PlayLayer* layer, int tick, bool button) {
     const bool store = keep || (expected && tick == expectedAt);
     if (store) {
         std::vector<uint64_t> block; readBlock(layer, block, button);
-        Extra extra; readExtra(layer, extra); readHeights(extra, *this);
+        Extra extra; readExtra(layer, extra); readLed(layer, extra, *this);
         if (shared->common.empty()) shared->common = block;
         auto shot = pack(block, shared->common, extra.empty() ? nullptr : std::make_shared<Extra const>(std::move(extra)));
         if (expected && tick == expectedAt) came = shot;
         if (keep) seen.push_back(std::move(shot));
     }
     if (tick < from) return;
+    if (!steps.empty() && !m_led.empty()) shifted(steps.back().late, 0);
     buttons.push_back(button); deaths.push_back(0);
     auto& s = steps.emplace_back();
     for (int k = 0; k < 2; ++k) {
@@ -332,7 +343,8 @@ void Recording::step(PlayLayer* layer, int tick, bool button) {
     }
     auto p = layer->m_player1;
     s.settled = tick == 0 || (p->m_position.x == p->getPositionX() && p->m_position.y == p->getPositionY());
-    s.passed = shared->passed(p); s.x = p->getPositionX();
+    s.passed = shared->passed(p); s.x = p->getPositionX(); s.y = p->getPositionY();
+    if (m_led.empty()) for (int i : shared->led) { m_led.push_back(things[i].object->m_positionX); m_led.push_back(things[i].object->m_positionY); }
 }
 
 // All that moves has moved, and the player comes next.
@@ -340,6 +352,7 @@ void Recording::phase(PlayLayer* layer, float inner) {
     auto s = now();
     if (!s || s->seen || !problem.empty()) return;
     s->seen = true; s->inner = inner;
+    if (!m_led.empty()) shifted(s->shifts, (int)s->leads.size());
     auto const& l = layout();
     s->world = std::make_shared<std::vector<uint8_t>>(l.worldBytes);
     gather(&layer->m_gameState, l.worldRuns, s->world->data());
@@ -364,17 +377,86 @@ void Recording::phase(PlayLayer* layer, float inner) {
     }
 }
 
-// The game moves them all, one step towards the player. What else moves them is kept apart from that.
+// What has moved things that go along with the player since the last look.
+void Recording::shifted(std::vector<Shift>& to, int before) {
+    for (size_t k = 0; k < shared->led.size(); ++k) {
+        auto o = things[shared->led[k]].object;
+        double &x = m_led[2 * k], &y = m_led[2 * k + 1];
+        if (o->m_positionX == x && o->m_positionY == y) continue;
+        to.push_back({before, (int)k, o->m_positionX - x, o->m_positionY - y});
+        x = o->m_positionX; y = o->m_positionY;
+    }
+}
+
+std::shared_ptr<std::vector<int> const> const& Recording::members(CCArray* objects) {
+    auto& found = m_members[objects];
+    if (!found || objects->count() < 8) { // the game uses the same short list for different objects
+        auto list = std::make_shared<std::vector<int>>();
+        for (size_t k = 0; k < shared->led.size(); ++k) if (objects->containsObject(things[shared->led[k]].object)) list->push_back((int)k);
+        if (!found || *found != *list) found = std::move(list);
+    }
+    return found;
+}
+
+// The game moves them all one step towards the player.
 void Recording::following(PlayLayer* layer, float dt, bool done) {
     auto s = now();
-    if (!s || shared->followers.empty()) return;
-    auto& to = done ? s->after : s->before;
+    if (!s || m_led.empty()) return;
+    if (done) { std::vector<Shift> none; if (!s->leads.empty() && !s->leads.back().follows.empty()) shifted(none, 0); return; }
+    Lead lead; lead.dt = dt;
+    for (auto const& c : layer->m_effectManager->COMMANDS) if (c.m_followYSpeed != 0) lead.follows.push_back(c);
+    if (lead.follows.empty()) return;
+    shifted(s->shifts, (int)s->leads.size());
+    s->leads.push_back(std::move(lead));
+}
+
+void Recording::moving(PlayLayer* layer, bool done) {
+    auto s = now();
+    if (!s || m_led.empty()) return;
+    m_moves = !done;
     if (!done) {
-        s->follow = dt; s->follows.clear();
-        for (auto const& c : layer->m_effectManager->COMMANDS) if (c.m_followYSpeed != 0) s->follows.push_back(c);
+        m_locked.clear();
+        for (auto const& c : layer->m_effectManager->COMMANDS) if (c.m_commandType == 0 && (c.m_lockToPlayerX || c.m_lockToPlayerY) && !c.m_finished && !c.m_disabled) m_locked.push_back(&c);
+        if (m_locked.empty()) return;
+        auto p = layer->m_player1; auto m = layer->m_effectManager;
+        const CCPoint own = movement(p);
+        if (own.x != m->m_unk780 || own.y != m->m_unk784) shared->unsure = true;
+        return;
     }
-    to.clear();
-    for (int i : shared->followers) to.push_back(things[i].object->m_positionY);
+    // The game leaves out what does not move, but another player may.
+    while (!m_locked.empty()) {
+        auto group = layer->getGroup(m_locked.back()->m_targetGroupID);
+        moves(layer, group, 0, 0, true, false);
+        std::erase_if(m_locked, [&](auto c) { return layer->getGroup(c->m_targetGroupID) == group; });
+    }
+}
+
+void Recording::moves(PlayLayer* layer, CCArray* objects, double x, double y, bool lock, bool done) {
+    auto s = now();
+    if (!s || !objects || m_led.empty()) return;
+    auto const& list = members(objects);
+    if (list->empty()) return;
+    if (done) { std::vector<Shift> none; shifted(none, 0); return; }
+    shifted(s->shifts, (int)s->leads.size());
+    Lead lead; lead.things = list; lead.x = x; lead.y = y; lead.lock = lock;
+    if (m_moves && std::any_of(m_locked.begin(), m_locked.end(), [&](auto c) { return layer->getGroup(c->m_targetGroupID) == objects; })) {
+        auto m = layer->m_effectManager;
+        double sumX = 0, sumY = 0;
+        for (auto const& c : m->COMMANDS) {
+            if (c.m_commandType != 0 || layer->getGroup(c.m_targetGroupID) != objects) continue;
+            const bool active = !c.m_finished && !c.m_disabled;
+            Lead::Part part{c.m_deltaX, c.m_deltaY, 0, 0};
+            if (active && c.m_lockToPlayerX) { part.x = 0; part.byX = c.m_moveModX; if (c.m_deltaX != m->m_unk780 * part.byX) shared->unsure = true; }
+            if (active && c.m_lockToPlayerY) { part.y = 0; part.byY = c.m_moveModY; if (c.m_deltaY != m->m_unk784 * part.byY) shared->unsure = true; }
+            sumX += part.x + m->m_unk780 * part.byX; sumY += part.y + m->m_unk784 * part.byY;
+            lead.parts.push_back(part);
+        }
+        // The sum has to be what the game has made of it.
+        lead.narrow = sumX != x || sumY != y;
+        if (lead.narrow && ((float)sumX != x || (float)sumY != y)) shared->unsure = true;
+        std::erase_if(m_locked, [&](auto c) { return layer->getGroup(c->m_targetGroupID) == objects; });
+    }
+    s->leads.push_back(std::move(lead));
 }
 
 void Recording::collided(PlayLayer* layer, float dt, bool ignore) {
@@ -430,10 +512,10 @@ void Recording::settle(std::shared_ptr<Recording const> const& plain) {
         auto const& s = steps[i]; auto const& p = plain->at(from + i);
         if (s.inner != p.inner || s.update != p.update || s.collide != p.collide || s.turn != p.turn || s.locked[0] != p.locked[0] || s.locked[1] != p.locked[1]) still = from + i + 1;
     }
-    auto const& followers = shared->followers;
+    auto const& led = shared->led;
     for (size_t i = 0; i < things.size(); ++i) {
         auto const& a = plain->things[i].places; auto const& b = things[i].places;
-        if (a == b || a->empty() || b->empty() || std::binary_search(followers.begin(), followers.end(), (int)i)) continue;
+        if (a == b || a->empty() || b->empty() || std::binary_search(led.begin(), led.end(), (int)i)) continue;
         still = std::max({still, a->back().first, b->back().first});
         Place const& p = b->back().second;
         if (p == a->back().second) continue;
@@ -495,14 +577,16 @@ bool Recording::enter(PlayLayer* layer, int tick) {
         for (auto o : shared->usable) o->m_activatedByPlayer1 = o->m_activatedByPlayer2 = false;
         for (auto const& [o, who] : e.spent) { o->m_activatedByPlayer1 = who & 1; o->m_activatedByPlayer2 = who & 2; }
         for (auto o : shared->breakable) o->m_isDisabled = o->m_isDisabled2 = std::binary_search(shared->gone.begin(), shared->gone.end(), o) || std::binary_search(e.broken.begin(), e.broken.end(), o);
-        for (size_t k = 0; k < e.heights.size() && k < shared->followers.size(); ++k) {
-            auto o = things[shared->followers[k]].object;
-            const double off = e.heights[k] - o->m_positionY;
-            if (off == 0) continue;
-            const bool late = o->getPositionY() != (float)o->m_positionY;
-            o->m_positionY = e.heights[k]; o->m_unmodifiedPositionY += off; o->m_lastPosition.y += (float)off;
-            moveNode(o, o->getPositionX(), late ? o->getPositionY() + (float)off : (float)o->m_positionY);
+        for (size_t k = 0; 2 * k < e.led.size() && k < shared->led.size(); ++k) {
+            auto o = things[shared->led[k]].object;
+            const double x = e.led[2 * k] - o->m_positionX, y = e.led[2 * k + 1] - o->m_positionY;
+            if (x == 0 && y == 0) continue;
+            const bool late = o->getPositionX() != (float)o->m_positionX || o->getPositionY() != (float)o->m_positionY;
+            o->m_positionX = e.led[2 * k]; o->m_positionY = e.led[2 * k + 1];
+            o->m_unmodifiedPositionX += x; o->m_unmodifiedPositionY += y; o->m_lastPosition.x += (float)x; o->m_lastPosition.y += (float)y;
+            if (late) moveNode(o, o->getPositionX() + (float)x, o->getPositionY() + (float)y); else moveNode(o, (float)o->m_positionX, (float)o->m_positionY);
             o->m_isObjectRectDirty = o->m_isOrientedBoxDirty = true;
+            if (shared->natural[k]) layer->updateObjectSection(o);
         }
         return true;
     }
@@ -731,7 +815,7 @@ void Physics::load(Flight const& flight) {
 
 gdp::ShotPtr Physics::store() {
     readBlock(m_layer, m_block, holds(m_layer->m_player1));
-    readExtra(m_layer, m_now); readHeights(m_now, *m_plain);
+    readExtra(m_layer, m_now); readLed(m_layer, m_now, *m_plain);
     std::shared_ptr<Extra const> extra;
     if (!m_now.empty()) {
         if (!m_loaded || !(*m_loaded == m_now)) m_loaded = std::make_shared<Extra const>(m_now);
@@ -781,12 +865,12 @@ void Physics::enter(std::shared_ptr<Recording const> const& level, int tick) {
 
 // Puts everything that could be touched now to where it is in this step.
 void Physics::setThings(int tick) {
-    auto const& followers = m_plain->shared->followers;
+    auto const& led = m_plain->shared->led;
     auto nearby = [&](PlayerObject* p) {
         const float y = p->getPositionY();
         const bool any = p->m_isSpider || p->m_isSideways;           // looks far ahead
         for (int i : m_level->cell(p->getPositionX())) {
-            if (!followers.empty() && std::binary_search(followers.begin(), followers.end(), i)) continue; // see `follow`
+            if (!led.empty() && std::binary_search(led.begin(), led.end(), i)) continue; // see `lead`
             auto const& t = m_level->things[i];
             Places const& places = *t.places;
             int& c = m_cursor[i];
@@ -809,42 +893,56 @@ void Physics::setThings(int tick) {
     for (auto o : m_now.broken) o->m_isDisabled = o->m_isDisabled2 = true;
 }
 
-// Things that follow the player's height are somewhere else in every play. The game's own function moves them, from
-// where this play had them, with the player as it is now.
-void Physics::follow(int tick) {
-    auto const& all = m_plain->shared->followers;
+// Things that go along with the player are somewhere else in every play. The game's own functions move them, from where
+// this play had them, with the player as it is now.
+void Physics::lead(int tick) {
+    auto const& all = m_plain->shared->led;
+    if (all.empty() || m_now.led.size() != 2 * all.size()) return;
     auto const& r = at(tick);
-    if (all.empty() || m_now.heights.size() != all.size()) return;
-    auto const& last = at(tick - 1);
-    const bool moves = !r.follows.empty() && r.before.size() == all.size();
     auto object = [&](size_t k) { return m_plain->things[all[k]].object; };
+    auto shift = [&](std::vector<Recording::Shift> const& shifts, int before) { for (auto const& s : shifts) if (s.before == before) { object(s.thing)->m_positionX += s.x; object(s.thing)->m_positionY += s.y; } };
     for (size_t k = 0; k < all.size(); ++k) {
-        double& y = m_now.heights[k];
-        // Whatever else has moved it in the recording.
-        const bool first = tick <= m_level->from || last.after.size() != all.size() || r.before.size() != all.size();
-        if (!first) y += r.before[k] - last.after[k];
-        const int i = all[k];
-        if (!m_spots[i].moved) { m_spots[i].moved = true; m_spots[i].before = readPlace(object(k)); m_touched.push_back(i); }
-        object(k)->m_positionY = y;
+        const int i = all[k]; auto o = object(k);
+        if (!m_spots[i].moved) { m_spots[i].moved = true; m_spots[i].before = readPlace(o); m_touched.push_back(i); }
+        o->m_positionX = m_now.led[2 * k]; o->m_positionY = m_now.led[2 * k + 1];
     }
-    if (moves) {
-        auto& commands = m_layer->m_effectManager->COMMANDS;
-        std::remove_reference_t<decltype(commands)> mine;
-        for (auto const& c : r.follows) mine.push_back(c);
-        commands.swap(mine);
-        m_layer->processPlayerFollowActions(r.follow);
-        commands.swap(mine);
-        for (size_t k = 0; k < all.size(); ++k) m_now.heights[k] = object(k)->m_positionY;
+    if (tick > m_level->from) shift(at(tick - 1).late, 0);
+    const CCPoint own = movement(m_layer->m_player1);
+    for (int n = 0; n < (int)r.leads.size(); ++n) {
+        shift(r.shifts, n);
+        auto const& lead = r.leads[n];
+        if (!lead.follows.empty()) {
+            auto& commands = m_layer->m_effectManager->COMMANDS;
+            std::remove_reference_t<decltype(commands)> mine;
+            for (auto const& c : lead.follows) mine.push_back(c);
+            commands.swap(mine);
+            m_layer->processPlayerFollowActions(lead.dt);
+            commands.swap(mine);
+            continue;
+        }
+        double x = lead.x, y = lead.y;
+        if (!lead.parts.empty()) {
+            x = y = 0;
+            for (auto const& p : lead.parts) { x += p.x + own.x * p.byX; y += p.y + own.y * p.byY; }
+            if (lead.narrow) { x = (float)x; y = (float)y; }
+        }
+        if (x == 0 && y == 0) continue;
+        auto& group = m_groups[lead.things];
+        if (!group) { group = CCArray::create(); for (int k : *lead.things) group->addObject(object(k)); }
+        m_layer->moveObjects(group, x, y, lead.lock);
     }
+    shift(r.shifts, (int)r.leads.size());
+    for (size_t k = 0; k < all.size(); ++k) { m_now.led[2 * k] = object(k)->m_positionX; m_now.led[2 * k + 1] = object(k)->m_positionY; }
     for (size_t k = 0; k < all.size(); ++k) {
-        const int i = all[k];
+        const int i = all[k]; auto o = object(k);
         Places const& places = *m_level->things[i].places;
         if (places.empty()) continue;
         Place p = places[placeAt(places, tick)].second;
-        const double off = m_now.heights[k] - p.y;
-        const bool stale = p.nodeY != (float)p.y;
-        p.y = m_now.heights[k]; p.yPlain += off; p.last.y += (float)off;
-        p.nodeY = stale ? p.nodeY + (float)off : (float)p.y;
+        const double x = m_now.led[2 * k] - p.x, y = m_now.led[2 * k + 1] - p.y;
+        const bool late = p.nodeX != (float)p.x || p.nodeY != (float)p.y;
+        p.x = m_now.led[2 * k]; p.y = m_now.led[2 * k + 1]; p.xPlain += x; p.yPlain += y; p.last.x += (float)x; p.last.y += (float)y;
+        p.nodeX = late ? p.nodeX + (float)x : (float)p.x; p.nodeY = late ? p.nodeY + (float)y : (float)p.y;
+        if (m_plain->shared->natural[k]) { m_layer->updateObjectSection(o); p.column = o->m_outerSectionIndex; p.row = o->m_middleSectionIndex; }
         put(i, p);
         m_spots[i].of = nullptr;
     }
@@ -874,8 +972,10 @@ void Physics::step(int tick, bool button) {
         press(button);
         m_influences.clear(); // the recording has them
     }
-    follow(tick);
+    const auto begin = m_timing ? std::chrono::steady_clock::now() : std::chrono::steady_clock::time_point{};
+    lead(tick);
     setThings(tick); setWorld(tick);
+    if (m_timing) m_placed = std::chrono::duration<double>(std::chrono::steady_clock::now() - begin).count();
     for (auto const& [i, v] : r.own) std::memcpy((char*)&game + layout().own[i].from, &v, layout().own[i].size);
 
     const bool two = game.m_isDualMode;
@@ -930,6 +1030,10 @@ void Physics::step(int tick, bool button) {
 static bool pressed(Flight const& f) { return f.presses && f.presses->down; }
 
 gdp::ShotPtr Physics::advance(gdp::State const& s, bool button, int tick, bool keep, Seen& seen) {
+    using Clock = std::chrono::steady_clock;
+    m_timing = steps() % 16 == 0;
+    auto mark = m_timing ? Clock::now() : Clock::time_point{};
+    auto spent = [&](double& to) { if (!m_timing) return; const auto t = Clock::now(); to += std::chrono::duration<double>(t - mark).count(); mark = t; };
     const int now = tick - m_first;
     if (s.shot != live()) {
         auto const& flight = static_cast<Flight const&>(*s.shot);
@@ -941,6 +1045,7 @@ gdp::ShotPtr Physics::advance(gdp::State const& s, bool button, int tick, bool k
         m_anchor = s.shot; m_anchorAt = now; m_since.clear();
     }
     m_since.push_back(button);
+    spent(m_loadTime);
     m_seen = &seen; m_dead = false; m_killer = 0;
     gdp::ShotPtr branched; std::shared_ptr<Recording> level;
     auto l = m_layer;
@@ -948,14 +1053,27 @@ gdp::ShotPtr Physics::advance(gdp::State const& s, bool button, int tick, bool k
     auto look = [&](int k) { auto p = playerOf(l, k); return Look{modeNow(p), p->m_isUpsideDown, p->m_vehicleSize != 1.f, p->m_playerSpeed, l->m_gameState.m_isDualMode}; };
     const Look before[2] = {look(0), look(1)};
     const bool stood = l->m_player1->m_isOnGround;
+    const CCPoint from = l->m_player1->getPosition();
     step(now, button);
     m_seen = nullptr;
+    if (m_timing) { ++m_timed; spent(m_playerTime); m_playerTime -= m_placed; m_placeTime += m_placed; }
     // Whether the level goes on as it did in the recording.
     if (const int passed = m_plain->shared->passed(l->m_player1); now + 1 - m_level->from < (int)m_level->steps.size() && passed != at(now + 1).passed) m_influences.push_back(-2 - passed);
+    // A trigger that looks where the player is does something else for everyone.
+    uint64_t aim = 0;
+    if (auto const& r = at(now); r.aims && !m_dead) {
+        const CCPoint to = l->m_player1->getPosition(); auto const& next = at(now + 1);
+        if (from.x != r.x || from.y != r.y || to.x != next.x || to.y != next.y) {
+            uint64_t h = 1469598103934665603ull;
+            for (float v : {from.x, from.y, to.x, to.y}) h = (h ^ std::bit_cast<uint32_t>(v)) * 0x100000001B3ull;
+            m_influences.push_back((1 << 30) | (int)((h ^ h >> 32) & 0x3FFFFFFF));
+            aim = (uint64_t)(int64_t)std::floor(to.y / 2) * 0x9E3779B97F4A7C15ull | 1;
+        }
+    }
     if (!m_influences.empty() && !m_dead) {
         std::sort(m_influences.begin(), m_influences.end());
         m_influences.erase(std::unique(m_influences.begin(), m_influences.end()), m_influences.end());
-        level = branch(m_level, now, m_influences);
+        level = branch(m_level, now, m_influences, aim);
         keep = true; // the level has to be put into that state first
         m_influences.clear();
         auto shot = std::const_pointer_cast<gdp::Shot>(store());
@@ -997,7 +1115,11 @@ gdp::ShotPtr Physics::advance(gdp::State const& s, bool button, int tick, bool k
     }
     if (branched) { if (!level->before) rewind(*level, button); return branched; }
     // Whoever goes on beyond what has been flown has to wait for it.
-    return keep || (!m_level->known && now + 4 >= m_level->last()) ? store() : live();
+    if (!keep && (m_level->known || now + 4 < m_level->last())) return live();
+    if (m_timing) mark = Clock::now();
+    auto shot = store();
+    spent(m_storeTime);
+    return shot;
 }
 
 void Physics::used(EnhancedGameObject* object, PlayerObject* player) {
@@ -1026,7 +1148,7 @@ bool Physics::waits(float x) const {
 }
 
 // The recording for plays that do `what` to the level in step `tick` of another one.
-std::shared_ptr<Recording> Physics::branch(std::shared_ptr<Recording const> const& level, int tick, What const& what) {
+std::shared_ptr<Recording> Physics::branch(std::shared_ptr<Recording const> const& level, int tick, What const& what, uint64_t aim) {
     auto& found = m_branches[{level.get(), {tick, what}}];
     if (found) return found;
     found = std::make_shared<Recording>();
@@ -1036,7 +1158,8 @@ std::shared_ptr<Recording> Physics::branch(std::shared_ptr<Recording const> cons
     // Until it is known what comes of it: steps next to each other are taken for the same.
     uint64_t h = level->kind + 1;
     bool set = false;
-    for (int w : what) if (w >= -1) { set = true; h = (h ^ (uint64_t)(uint32_t)w) * 0x100000001B3ull; }
+    if (aim) { set = true; h ^= aim; }
+    for (int w : what) if (w >= -1 && w < (1 << 30)) { set = true; h = (h ^ (uint64_t)(uint32_t)w) * 0x100000001B3ull; }
     found->kind = set ? (h ^ (uint64_t)(tick / 2)) * 0x9E3779B97F4A7C15ull : level->kind.load();
     if ((int)m_branches.size() > kMostLevels) found->refused = true;
     return found;
@@ -1224,8 +1347,8 @@ bool Physics::check(std::shared_ptr<Recording const> const& flight) {
         readBlock(m_layer, m_block, false);
         auto const& real = static_cast<Flight const&>(*t.seen[i + 1]);
         auto bad = compare(real, m_others);
-        if (real.extra) for (size_t k = 0; k < std::min(m_now.heights.size(), real.extra->heights.size()); ++k)
-            if (m_now.heights[k] != real.extra->heights[k]) { bad.push_back(fmt::format("follower at {} instead of {}", m_now.heights[k], real.extra->heights[k])); break; }
+        if (real.extra) for (size_t k = 0; k < std::min(m_now.led.size(), real.extra->led.size()); ++k)
+            if (m_now.led[k] != real.extra->led[k]) { bad.push_back(fmt::format("what goes along with the player at {} instead of {}", m_now.led[k], real.extra->led[k])); break; }
         if (m_dead != (bool)t.deaths[i]) bad.push_back(m_dead ? fmt::format("dies at {}", m_killer) : fmt::format("does not die at {}", t.deaths[i]));
         if (bad.empty()) continue;
         if (++wrong <= 5) {
@@ -1243,8 +1366,9 @@ bool Physics::check(std::shared_ptr<Recording const> const& flight) {
 }
 
 std::string Physics::summary() const {
-    std::string out = fmt::format("{} of {} compared steps differ, {:.2f} us per step there, {} steps for the search, {:.2f} us each, {} own flights with {} steps in {:.1f} s ({} from marks, {} went on, {} repeated from the start, {} did not fit, {} with another picture), {} ways cut, {} things move, {} follow", m_wrong, m_compared,
-        m_checkTime * 1e6 / std::max(1, m_compared), steps(), busy() * 1e6 / std::max(1ll, steps()), m_flights, m_flownSteps, m_flightTime, m_marked, m_longer, m_repeated, m_unlike, m_worlds, m_cut, m_plain->things.size(), m_plain->shared->followers.size());
+    std::string out = fmt::format("{} of {} compared steps differ, {:.2f} us per step there, {} steps for the search, {:.2f} us each, {} own flights with {} steps in {:.1f} s ({} from marks, {} went on, {} repeated from the start, {} did not fit, {} with another picture), {} ways cut, {} things move, {} of them with the player{}; of {:.2f} us: {:.2f} to go back, {:.2f} for the level, {:.2f} for the player, {:.2f} to store", m_wrong, m_compared,
+        m_checkTime * 1e6 / std::max(1, m_compared), steps(), busy() * 1e6 / std::max(1ll, steps()), m_flights, m_flownSteps, m_flightTime, m_marked, m_longer, m_repeated, m_unlike, m_worlds, m_cut, m_plain->things.size(), m_plain->shared->led.size(), m_plain->shared->unsure ? " (not understood)" : "",
+        (m_loadTime + m_placeTime + m_playerTime + m_storeTime) * 1e6 / std::max(1, m_timed), m_loadTime * 1e6 / std::max(1, m_timed), m_placeTime * 1e6 / std::max(1, m_timed), m_playerTime * 1e6 / std::max(1, m_timed), m_storeTime * 1e6 / std::max(1, m_timed));
     out += m_report;
     if (!m_others.empty()) { out += "; also different:"; for (auto const& [name, n] : m_others) out += fmt::format(" {} {}x", name, n); }
     return out;

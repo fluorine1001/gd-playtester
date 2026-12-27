@@ -332,8 +332,14 @@ and the result is stored: whether the player lives, and every member of the play
 * The level is played by the game, too. How it goes on (moved and switched objects, camera, time) is recorded in a
   flight of the real game and shared by all plays that do the same to it. When a play touches a trigger, uses a trigger
   orb, picks something up, or passes a trigger at another step than in the recording, the game makes a flight of its own
-  for it: with the same inputs from the start, and on to the end. Effects of triggers are never added up. The state at
-  the point where it branches off is compared with what the search had.
+  for it. Effects of triggers are never added up. The state at the point where it branches off is compared with what
+  the search had.
+* Such a flight starts at a checkpoint of the game shortly before that point, and at first goes on for one second only,
+  as most ways end soon (`src/mod/Mark.cpp`). A checkpoint does not carry everything, so the rest is stored next to it.
+  The steps between the checkpoint and the branch have to come out bit for bit as they were recorded, or the flight is
+  made from the start of the part instead. The first few and every sixteenth are flown from the start as well and
+  compared up to their end; if one is different, the search starts over without checkpoints.
+* Objects that follow the player's height (trigger 1814) are moved by the game's function in every single play.
 * Before the search, two recorded flights are flown again this way and compared with the recording step by step, bit for
   bit. If a single step comes out differently, nothing is searched, and the report file says where and in what.
 * While steps are only tried, everything else the game would do is held back: deaths, sounds, effects, items, triggers.
@@ -343,14 +349,15 @@ uses to tell states and types apart, and it stands in for the game in `tests/`.
 
 ## Limits
 
-* Objects that follow the player's height are somewhere else in every play. Plays found there are still flown in the game
-  before they are listed, but some ways may be missing; the window says so.
+* Move triggers locked to the player's height, triggers that target the player and height followers with a delay move
+  objects differently in every play, and here as in the scan. Plays found there are still flown in the game before they
+  are listed, but some ways may be missing; the window says so.
+* With 2.2081 on Windows, random triggers go the same way in every flight of the mod, but not in an attempt of yours.
+  With 2.2091 they are not held still.
 * The more triggers can be set off at different moments, the more flights are needed. After 2000 the rest is left out, and
   the window says so.
 * Not simulated: platformer mode, rotated gameplay or reversing set off by other triggers, triggers used
   more than once, more than 8 triggers in one play. The window names what it finds.
-* What a trigger orb or touch trigger does is recorded with the plain scan as background; triggers that depend on
-  each other are combined by adding up their effects.
 * In the simulation, slopes are approximate. Plays that the game disagrees with are repaired or left out.
 
 ## Build

@@ -409,6 +409,7 @@ bool Session::analyze(PlayLayer* layer, std::string& error) {
     m_job = std::make_shared<Job>();
     m_job->plain = std::make_shared<Recording>();
     m_job->plain->keep = true;
+    Mark::off = false;
     groups.clear(); groupsChanged(); notes.clear(); message.clear(); selected = 0; showOverall = true; attempt.reset(); m_flown.clear(); m_shown = 0; m_percent.clear();
     m_run = -1; m_probed = false; m_turns.clear(); m_runs.clear();
     drawPaths(layer);
@@ -689,6 +690,7 @@ void Session::endRun(PlayLayer* layer) {
     if (++m_run <= (int)m_runs.size()) { restart(layer); return; }
     press(layer, false);
     m_job->plain->finish(); m_job->other->finish();
+    if (m_job->plain->problem.empty()) m_job->plain->settle(m_job->plain);
     // Triggers without an effect must not tell types of play apart.
     for (auto const& source : m_sources)
         if (world.objects[source.index].change < 0) world.objects[source.index].kind = Kind::Decoration;
@@ -704,14 +706,14 @@ void Session::beforeStep(PlayLayer* layer) {
     if (!controlsGame() || m_waiting) return;
     if (phase == Phase::Searching) {
         if (!m_flying) return;
-        if (m_tick >= m_length) { // the rest of the frame does not matter any more
+        if (m_tick >= m_flying->until) { // the rest of the frame does not matter any more
             Recording::active = nullptr;
             m_flying.reset();
             if (m_job->game) m_job->game->flown(std::chrono::duration<double>(std::chrono::steady_clock::now() - m_flyingSince).count());
             return;
         }
-        if (m_tick == 0) { m_down = false; press(layer, false); Recording::active = m_flying.get(); }
-        const bool now = m_tick < (int)m_flying->inputs.size() && m_flying->inputs[m_tick];
+        if (m_flying->enter(layer, m_tick)) { auto const& held = layer->m_player1->m_holdingButtons; auto it = held.find(1); m_down = it != held.end() && it->second; }
+        const bool now = m_flying->button(m_tick);
         m_change = now != m_down; m_down = now;
         m_flying->step(layer, m_tick, now);
         return;
@@ -999,19 +1001,53 @@ void Session::serve(PlayLayer*) {
     if (phase == Phase::Searching && !m_flying && m_job && m_job->game && !m_job->done) m_job->game->serveFor(std::chrono::milliseconds(28)); // some 30 pictures per second are left
 }
 
+void Session::frameOver(PlayLayer* layer) {
+    if (phase == Phase::Scanning && m_run < 0 && !m_waiting && m_tick > 0 && !m_extra && Recording::active) Recording::active->mark(layer, m_tick, false, m_perStep);
+}
+
+// This is called in between two frames, so the level can be restarted here.
+void Session::takeOff(PlayLayer* layer) {
+    m_flyingSince = std::chrono::steady_clock::now();
+    if (auto const& start = m_flying->start) {
+        start->load(layer);
+        m_tick = start->tick; m_down = start->down;
+    } else {
+        press(layer, false);
+        layer->resetLevel();
+        press(layer, false);
+        m_tick = 0; m_down = false;
+    }
+    m_waiting = m_change = false;
+    Recording::active = m_flying.get();
+}
+
+void Session::startOver() {
+    joinWorker();
+    Mark::off = true;
+    m_job->cancel = false; m_job->result = {}; m_job->plain->marks.clear();
+    notes.push_back("found without the game's checkpoints, which leave something out in this level");
+    if (takeOver()) work(true);
+    else { m_job->done = true; m_job->result = {}; }
+}
+
 void Session::searchFrame(PlayLayer* layer, std::function<void()> const& run) {
+    using Clock = std::chrono::steady_clock;
     if (m_waiting || !m_job || !m_job->game) return;
     FMODAudioEngine::sharedEngine()->pauseAllMusic(true);
-    if (m_flying) {
-        const auto begin = std::chrono::steady_clock::now();
-        while (m_flying && std::chrono::steady_clock::now() - begin < std::chrono::milliseconds(28)) run();
-    } else if (m_job->done) {
-        if (update() == News::Proving) queueInMainThread([] { if (auto layer = PlayLayer::get()) Session::get().prove(layer); });
-    } else serve(layer);
-    if (!m_flying && phase == Phase::Searching && !m_job->done && m_job->game && (m_flying = m_job->game->wanted())) {
-        m_flyingSince = std::chrono::steady_clock::now();
-        again(Phase::Searching);
+    const auto until = Clock::now() + std::chrono::milliseconds(28); // some 30 pictures per second are left
+    while (phase == Phase::Searching && !m_job->done && Clock::now() < until) {
+        if (m_flying) {
+            const int before = m_tick;
+            const auto begin = Clock::now();
+            run();
+            if (!m_flying) continue;
+            if (m_tick > before) m_perStep = m_perStep * .95 + .05 * std::chrono::duration<double>(Clock::now() - begin).count() / (m_tick - before);
+            m_flying->mark(layer, m_tick, m_down, m_perStep);
+        } else if (m_job->game->faulty()) startOver();
+        else if ((m_flying = m_job->game->wanted())) takeOff(layer);
+        else m_job->game->serveFor(std::chrono::duration_cast<std::chrono::microseconds>(until - Clock::now()));
     }
+    if (phase == Phase::Searching && !m_flying && m_job->done && update() == News::Proving) queueInMainThread([] { if (auto layer = PlayLayer::get()) Session::get().prove(layer); });
 }
 
 void Session::rateAll(Job& job, std::vector<int> const& which) {

@@ -8,6 +8,7 @@
 // other flights. `check` flies recorded flights again and compares every member.
 #pragma once
 #include "../core/Game.hpp"
+#include "Mark.hpp"
 #include <Geode/Geode.hpp>
 #include <array>
 #include <atomic>
@@ -43,6 +44,17 @@ struct Flight : gdp::Shot {
     std::shared_ptr<Press const> presses;                            // since the start
 };
 
+// The players of the game, member by member.
+namespace play {
+void readBlock(GJBaseGameLayer* layer, std::vector<uint64_t>& block, bool down);
+void writeBlock(GJBaseGameLayer* layer, std::vector<uint64_t> const& block);
+void readExtra(GJBaseGameLayer* layer, Flight::Extra& e);            // what is touched; not what has been used up
+void writeExtra(GJBaseGameLayer* layer, Flight::Extra const& e);
+void keep(GJBaseGameLayer* layer);                                   // objects the players point to stay, however the game counts them
+void bucket(GJBaseGameLayer* layer, GameObject* object, int column, int row); // the square of the level it is looked for in
+inline bool usable(GameObject* o) { using enum GameObjectClassType; return o->m_classType == Effect || o->m_classType == Animated || o->m_classType == Enhanced; }
+}
+
 // One flight of the real game: how the level went on, step by step, and the player in it.
 class Recording {
 public:
@@ -55,12 +67,12 @@ public:
         bool operator==(Place const& o) const;
     };
     using Places = std::vector<std::pair<int, Place>>;               // from which step on
-    struct Thing { GameObject* object; int index; float reach; std::shared_ptr<Places> places; bool nearby = false; };
+    struct Thing { GameObject* object; int index; float reach; std::shared_ptr<Places> places; bool nearby = false; int met = -1; }; // when it was last near the player
     struct Step {
         double time[2] = {}; float inner = 0, update = 0, collide = 0, turn = 0; bool ignore = false, seen = false;
         bool settled = false;                                        // a frame has ended before this step
         int passed = 0;                                              // triggers the player has left behind before this step
-        float ground[2] = {}, gravity[2] = {}; bool locked[2] = {};
+        float x = 0, ground[2] = {}, gravity[2] = {}; bool locked[2] = {};
         std::shared_ptr<std::vector<uint8_t>> world;
         std::vector<std::pair<int, uint64_t>> own;                   // what the level itself has changed of the player's
         // Things that follow the player's height: where they were before and after that, and what made them move.
@@ -73,6 +85,8 @@ public:
         std::vector<float> across, up;                               // where triggers go off when the player passes
         std::vector<std::pair<EffectGameObject*, float>> clicks;     // triggers that wait for the button, and from where on
         std::vector<int> followers;                                  // things that follow the player's height
+        std::vector<EnhancedGameObject*> usable;                     // orbs, pads and portals
+        std::vector<GameObject*> breakable;
         bool events = false;                                         // something waits for what happens to the player
         int passed(PlayerObject* p) const;
     };
@@ -86,20 +100,35 @@ public:
     bool keep = false;
     std::string problem;                                             // why it cannot be used
 
-    // Where it branches off, for the ones made during a search.
-    std::shared_ptr<Recording const> parent; int depth = 0;
+    // Where it branches off, for the ones made during a search: in step `allowed`, the play that has been in `before`
+    // and does `down` with the button takes the place of the player.
+    std::shared_ptr<Recording const> origin; gdp::ShotPtr before; bool down = false;
+    int until = 1 << 30;                                             // flown up to there
+    std::shared_ptr<Mark const> start;                               // and from there; else from the start of the part, with `inputs`
+    std::vector<std::shared_ptr<Mark>> marks;
+    std::shared_ptr<Recording> longer, again;                        // the one this goes on with, or repeats to compare
+    std::shared_ptr<Recording const> parent; int depth = 0;          // what it is compared with: complete
     std::vector<int> changed;                                        // things that are ever somewhere else than in `parent`
     int expectedAt = 0; gdp::ShotPtr expected;                       // the player as the search knows it at that step ...
     gdp::ShotPtr came;                                               // ... and as the flight has shown it
-    bool wanted = false, refused = false;
-    std::atomic<bool> known{false};
-    std::atomic<uint64_t> kind{0}; uint64_t end = 0; int still = 0;                       // see Flight::course; the second one once all has come to rest
+    bool wanted = false, refused = false, flown = false;
+    std::atomic<bool> known{false};                                  // up to the end of the part
+    std::atomic<uint64_t> kind{0}; uint64_t end = 0; int still = 0;  // see Flight::course; the second one once all has come to rest
+
+    bool button(int tick) const;
+    bool enter(PlayLayer* layer, int tick);                          // puts the play in, if this is the step
+    void mark(PlayLayer* layer, int tick, bool down, double perStep); // at the end of a frame, if one is due
+    int last() const { return from + (int)steps.size(); }
 
     // Called while the game runs. Steps count from the start of the part.
     void begin(PlayLayer* layer, std::vector<std::pair<GameObject*, int>> const& things); // the first one
     void like(Recording const& other);                               // the same part again
+    void clear(Recording const& like);                               // to fly it once more
     void step(PlayLayer* layer, int tick, bool button);              // before the button is handled
-    void finish();
+    void finish();                                                   // it has landed
+    void settle(std::shared_ptr<Recording const> const& plain);      // compares it with the others
+    void append(Recording const& more);
+    std::string unlike(Recording const& real, int a, int b, bool& world) const; // what is different in these steps
 
     // From the hooks.
     void phase(PlayLayer* layer, float inner);
@@ -108,7 +137,7 @@ public:
     void collided(PlayLayer* layer, float dt, bool ignore);
     void turned(float dt) { if (auto s = now()) s->turn = dt; }
     void died(int killer) { if (const size_t i = m_tick - from; m_tick >= from && i < deaths.size() && !deaths[i]) deaths[i] = killer ? killer : -1; }
-    bool holds() const { return m_tick > allowed; }                  // what the player touches now does nothing to the level
+    bool holds() const;                                              // what the player touches now does nothing to the level
     static Recording* active;                                        // the one that is being made
 
     Step const& at(int tick) const { return steps[std::clamp(tick - from, 0, (int)steps.size() - 1)]; }
@@ -138,8 +167,10 @@ public:
     void serveFor(std::chrono::microseconds time);                   // some work, in between frames
 
     // Flights that the real game has to make before the search can go on; none while there is something else to do.
-    std::shared_ptr<Recording> wanted() const { return stuck() && !m_wanted.empty() ? m_wanted.front() : nullptr; }
-    void flown(double seconds, std::string const& problem = "");                    // the first one has been made
+    std::shared_ptr<Recording> wanted() const { return stuck() && !m_wanted.empty() && !m_faulty ? m_wanted.front() : nullptr; }
+    void flown(double seconds, std::string const& problem = ""); // the first one has been made
+
+    bool faulty() const { return m_faulty; }                         // flights from marks have gone wrong: start over without
 
     // From the hooks: what may not happen while a play is only tried.
     static Physics* active;
@@ -168,6 +199,9 @@ private:
     void follow(int tick);                                           // the game moves what follows this player
     void step(int tick, bool button);
     std::shared_ptr<Recording> branch(std::shared_ptr<Recording const> const& level, int tick, What const& what);
+    bool have(std::shared_ptr<Recording const> const& level, int tick, std::shared_ptr<Press const> const& presses); // or orders it
+    void prepare(Recording& flight, std::shared_ptr<Recording const> const& source, int limit, bool whole);
+    void rewind(Recording& level, bool button);                      // finds the play as it was before the last step
     bool waits(float x) const;                                       // whether the button does something to the level
     std::vector<std::string> compare(Flight const& real, std::map<std::string, int>& others);
     void press(bool down);
@@ -185,6 +219,7 @@ private:
     Seen* m_seen = nullptr;
     bool m_dead = false, m_moving = false; int m_killer = 0;
     std::vector<uint64_t> m_block;
+    gdp::ShotPtr m_anchor; int m_anchorAt = 0; std::vector<char> m_since; // what was loaded last, and the button since
     Flight::Extra m_now; std::shared_ptr<Flight::Extra const> m_loaded;
     std::vector<EnhancedGameObject*> m_noted;
 
@@ -201,6 +236,6 @@ private:
         std::vector<uint64_t> block; Flight::Extra extra; std::unique_ptr<GJGameState> state;
         std::vector<char> spent; std::vector<std::pair<GameObject*, int>> gone; std::vector<unsigned> held; cocos2d::CCPoint ground[2]; bool performance, visible[2]; gdp::Mode mode[2]; bool mini[2];
     } m_before;
-    std::string m_report; int m_wrong = 0, m_compared = 0, m_cut = 0, m_flights = 0; double m_checkTime = 0, m_flightTime = 0;
+    std::string m_report; int m_wrong = 0, m_compared = 0, m_cut = 0, m_flights = 0, m_marked = 0, m_longer = 0, m_repeated = 0, m_unlike = 0, m_worlds = 0; bool m_faulty = false; long long m_flownSteps = 0; double m_checkTime = 0, m_flightTime = 0;
     std::map<std::string, int> m_others;
 };

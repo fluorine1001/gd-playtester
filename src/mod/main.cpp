@@ -55,7 +55,10 @@ class $modify(PlaytesterPlay, PlayLayer) {
         PlayLayer::onQuit();
     }
     void resetLevel() {
+        const bool ours = Session::get().controlsGame();
+        if (ours) Mark::seed();
         PlayLayer::resetLevel();
+        if (ours) Mark::seed();
         Session::get().levelReset();
     }
     void destroyPlayer(PlayerObject* player, GameObject* object) {
@@ -93,6 +96,7 @@ class $modify(PlaytesterGame, GJBaseGameLayer) {
         for (int i = 0; i < repeat && session.phase == phase; ++i) {
             // Every recorded flight has the same frames.
             GJBaseGameLayer::update(ours && phase == Session::Phase::Scanning ? 1 / 60.f : dt);
+            if (ours) session.frameOver(PlayLayer::get());
             if (ours && phase == Session::Phase::Proving && (session.waiting() || std::chrono::steady_clock::now() - begin > std::chrono::milliseconds(28))) break;
         }
         if (auto layer = PlayLayer::get(); layer && layer == static_cast<GJBaseGameLayer*>(this)) session.showProgress(layer);
@@ -141,7 +145,7 @@ class $modify(PlaytesterGame, GJBaseGameLayer) {
     void pickupItem(EffectGameObject* object) { if (!heldBack(object->m_uniqueID)) GJBaseGameLayer::pickupItem(object); }
     void gameEventTriggered(GJGameEvent event, int material, int player) {
         if (Physics::active) { if (Physics::active->hears()) Physics::active->influenced((1 << 29) + (int)event); return; }
-        if (Recording::active && Recording::active->holds()) return;
+        if (Mark::busy || (Recording::active && Recording::active->holds())) return;
         GJBaseGameLayer::gameEventTriggered(event, material, player);
     }
     void toggleGroupTriggered(int group, bool on, Keys const& keys, int trigger, int control) {

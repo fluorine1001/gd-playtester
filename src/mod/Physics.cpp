@@ -3,6 +3,7 @@
 #include <bit>
 #include <cmath>
 #include <cstddef>
+#include <deque>
 #include <set>
 
 using namespace geode::prelude;
@@ -10,6 +11,7 @@ using gdp::EventKind; using gdp::Kind;
 using Extra = Flight::Extra;
 using Place = Recording::Place;
 using Places = Recording::Places;
+using namespace play;
 
 #pragma GCC diagnostic ignored "-Winvalid-offsetof"
 
@@ -112,7 +114,9 @@ void scaleNode(CCSprite* node, float x, float y) {
     if (node->getScaleY() != y) node->CCSprite::setScaleY(y);
 }
 
-void readBlock(GJBaseGameLayer* layer, std::vector<uint64_t>& block, bool down) {
+} // namespace
+
+void play::readBlock(GJBaseGameLayer* layer, std::vector<uint64_t>& block, bool down) {
     auto const& l = layout();
     block.assign(l.words(), 0);
     for (int k = 0; k < 2; ++k) {
@@ -125,7 +129,7 @@ void readBlock(GJBaseGameLayer* layer, std::vector<uint64_t>& block, bool down) 
     for (auto const& f : l.own) std::memcpy((char*)(block.data() + 2 * l.playerWords) + f.at, (char const*)&layer->m_gameState + f.from, f.size);
 }
 
-void writeBlock(GJBaseGameLayer* layer, std::vector<uint64_t> const& block) {
+void play::writeBlock(GJBaseGameLayer* layer, std::vector<uint64_t> const& block) {
     auto const& l = layout();
     for (int k = 0; k < 2; ++k) {
         auto p = playerOf(layer, k);
@@ -139,9 +143,7 @@ void writeBlock(GJBaseGameLayer* layer, std::vector<uint64_t> const& block) {
     for (auto const& f : l.own) std::memcpy((char*)&layer->m_gameState + f.from, (char const*)(block.data() + 2 * l.playerWords) + f.at, f.size);
 }
 
-void readExtra(GJBaseGameLayer* layer, Extra& e, Recording const& level) {
-    e.heights.clear();
-    for (int i : level.shared->followers) e.heights.push_back(level.things[i].object->m_positionY);
+void play::readExtra(GJBaseGameLayer* layer, Extra& e) {
     for (int k = 0; k < 2; ++k) {
         auto p = playerOf(layer, k);
         auto ids = [](auto const& set, std::vector<int>& out) { out.clear(); for (int id : set) out.push_back(id); std::sort(out.begin(), out.end()); };
@@ -154,7 +156,7 @@ void readExtra(GJBaseGameLayer* layer, Extra& e, Recording const& level) {
     for (auto const& [key, when] : layer->m_gameState.m_activatedObjectIDs) e.activated.push_back({key.first, key.second, when});
 }
 
-void writeExtra(GJBaseGameLayer* layer, Extra const& e) {
+void play::writeExtra(GJBaseGameLayer* layer, Extra const& e) {
     for (int k = 0; k < 2; ++k) {
         auto p = playerOf(layer, k);
         auto ids = [](auto& set, std::vector<int> const& in) { if (!set.empty()) set.clear(); for (int id : in) set.insert(id); };
@@ -169,6 +171,39 @@ void writeExtra(GJBaseGameLayer* layer, Extra const& e) {
     auto& activated = layer->m_gameState.m_activatedObjectIDs;
     if (!activated.empty()) activated.clear();
     for (auto const& a : e.activated) activated.insert(std::pair<const std::pair<int, int>, int>({a[0], a[1]}, a[2]));
+}
+
+void play::keep(GJBaseGameLayer* layer) {
+    for (int k = 0; k < 2; ++k) {
+        auto p = playerOf(layer, k);
+#define PLAYER(name)
+#define BASE(name)
+#define LINK(name) if (p->name) p->name->retain();
+#define WORLD(name)
+#define OWN(name)
+#include "Members.inc"
+#undef PLAYER
+#undef BASE
+#undef LINK
+#undef WORLD
+#undef OWN
+    }
+}
+
+// The lists of the squares are left to the game, which looks at the position.
+void play::bucket(GJBaseGameLayer* layer, GameObject* o, int column, int row) {
+    if (column < 0 || o->m_outerSectionIndex < 0 || (o->m_outerSectionIndex == column && o->m_middleSectionIndex == row)) return;
+    const double x = o->m_positionX, y = o->m_positionY;
+    o->m_positionX = (column + .5) / layer->m_sectionXFactor; o->m_positionY = (row + .5) / layer->m_sectionYFactor;
+    layer->updateObjectSection(o);
+    o->m_positionX = x; o->m_positionY = y;
+}
+
+namespace {
+
+void readHeights(Extra& e, Recording const& level) {
+    e.heights.clear();
+    for (int i : level.shared->followers) e.heights.push_back(level.things[i].object->m_positionY);
 }
 
 gdp::ShotPtr pack(std::vector<uint64_t> const& block, std::vector<uint64_t> const& common, std::shared_ptr<Extra const> extra) {
@@ -241,7 +276,9 @@ void Recording::begin(PlayLayer* layer, std::vector<std::pair<GameObject*, int>>
     for (auto o : CCArrayExt<GameObject*>(layer->m_objects)) {
         if (!o) continue;
         if (o->m_isDisabled || o->m_isDisabled2) shared->gone.push_back(o);
+        if (o->m_objectType == GameObjectType::Breakable) shared->breakable.push_back(o);
         auto e = typeinfo_cast<EffectGameObject*>(o);
+        if (o->m_objectType != GameObjectType::Modifier || (e && Physics::mayTrigger(e))) if (auto u = typeinfo_cast<EnhancedGameObject*>(o)) shared->usable.push_back(u);
         if (!e || o->m_objectType != GameObjectType::Modifier || Physics::onlyLooks(o->m_objectID)) continue;
         shared->events |= o->m_objectID == 3604;
         if (o->m_objectID == 1595) shared->clicks.push_back({e, e->m_isTouchTriggered || e->m_isSpawnTriggered ? -1e9f : (float)o->m_positionX});
@@ -268,13 +305,19 @@ void Recording::like(Recording const& other) {
     for (auto const& t : other.things) things.push_back({t.object, t.index, t.reach, std::make_shared<Places>()});
 }
 
+void Recording::clear(Recording const& like) {
+    steps.clear(); things.clear(); marks.clear(); problem.clear(); came.reset(); buttons.clear(); deaths.clear();
+    m_after.clear(); m_stored = 0; m_tick = 0;
+    this->like(like);
+}
+
 void Recording::step(PlayLayer* layer, int tick, bool button) {
     m_tick = tick;
     if (!problem.empty()) return;
     const bool store = keep || (expected && tick == expectedAt);
     if (store) {
         std::vector<uint64_t> block; readBlock(layer, block, button);
-        Extra extra; readExtra(layer, extra, *this);
+        Extra extra; readExtra(layer, extra); readHeights(extra, *this);
         if (shared->common.empty()) shared->common = block;
         auto shot = pack(block, shared->common, extra.empty() ? nullptr : std::make_shared<Extra const>(std::move(extra)));
         if (expected && tick == expectedAt) came = shot;
@@ -289,7 +332,7 @@ void Recording::step(PlayLayer* layer, int tick, bool button) {
     }
     auto p = layer->m_player1;
     s.settled = tick == 0 || (p->m_position.x == p->getPositionX() && p->m_position.y == p->getPositionY());
-    s.passed = shared->passed(p);
+    s.passed = shared->passed(p); s.x = p->getPositionX();
 }
 
 // All that moves has moved, and the player comes next.
@@ -317,7 +360,7 @@ void Recording::phase(PlayLayer* layer, float inner) {
             t.places->push_back({m_tick, p});
             if ((m_stored += sizeof p) > (size_t)1 << 30) { problem = "too much moves"; things.clear(); return; }
         }
-        t.nearby = nearby;
+        t.nearby = nearby; if (nearby) t.met = m_tick;
     }
 }
 
@@ -347,32 +390,187 @@ void Recording::finish() {
     while (!steps.empty() && (!steps.back().seen || steps.back().update == 0 || steps.back().collide == 0)) steps.pop_back();
     if (steps.empty()) problem = "nothing was recorded";
     for (auto const& s : steps) if (!s.seen) problem = "steps are missing";
-    if (!problem.empty()) return;
-    still = from; end = kind;
-    if (parent) {
-        for (size_t i = 0; i < steps.size(); ++i) {
-            auto const& same = parent->at(from + (int)i).world;
-            if (*same == *steps[i].world) steps[i].world = same;
-        }
-        auto mix = [](uint64_t a, uint64_t b) { a ^= b + 0x9E3779B97F4A7C15ull + (a << 6) + (a >> 2); return a * 0xBF58476D1CE4E5B9ull; };
-        bool differs = false;
-        uint64_t rest = parent->end;
-        for (size_t i = 0; i < things.size(); ++i) {
-            auto const& was = *parent->things[i].places; auto const& now = *things[i].places;
-            auto a = std::upper_bound(was.begin(), was.end(), from, [](int t, auto const& p) { return t < p.first; });
-            if (a != was.begin()) --a;
-            bool same = was.end() - a == (ptrdiff_t)now.size();
-            for (size_t k = 0; same && k < now.size(); ++k) same = a[k].second == now[k].second && (k == 0 || a[k].first == now[k].first);
-            if (same) { things[i].places = parent->things[i].places; continue; }
-            differs = true; changed.push_back((int)i);
-            still = std::max({still, now.back().first, was.back().first});
-            Place const& last = now.back().second;
-            rest = mix(mix(rest, i), mix((uint64_t)(int64_t)std::lround(last.x * 4) << 32 ^ (uint32_t)std::lround(last.y * 4), (uint64_t)(last.off || last.gone)));
-        }
-        end = rest;
-        if (!differs) { kind = parent->kind.load(); still = std::max(from, parent->still); }
+    if (problem.empty() && !origin) index();
+}
+
+// What it has in common with another recording is only kept once.
+void Recording::settle(std::shared_ptr<Recording const> const& plain) {
+    flown = true;
+    if (plain.get() == this) { known = true; return; }
+    auto base = origin;
+    while (!base->known) base = base->origin;
+    parent = base; depth = base->depth + 1; changed.clear();
+    const int stop = last();
+    for (size_t i = 0; i < steps.size(); ++i) {
+        auto const& same = base->at(from + (int)i).world;
+        if (*same == *steps[i].world) steps[i].world = same;
     }
-    index();
+    for (size_t i = 0; i < things.size(); ++i) {
+        auto& t = things[i]; auto const& b = base->things[i];
+        if (t.places == b.places) continue;
+        auto const& was = *b.places; auto const& now = *t.places;
+        auto a = std::upper_bound(was.begin(), was.end(), from, [](int tick, auto const& p) { return tick < p.first; });
+        if (a != was.begin()) --a;
+        const auto z = std::lower_bound(a, was.end(), stop, [](auto const& p, int tick) { return p.first < tick; });
+        // Of what is far away, nobody has kept track.
+        bool same = t.met < 0 && b.met < from;
+        if (!same) {
+            same = z - a == (ptrdiff_t)now.size();
+            for (size_t k = 0; same && k < now.size(); ++k) same = a[k].second == now[k].second && (k == 0 || a[k].first == now[k].first);
+        }
+        if (same) t.places = b.places; else changed.push_back((int)i);
+    }
+    m_cells.clear(); index();
+    if (until < plain->last()) return;
+    // From where on nothing changes any more, and how that is different from the plain flight.
+    auto mix = [](uint64_t a, uint64_t b) { a ^= b + 0x9E3779B97F4A7C15ull + (a << 6) + (a >> 2); return a * 0xBF58476D1CE4E5B9ull; };
+    uint64_t rest = 0;
+    still = from;
+    for (int i = 0; i < (int)steps.size(); ++i) {
+        auto const& s = steps[i]; auto const& p = plain->at(from + i);
+        if (s.inner != p.inner || s.update != p.update || s.collide != p.collide || s.turn != p.turn || s.locked[0] != p.locked[0] || s.locked[1] != p.locked[1]) still = from + i + 1;
+    }
+    auto const& followers = shared->followers;
+    for (size_t i = 0; i < things.size(); ++i) {
+        auto const& a = plain->things[i].places; auto const& b = things[i].places;
+        if (a == b || a->empty() || b->empty() || std::binary_search(followers.begin(), followers.end(), (int)i)) continue;
+        still = std::max({still, a->back().first, b->back().first});
+        Place const& p = b->back().second;
+        if (p == a->back().second) continue;
+        rest = mix(mix(rest, i), mix((uint64_t)(int64_t)std::lround(p.x * 4) << 32 ^ (uint32_t)std::lround(p.y * 4), (uint64_t)(p.off || p.gone)));
+    }
+    end = rest;
+    known = true;
+}
+
+// A flight that has gone on from a mark in this one.
+void Recording::append(Recording const& more) {
+    const int stop = last();
+    for (int t = stop; t < more.last(); ++t) steps.push_back(more.at(t));
+    for (size_t i = 0; i < things.size(); ++i) {
+        auto& t = things[i]; auto const& m = more.things[i];
+        if (m.met < 0 && t.met < more.from) continue;
+        // May belong to another one, too.
+        auto places = std::make_shared<Places>();
+        for (auto const& p : *t.places) if (p.first < stop) places->push_back(p);
+        auto put = [&](int tick, Place const& p) { if (places->empty() || !(places->back().second == p)) places->push_back({tick, p}); };
+        if (!m.places->empty()) {
+            size_t k = 0;
+            while (k + 1 < m.places->size() && (*m.places)[k + 1].first <= stop) ++k;
+            put(stop, (*m.places)[k].second);
+            for (++k; k < m.places->size(); ++k) put((*m.places)[k].first, (*m.places)[k].second);
+        }
+        t.places = std::move(places); t.met = std::max(t.met, m.met);
+    }
+    marks.insert(marks.end(), more.marks.begin(), more.marks.end());
+    until = more.until;
+}
+
+bool Recording::button(int tick) const {
+    if (!start) return tick < (int)inputs.size() && inputs[tick];
+    for (auto r = this; r; r = r->origin.get()) {
+        if (tick > r->allowed) return false;
+        if (tick == r->allowed) return r->down;
+    }
+    return false;
+}
+
+// From a mark, only the steps in which one of these ways has set something off do so again.
+bool Recording::holds() const {
+    if (!start) return m_tick > allowed;
+    for (auto r = this; r; r = r->origin.get()) if (r->allowed == m_tick) return false;
+    return true;
+}
+
+bool Recording::enter(PlayLayer* layer, int tick) {
+    if (!start) return false;
+    for (Recording const* r = this; r; r = r->origin.get()) if (r->allowed == tick && r->before) {
+        auto const& flight = static_cast<Flight const&>(*r->before);
+        std::vector<uint64_t> block;
+        unpack(flight, shared->common, block);
+        writeBlock(layer, block); play::keep(layer);
+        static const Extra none;
+        Extra const& e = flight.extra ? *flight.extra : none;
+        writeExtra(layer, e);
+        for (auto o : shared->usable) o->m_activatedByPlayer1 = o->m_activatedByPlayer2 = false;
+        for (auto const& [o, who] : e.spent) { o->m_activatedByPlayer1 = who & 1; o->m_activatedByPlayer2 = who & 2; }
+        for (auto o : shared->breakable) o->m_isDisabled = o->m_isDisabled2 = std::binary_search(shared->gone.begin(), shared->gone.end(), o) || std::binary_search(e.broken.begin(), e.broken.end(), o);
+        for (size_t k = 0; k < e.heights.size() && k < shared->followers.size(); ++k) {
+            auto o = things[shared->followers[k]].object;
+            const double off = e.heights[k] - o->m_positionY;
+            if (off == 0) continue;
+            const bool late = o->getPositionY() != (float)o->m_positionY;
+            o->m_positionY = e.heights[k]; o->m_unmodifiedPositionY += off; o->m_lastPosition.y += (float)off;
+            moveNode(o, o->getPositionX(), late ? o->getPositionY() + (float)off : (float)o->m_positionY);
+            o->m_isObjectRectDirty = o->m_isOrientedBoxDirty = true;
+        }
+        return true;
+    }
+    return false;
+}
+
+void Recording::mark(PlayLayer* layer, int tick, bool down, double perStep) {
+    if (Mark::off || !problem.empty() || tick <= std::max(allowed, from) || tick >= until) return;
+    static double cost = 0;                                          // of one, in seconds
+    static std::deque<std::weak_ptr<Mark>> all;                      // of the flights that branch off
+    const int before = marks.empty() ? from : marks.back()->tick;
+    const int apart = std::clamp(perStep > 0 ? (int)(cost * 3 / perStep) : 0, 96, 960);
+    const bool ends = tick >= until - 28 && tick <= until - 24;      // it may have to go on from there
+    if (tick - before < apart && !ends) return;
+    const auto begin = std::chrono::steady_clock::now();
+    auto m = Mark::take(layer, tick, down, marks.empty() ? nullptr : marks.back().get());
+    if (!m) return;
+    const double took = std::chrono::duration<double>(std::chrono::steady_clock::now() - begin).count();
+    cost = cost > 0 ? cost * .8 + took * .2 : took;
+    marks.push_back(m);
+    if (!origin) return;
+    all.push_back(m);
+    for (size_t n = all.size(); n-- > 120;) {
+        auto oldest = all.front(); all.pop_front();
+        if (oldest.use_count() > 1) all.push_back(oldest);           // a flight is about to start there
+        else if (auto old = oldest.lock()) old->clear();
+    }
+}
+
+static int placeAt(Places const& places, int tick) {
+    return std::max(0, (int)(std::upper_bound(places.begin(), places.end(), tick, [](int a, auto const& b) { return a < b.first; }) - places.begin()) - 1);
+}
+
+std::string Recording::unlike(Recording const& real, int a, int b, bool& world) const {
+    a = std::max({a, from, real.from}); b = std::min({b, last(), real.last()});
+    if (a >= b) return "nothing in common";
+    for (int t = a; t < b; ++t) {
+        auto const& s = at(t); auto const& r = real.at(t);
+        auto say = [&](const char* what, double x, double y) { return fmt::format("step {}: {} {} instead of {}", t, what, x, y); };
+        if (s.x != r.x) return say("player at", s.x, r.x);
+        if (s.inner != r.inner) return say("inner", s.inner, r.inner);
+        if (s.update != r.update) return say("update", s.update, r.update);
+        if (s.collide != r.collide) return say("collide", s.collide, r.collide);
+        if (s.turn != r.turn) return say("turn", s.turn, r.turn);
+        if (s.settled != r.settled) return say("frame", s.settled, r.settled);
+        for (int k = 0; k < 2; ++k) {
+            if (s.time[k] != r.time[k]) return say("time", s.time[k], r.time[k]);
+            if (s.gravity[k] != r.gravity[k]) return say("gravity", s.gravity[k], r.gravity[k]);
+            if (s.locked[k] != r.locked[k]) return say("locked", s.locked[k], r.locked[k]);
+            if (s.ground[k] != r.ground[k]) return say("ground", s.ground[k], r.ground[k]);
+        }
+        if (t > a && s.own != r.own) return say("own changes", (double)s.own.size(), (double)r.own.size());
+        world |= *s.world != *r.world;
+    }
+    for (size_t i = 0; i < things.size(); ++i) {
+        Places const &mine = *things[i].places, &others = *real.things[i].places;
+        if (&mine == &others || mine.empty() || others.empty()) continue;
+        auto look = [&](int t) -> std::string {
+            Place const &p = mine[placeAt(mine, t)].second, &q = others[placeAt(others, t)].second;
+            const float x = at(t).x, reach = 900 + things[i].reach;
+            if (p == q || (std::fabs((float)p.x - x) >= reach && std::fabs((float)q.x - x) >= reach)) return {};
+            return fmt::format("step {}: object {} at {} {} turned {} off {} square {} {} instead of {} {} turned {} off {} square {} {}", t, (int)things[i].object->m_objectID,
+                p.x, p.y, p.rotationX, p.off, p.column, p.row, q.x, q.y, q.rotationX, q.off, q.column, q.row);
+        };
+        if (auto bad = look(a); !bad.empty()) return bad;
+        for (auto places : {&mine, &others}) for (auto const& [t, p] : *places) if (t > a && t < b) if (auto bad = look(t); !bad.empty()) return bad;
+    }
+    return {};
 }
 
 void Recording::index() {
@@ -443,7 +641,7 @@ void Physics::open() {
     if (l->m_groundLayer2) b.ground[1] = l->m_groundLayer2->getPosition();
     b.held.clear(); b.held.reserve(m_all.size());
     for (auto o : m_all) { b.held.push_back(o->m_uReference); o->m_uReference += kHeld; }
-    readBlock(l, b.block, false); readExtra(l, b.extra, *m_plain);
+    readBlock(l, b.block, false); readExtra(l, b.extra);
     if (!b.state) b.state = std::make_unique<GJGameState>(l->m_gameState); else *b.state = l->m_gameState;
     b.spent.clear();
     for (auto e : m_usable) {
@@ -533,7 +731,7 @@ void Physics::load(Flight const& flight) {
 
 gdp::ShotPtr Physics::store() {
     readBlock(m_layer, m_block, holds(m_layer->m_player1));
-    readExtra(m_layer, m_now, *m_plain);
+    readExtra(m_layer, m_now); readHeights(m_now, *m_plain);
     std::shared_ptr<Extra const> extra;
     if (!m_now.empty()) {
         if (!m_loaded || !(*m_loaded == m_now)) m_loaded = std::make_shared<Extra const>(m_now);
@@ -548,12 +746,7 @@ void Physics::put(int i, Place const& p) {
     auto o = m_plain->things[i].object;
     auto& spot = m_spots[i];
     if (!spot.moved) { spot.moved = true; spot.before = readPlace(o); m_touched.push_back(i); }
-    // Not everything that moves changes its square in the game. The lists of the squares are left to the game, which
-    // looks at the position.
-    if (p.column >= 0 && (o->m_outerSectionIndex != p.column || o->m_middleSectionIndex != p.row)) {
-        o->m_positionX = (p.column + .5) / m_layer->m_sectionXFactor; o->m_positionY = (p.row + .5) / m_layer->m_sectionYFactor;
-        m_layer->updateObjectSection(o);
-    }
+    bucket(m_layer, o, p.column, p.row); // not everything that moves changes it in the game
     o->m_positionX = p.x; o->m_positionY = p.y; o->m_positionXOffset = p.xOffset; o->m_positionYOffset = p.yOffset;
     o->m_unmodifiedPositionX = p.xPlain; o->m_unmodifiedPositionY = p.yPlain; o->m_rotationXOffset = p.turnX; o->m_rotationYOffset = p.turnY;
     o->m_scaleXOffset = p.xScale; o->m_scaleYOffset = p.yScale;
@@ -563,10 +756,6 @@ void Physics::put(int i, Place const& p) {
     o->m_isGroupDisabled = p.off; o->m_isGroupDisabledTemp = p.offFor; o->m_isDisabled = p.gone; o->m_isDisabled2 = p.goneToo;
     o->m_isFlipX = p.flipX; o->m_isFlipY = p.flipY;
     o->m_isObjectRectDirty = o->m_isOrientedBoxDirty = true;
-}
-
-static int placeAt(Places const& places, int tick) {
-    return std::max(0, (int)(std::upper_bound(places.begin(), places.end(), tick, [](int a, auto const& b) { return a < b.first; }) - places.begin()) - 1);
 }
 
 // From here on, the level goes on as in another recording.
@@ -749,9 +938,11 @@ gdp::ShotPtr Physics::advance(gdp::State const& s, bool button, int tick, bool k
         if (level->refused) { ++m_cut; seen.dead = true; return live(); }
         enter(level, now);
         load(flight);
+        m_anchor = s.shot; m_anchorAt = now; m_since.clear();
     }
+    m_since.push_back(button);
     m_seen = &seen; m_dead = false; m_killer = 0;
-    gdp::ShotPtr branched;
+    gdp::ShotPtr branched; std::shared_ptr<Recording> level;
     auto l = m_layer;
     struct Look { gdp::Mode mode; bool flipped, mini; float speed; bool dual; bool operator==(Look const&) const = default; };
     auto look = [&](int k) { auto p = playerOf(l, k); return Look{modeNow(p), p->m_isUpsideDown, p->m_vehicleSize != 1.f, p->m_playerSpeed, l->m_gameState.m_isDualMode}; };
@@ -764,12 +955,12 @@ gdp::ShotPtr Physics::advance(gdp::State const& s, bool button, int tick, bool k
     if (!m_influences.empty() && !m_dead) {
         std::sort(m_influences.begin(), m_influences.end());
         m_influences.erase(std::unique(m_influences.begin(), m_influences.end()), m_influences.end());
-        auto level = branch(m_level, now, m_influences);
+        level = branch(m_level, now, m_influences);
         keep = true; // the level has to be put into that state first
         m_influences.clear();
         auto shot = std::const_pointer_cast<gdp::Shot>(store());
         static_cast<Flight&>(*shot).level = level;
-        if (!level->expected && !level->known) { level->expected = shot; level->expectedAt = now + 1; }
+        if (!level->expected && !level->flown) { level->expected = shot; level->expectedAt = now + 1; }
         branched = std::move(shot);
     }
 
@@ -804,7 +995,9 @@ gdp::ShotPtr Physics::advance(gdp::State const& s, bool button, int tick, bool k
             if (now.mode == gdp::Mode::Spider) seen.add(EventKind::SpiderJump, 0);
         } else if (stood && !p->m_isOnGround && button && (now.mode == gdp::Mode::Cube || now.mode == gdp::Mode::Robot) && p->m_yVelocity * (now.flipped ? -1 : 1) > 2) seen.add(EventKind::Jump, 0);
     }
-    return branched ? branched : keep ? store() : live();
+    if (branched) { if (!level->before) rewind(*level, button); return branched; }
+    // Whoever goes on beyond what has been flown has to wait for it.
+    return keep || (!m_level->known && now + 4 >= m_level->last()) ? store() : live();
 }
 
 void Physics::used(EnhancedGameObject* object, PlayerObject* player) {
@@ -838,7 +1031,7 @@ std::shared_ptr<Recording> Physics::branch(std::shared_ptr<Recording const> cons
     if (found) return found;
     found = std::make_shared<Recording>();
     found->like(*m_plain);
-    found->parent = level; found->depth = level->depth + 1;
+    found->origin = level;
     found->from = std::max(0, tick - 1); found->allowed = tick;
     // Until it is known what comes of it: steps next to each other are taken for the same.
     uint64_t h = level->kind + 1;
@@ -849,48 +1042,124 @@ std::shared_ptr<Recording> Physics::branch(std::shared_ptr<Recording const> cons
     return found;
 }
 
+// The game has to repeat the step in which something is set off, so the play is needed as it was before.
+void Physics::rewind(Recording& level, bool button) {
+    const auto since = std::move(m_since); m_since.clear();
+    const auto presses = m_presses;
+    load(static_cast<Flight const&>(*m_anchor));
+    for (size_t i = 0; i + 1 < since.size(); ++i) { m_dead = false; step(m_anchorAt + (int)i, since[i]); }
+    level.before = store(); level.down = button;
+    m_influences.clear(); m_presses = presses;
+}
+
+// Where the flight starts: at the last mark that the play has in common with others, a little before it leaves them.
+void Physics::prepare(Recording& flight, std::shared_ptr<Recording const> const& source, int limit, bool whole) {
+    constexpr int kBefore = 24, kAhead = 240;
+    flight.start.reset();
+    if (!whole && !Mark::off) {
+        int most = limit - kBefore;
+        for (auto r = source.get(); r && !flight.start; most = std::min(most, r->allowed), r = r->origin.get())
+            for (size_t i = r->marks.size(); i-- > 0 && !flight.start;) if (r->marks[i]->tick <= most && !r->marks[i]->empty()) flight.start = r->marks[i];
+    }
+    if (flight.start) flight.from = flight.start->tick;
+    // Most ways end soon, so it is not flown any further at first.
+    const int length = m_plain->last();
+    if (!flight.again) flight.until = Mark::off || flight.longer || flight.allowed + 2 * kAhead >= length ? length : flight.allowed + kAhead;
+}
+
+bool Physics::have(std::shared_ptr<Recording const> const& r, int tick, std::shared_ptr<Press const> const& presses) {
+    if (r->known || r->refused) return true;
+    if (r->flown && tick + 3 < r->last()) return true;
+    auto level = std::const_pointer_cast<Recording>(r);
+    if (level->wanted) return false;
+    level->wanted = true;
+    if (level->flown) {
+        auto more = std::make_shared<Recording>();
+        more->like(*m_plain);
+        more->longer = level; more->origin = level->origin; more->before = level->before; more->down = level->down;
+        more->allowed = level->allowed; more->inputs = level->inputs; more->from = level->from;
+        prepare(*more, level, level->last(), false);
+        m_wanted.push_back(std::move(more));
+        return false;
+    }
+    const int upTo = level->allowed;
+    level->inputs.assign(upTo + 1, 0);
+    // The flight has to be the one that is expected, not just one that does the same.
+    auto const& first = level->expected && level->expectedAt > upTo ? static_cast<Flight const&>(*level->expected).presses : presses;
+    for (auto p = first.get(); p; p = p->before.get()) for (int t = p->tick; t <= upTo && !level->inputs[t]; ++t) level->inputs[t] = p->down ? 1 : 2;
+    for (char& c : level->inputs) c = c == 1;
+    prepare(*level, level->origin, upTo, !level->before);
+    m_wanted.push_back(std::move(level));
+    return false;
+}
+
 bool Physics::ready(gdp::State const& s, bool button, int tick) {
     if (s.shot == live()) return true;
     auto const& flight = static_cast<Flight const&>(*s.shot);
-    auto want = [&](std::shared_ptr<Recording const> const& r, int upTo, std::shared_ptr<Press const> const& presses) {
-        if (r->known || r->refused) return true;
-        auto level = std::const_pointer_cast<Recording>(r);
-        if (level->wanted) return false;
-        level->wanted = true;
-        level->inputs.assign(upTo + 1, 0);
-        // The flight has to be the one that is expected, not just one that does the same.
-        auto const& first = level->expected && level->expectedAt > upTo ? static_cast<Flight const&>(*level->expected).presses : presses;
-        for (auto p = first.get(); p; p = p->before.get()) for (int t = p->tick; t <= upTo && !level->inputs[t]; ++t) level->inputs[t] = p->down ? 1 : 2;
-        for (char& c : level->inputs) c = c == 1;
-        m_wanted.push_back(std::move(level));
-        return false;
-    };
     const int now = tick - m_first;
-    if (!want(flight.level, flight.level->allowed, flight.presses)) return false;
+    if (!have(flight.level, now, flight.presses)) return false;
     if (flight.level->refused || !waits(s.p1.worldX()) || pressed(flight) == button) return true;
     // The button sets something off in this step, so the level has to be known before.
     auto level = branch(flight.level, now, {-1});
-    if (!level->known && !level->expected) { level->expected = s.shot; level->expectedAt = now; }
-    return want(level, now, std::make_shared<Press const>(Press{now, button, flight.presses}));
+    if (!level->flown && !level->expected) { level->expected = level->before = s.shot; level->expectedAt = now; level->down = button; }
+    return have(level, now, std::make_shared<Press const>(Press{now, button, flight.presses}));
 }
 
 void Physics::flown(double seconds, std::string const& problem) {
-    auto level = m_wanted.front();
+    auto flight = m_wanted.front();
     m_wanted.erase(m_wanted.begin());
-    level->problem = problem; level->finish(); ++m_flights; m_flightTime += seconds;
-    if (!level->problem.empty()) { level->refused = true; if (m_report.size() < 4000) m_report += "; flight for step " + std::to_string(level->allowed) + ": " + level->problem; }
-    else {
-        ++m_compared;
-        if (level->came && level->expected) {
-            unpack(static_cast<Flight const&>(*level->expected), common(), m_block);
-            if (auto bad = compare(static_cast<Flight const&>(*level->came), m_others); !bad.empty()) {
-                ++m_wrong;
-                if (m_report.size() < 4000) { m_report += "; own flight for step " + std::to_string(level->allowed) + ": "; for (auto const& b : bad) m_report += b + ", "; }
+    if (flight->problem.empty()) flight->problem = problem;
+    flight->finish(); ++m_flights; m_flightTime += seconds; m_flownSteps += (long long)flight->steps.size();
+    auto say = [&](std::string const& what) { if (m_report.size() < 4000) m_report += fmt::format("; flight for step {} from {} to {}: {}", flight->allowed, flight->from, flight->until, what); };
+    auto level = flight->longer ? flight->longer : flight;
+
+    if (!flight->problem.empty()) { say(flight->problem); if (!flight->again) level->refused = true; }
+    else if (flight->again) { // the same without a mark
+        bool world = false;
+        ++m_repeated;
+        if (auto bad = flight->again->unlike(*flight, flight->allowed + 1, flight->until, world); !bad.empty()) { say("not the same from a mark: " + bad); m_faulty = true; }
+        m_worlds += world;
+    } else {
+        // Up to where it leaves the other one, both have to be the same.
+        if (flight->start) {
+            ++m_marked;
+            bool world = false;
+            auto bad = flight->unlike(flight->longer ? *flight->longer : *flight->origin, flight->from, flight->longer ? flight->longer->last() : flight->allowed, world);
+            m_worlds += world;
+            if (!bad.empty()) {
+                say("does not go on from the mark: " + bad);
+                if (++m_unlike >= 3 && m_unlike * 5 > m_marked) Mark::off = true;
+                auto whole = flight->longer ? std::make_shared<Recording>() : flight;
+                if (flight->longer) { whole->longer = flight->longer; whole->origin = flight->origin; whole->before = flight->before; whole->down = flight->down; whole->allowed = flight->allowed; whole->inputs = flight->inputs; }
+                whole->clear(*m_plain);
+                whole->from = flight->longer ? flight->longer->from : std::max(0, flight->allowed - 1);
+                prepare(*whole, whole->origin, whole->allowed, true);
+                m_wanted.insert(m_wanted.begin(), whole);
+                return;
             }
         }
-        level->known = true;
+        if (flight->came && flight->expected) {
+            ++m_compared;
+            unpack(static_cast<Flight const&>(*flight->expected), common(), m_block);
+            if (auto bad = compare(static_cast<Flight const&>(*flight->came), m_others); !bad.empty()) {
+                ++m_wrong;
+                std::string all; for (auto const& b : bad) all += b + ", ";
+                say(all);
+            }
+        }
+        if (flight->longer) { level->append(*flight); ++m_longer; }
+        level->settle(m_plain);
+        // The first ones and some of the others are flown from the start, too: nothing may be missing in the marks.
+        if (flight->start && (m_marked <= 3 || m_marked % 16 == 0 || (flight->longer && (m_longer <= 3 || m_longer % 16 == 0)))) {
+            auto again = std::make_shared<Recording>();
+            again->like(*m_plain);
+            again->again = level; again->origin = level->origin; again->allowed = level->allowed; again->inputs = level->inputs;
+            again->from = std::max(0, level->allowed - 1); again->until = level->last();
+            m_wanted.insert(m_wanted.begin(), std::move(again));
+        }
     }
-    level->expected.reset(); level->came.reset(); level->inputs = {}; level->buttons = {}; level->deaths = {};
+    level->wanted = false;
+    flight->expected.reset(); flight->came.reset(); flight->buttons = {}; flight->deaths = {}; flight->start.reset(); flight->longer.reset(); flight->again.reset();
     if (m_wanted.empty()) resume();
 }
 
@@ -974,8 +1243,8 @@ bool Physics::check(std::shared_ptr<Recording const> const& flight) {
 }
 
 std::string Physics::summary() const {
-    std::string out = fmt::format("{} of {} compared steps differ, {:.2f} us per step there, {} steps for the search, {:.2f} us each, {} own flights in {:.1f} s, {} ways cut, {} things move, {} follow", m_wrong, m_compared,
-        m_checkTime * 1e6 / std::max(1, m_compared), steps(), busy() * 1e6 / std::max(1ll, steps()), m_flights, m_flightTime, m_cut, m_plain->things.size(), m_plain->shared->followers.size());
+    std::string out = fmt::format("{} of {} compared steps differ, {:.2f} us per step there, {} steps for the search, {:.2f} us each, {} own flights with {} steps in {:.1f} s ({} from marks, {} went on, {} repeated from the start, {} did not fit, {} with another picture), {} ways cut, {} things move, {} follow", m_wrong, m_compared,
+        m_checkTime * 1e6 / std::max(1, m_compared), steps(), busy() * 1e6 / std::max(1ll, steps()), m_flights, m_flownSteps, m_flightTime, m_marked, m_longer, m_repeated, m_unlike, m_worlds, m_cut, m_plain->things.size(), m_plain->shared->followers.size());
     out += m_report;
     if (!m_others.empty()) { out += "; also different:"; for (auto const& [name, n] : m_others) out += fmt::format(" {} {}x", name, n); }
     return out;

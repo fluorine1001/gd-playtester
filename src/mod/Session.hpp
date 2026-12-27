@@ -73,6 +73,7 @@ public:
     News update();                        // each once: the analysis is over; the plays have to be tried in the game now
     void prove(PlayLayer* layer);
     void searchFrame(PlayLayer* layer, std::function<void()> const& run); // instead of the level's own update; `run` is that
+    void frameOver(PlayLayer* layer);     // after the level's own update
     void serve(PlayLayer* layer);         // tries what the search asks for
     bool stuck() const { return m_job && m_job->game && m_job->game->wanted(); } // the level has to run for it
 
@@ -143,6 +144,9 @@ private:
     bool m_down = false, m_change = false; // the button in the flight that is being tried
     bool takeOver();                      // gets the game's functions ready and compares them with recorded flights
     std::chrono::steady_clock::time_point m_flyingSince;
+    double m_perStep = 0;                 // seconds that the game takes
+    void takeOff(PlayLayer* layer);
+    void startOver();                     // the search, without marks
     std::shared_ptr<Recording> m_flying;  // the flight that is made for the search
     uint32_t m_chance = 0; int m_until = 0; bool m_trialDown = false; // presses of the flight that is only there to compare
     void again(Phase during);             // restarts the flight after this frame, if that still goes on

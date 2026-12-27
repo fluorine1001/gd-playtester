@@ -1071,17 +1071,20 @@ void Session::rateAll(Job& job) {
     sim.clickCost = job.clickCost;
     sim.game = job.game.get();
     std::atomic<size_t> next{0};
+    gdp::JudgeMemory memory; // the plays are the same for most of a long level
+    const auto begin = Clock::now(); const long long before = job.game ? job.game->steps() : 0;
     auto rate = [&] {
         for (size_t i; !job.cancel && (i = next++) < count;) {
             auto const& play = job.result.groups[i];
             job.difficulties[i] = gdp::rate(play, job.result, sim.physics, job.rating);
-            job.gameplay[i] = gdp::judge(play, job.result, job.difficulties[i], sim, job.section, job.onsets, &job.screen);
+            job.gameplay[i] = gdp::judge(play, job.result, job.difficulties[i], sim, job.section, job.onsets, &job.screen, {}, &memory);
         }
     };
     std::vector<std::thread> helpers;
     for (size_t i = 1; i < std::min<size_t>(count, std::clamp(std::thread::hardware_concurrency(), 2u, 16u) - 1); ++i) helpers.emplace_back(rate);
     rate();
     for (auto& t : helpers) t.join();
+    if (job.game) job.result.course += fmt::format("{}rating {:.1f} s {} steps, {} values used again", job.result.course.empty() ? "" : ", ", std::chrono::duration<double>(Clock::now() - begin).count(), job.game->steps() - before, memory.used);
 }
 
 void Session::work() {

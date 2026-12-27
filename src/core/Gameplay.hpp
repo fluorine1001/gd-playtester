@@ -6,6 +6,8 @@
 #pragma once
 #include "Difficulty.hpp"
 #include "Sight.hpp"
+#include <mutex>
+#include <unordered_map>
 
 namespace gdp {
 
@@ -74,9 +76,12 @@ struct Gameplay {
     GameplayMark& operator[](Element e) { return marks[(int)e]; }
 };
 
+// What has been worked out for one play, for the others of the same part that are equal around the same place.
+struct JudgeMemory { std::mutex mutex; std::unordered_map<uint64_t, std::vector<double>> values; long long used = 0; };
+
 // `onsets`: notes of the song in seconds from the start of the part, sorted; empty if there is no song.
 // `screen`: what was visible; without it everything up to a usual distance counts as seen.
 Gameplay judge(Group const& group, SearchResult const& result, Difficulty const& difficulty, Simulator const& sim,
-               Section const& section, std::vector<double> const& onsets, Screen const* screen = nullptr, GameplayOptions const& options = {});
+               Section const& section, std::vector<double> const& onsets, Screen const* screen = nullptr, GameplayOptions const& options = {}, JudgeMemory* memory = nullptr);
 
 } // namespace gdp

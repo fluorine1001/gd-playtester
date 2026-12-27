@@ -1,5 +1,7 @@
 #include "Gameplay.hpp"
+#include "Game.hpp"
 #include <algorithm>
+#include <bit>
 #include <cmath>
 
 namespace gdp {
@@ -66,15 +68,48 @@ GameplayMark markOf(std::vector<Sample> const& samples, int steps, GameplayOptio
 }
 
 
-std::vector<State> statesBefore(std::vector<int> const& ticks, Group const& g, Simulator const& sim, Section const& section) {
-    std::vector<State> out;
+// The play itself, flown once: the state before every step, and the last one.
+std::vector<State> flown(Group const& g, Simulator const& sim, Section const& section, int steps) {
+    std::vector<State> out; out.reserve(steps + 1);
     State now = section.start;
-    int at = 0;
-    for (int tick : ticks) {
-        for (; at < tick; ++at) sim.step(now, g.path[at + 1].button, section.startTick + at);
+    for (int t = 0; ; ++t) {
         out.push_back(now);
+        if (t == steps) return out;
+        sim.step(now, g.path[t + 1].button, section.startTick + t);
     }
+}
+std::vector<State> statesBefore(std::vector<int> const& ticks, std::vector<State> const& all) {
+    std::vector<State> out;
+    for (int tick : ticks) out.push_back(all[tick]);
     return out;
+}
+
+// What a value depends on: how things stand at step `at`, and the play from `from` to `to`.
+struct Key {
+    uint64_t h = 0;
+    Key& add(uint64_t v) { h ^= v + 0x9E3779B97F4A7C15ull + (h << 6) + (h >> 2); h = (h ^ h >> 32) * 0xff51afd7ed558ccdull; h ^= h >> 29; return *this; }
+};
+Key keyOf(char what, State const& s, Group const& g, Section const& section, int at, int from, int to) {
+    Key k; k.add((uint64_t)what << 32 | (uint32_t)at);
+    if (s.shot) k.add(s.shot->alike()).add(s.shot->course(section.startTick + at));
+    to = std::min(to, (int)g.path.size()); k.add((uint64_t)(uint32_t)to);
+    for (int t = std::max(from, 0); t < to; ++t) {
+        auto const& p = g.path[t]; auto two = [](float a, float b) { return (uint64_t)std::bit_cast<uint32_t>(a) << 32 | std::bit_cast<uint32_t>(b); };
+        k.add(two(p.x, p.y)).add(p.button);
+        if (p.dual) k.add(two(p.x2, p.y2));
+    }
+    return k;
+}
+// Most plays of a long level are the same for most of the way: what has been worked out for one holds for the others there.
+template <class F> std::vector<double> remembered(JudgeMemory* memory, Key const& key, F&& work) {
+    if (!memory) return work();
+    {
+        std::lock_guard lock(memory->mutex);
+        if (auto it = memory->values.find(key.h); it != memory->values.end()) { ++memory->used; return it->second; }
+    }
+    auto v = work();
+    std::lock_guard lock(memory->mutex);
+    return memory->values.try_emplace(key.h, std::move(v)).first->second;
 }
 
 double apart(State const& a, State const& b) {
@@ -167,17 +202,18 @@ std::vector<Sample> flowOf(std::vector<Press> const& presses, GameplayOptions co
 }
 
 // (1 - blind) * (1 - broken promise) * (1 - debt)
-std::vector<Sample> controlOf(std::vector<Press> const& presses, Group const& g, Simulator sim, Section const& section, int steps, GameplayOptions const& o) {
+std::vector<Sample> controlOf(std::vector<Press> const& presses, std::vector<State> const& way, Group const& g, Simulator sim, Section const& section, int steps, GameplayOptions const& o, JudgeMemory* memory) {
     std::vector<Sample> out;
     sim.clickCost = 0;
     std::vector<int> ticks;
     for (auto const& p : presses) ticks.push_back(p.tick);
-    const auto before = statesBefore(ticks, g, sim, section);
+    const auto before = statesBefore(ticks, way);
     const int slip = std::max(1, (int)std::lround(o.slip * kTps));
     struct Answer { double late, up, error, room, across; };
     std::vector<Answer> answers;
     for (size_t i = 0; i < presses.size(); ++i) {
         const int tick = presses[i].tick, next = i + 1 < presses.size() ? presses[i + 1].tick : steps;
+        const auto known = remembered(memory, keyOf('a', before[i], g, section, tick, tick, tick + kTps + 1).add(std::min(next, tick + 2 * kTps)).add(steps - tick < 2 * kTps ? steps : 0), [&] {
         // Compare with not clicking: which way the click pushes, and when the icon really goes there.
         State with = before[i], without = before[i];
         Answer a{0, 0, 0, 1e9, 1};
@@ -210,7 +246,9 @@ std::vector<Sample> controlOf(std::vector<Press> const& presses, Group const& g,
             });
             if (up + down < a.room) { a.room = std::max(1.0, up + down); a.across = sim.physics.xSpeed[p.speed] * 60; }
         }
-        answers.push_back(a);
+        return std::vector<double>{a.late, a.up, a.error, a.room, a.across};
+        });
+        answers.push_back({known[0], known[1], known[2], known[3], known[4]});
     }
     for (size_t i = 0; i < presses.size(); ++i) {
         const int tick = presses[i].tick, next = i + 1 < presses.size() ? presses[i + 1].tick : steps;
@@ -235,6 +273,9 @@ std::vector<Sample> controlOf(std::vector<Press> const& presses, Group const& g,
         const double broken = std::exp(-square(a.room / o.promise)) * (1 - grown(window(*presses[i].input) / (o.kept * promised)));
 
         // Debt: chance that a slip which goes unpunished now kills later, whatever the next click does.
+        const int after = i + 2 < presses.size() ? presses[i + 2].tick : steps;
+        const auto lost = remembered(memory, keyOf('d', before[i], g, section, tick, i ? std::max(presses[i - 1].tick, tick - 2 * slip - 2) : 0, next + kTps / 2 + 1).add(next).add(std::min(after, next + kTps)).add(i ? presses[i - 1].tick : -1)
+            .add((uint64_t)std::lround(presses[i].hold * kTps) << 32 | (uint64_t)(i + 1 < presses.size() ? std::lround(presses[i + 1].hold * kTps) : -1)), [&] {
         double owed = 0, alive = 0;
         if (i + 1 < presses.size()) {
             const int end = std::min({steps, next + kTps / 2, i + 2 < presses.size() ? presses[i + 2].tick : steps});
@@ -243,13 +284,8 @@ std::vector<Sample> controlOf(std::vector<Press> const& presses, Group const& g,
                 const int d = (int)std::lround(z * slip), start = tick + std::min(d, 0);
                 const double weight = std::exp(-0.5 * z * z);
                 if (start < 0 || tick + d >= next) continue;
-                State s = section.start;
-                if (d < 0) { // go back a little: replay from the previous press
-                    int at = i ? presses[i - 1].tick : 0;
-                    if (at > start) continue;
-                    if (i) s = before[i - 1];
-                    for (; at < start; ++at) sim.step(s, g.path[at + 1].button, section.startTick + at);
-                } else s = before[i];
+                if (d < 0 && i && presses[i - 1].tick > start) continue;
+                State s = way[start];
                 const int decide = std::max(tick + d + 1, next - slip * 3);
                 for (int t = start; t < decide && !s.dead(); ++t) sim.step(s, t >= tick + d && t < tick + d + hold, section.startTick + t);
                 if (s.dead()) continue;
@@ -265,7 +301,9 @@ std::vector<Sample> controlOf(std::vector<Press> const& presses, Group const& g,
                 owed += weight * !saved;
             }
         }
-        const double debt = alive > 0 ? owed / alive : 0;
+        return std::vector<double>{alive > 0 ? owed / alive : 0};
+        });
+        const double debt = lost[0];
         out.push_back({tick, (1 - blind) * (1 - broken) * (1 - debt), 1});
     }
     return out;
@@ -369,20 +407,20 @@ std::vector<Sample> readabilityOf(std::vector<Press> const& presses, Group const
 }
 
 // (1 - chance that a slip dies although a bigger one lives) * (1 - share of ways already lost)
-std::vector<Sample> fairnessOf(std::vector<Press> const& presses, Group const& g, SearchResult const& result, Simulator sim,
-                               Section const& section, int steps, GameplayOptions const& o) {
+std::vector<Sample> fairnessOf(std::vector<Press> const& presses, std::vector<State> const& all, Group const& g, SearchResult const& result, Simulator sim,
+                               Section const& section, int steps, GameplayOptions const& o, JudgeMemory* memory) {
     std::vector<Sample> out;
     sim.clickCost = 0; // a shifted click is a slip, not a way to play
     const int slip = (int)std::lround(2.5 * o.slip * kTps);
-    State now = section.start;
     int at = 0;
     for (size_t i = 0; i < presses.size(); ++i) {
         const int tick = presses[i].tick, start = std::max(at, tick - slip);
-        for (; at < start; ++at) sim.step(now, g.path[at + 1].button, section.startTick + at);
+        State const& now = all[at = start];
         // Move the press and its release together, and see who lives until the next press.
         const int length = (int)std::lround(presses[i].hold * kTps);
         const int next = i + 1 < presses.size() ? presses[i + 1].tick : steps;
         const int end = std::min({next, steps, tick + kTps / 2});
+        const auto unfair = remembered(memory, keyOf('f', now, g, section, start, start, tick + 1).add(tick).add(end).add(length), [&] {
         std::vector<char> lives; std::vector<double> chance;
         for (int d = start - tick; d <= slip && tick + d < end; ++d) {
             State s = now;
@@ -394,10 +432,12 @@ std::vector<Sample> fairnessOf(std::vector<Press> const& presses, Group const& g
         for (int k = 0; k < (int)lives.size(); ++k) if (lives[k]) { if (first < 0) first = k; last = k; }
         double odd = 0, all = 0;
         for (int k = 0; k < (int)lives.size(); ++k) { all += chance[k]; if (!lives[k] && k > first && k < last) odd += chance[k]; }
+        return std::vector<double>{all > 0 ? odd / all : 0};
+        });
         // Being lost without knowing it: ways of playing that look fine here but cannot reach the end.
         double trap = 0; int count = 0;
         for (int t = std::max(0, tick - 24); t <= tick + 24 && t < (int)result.trap.size(); ++t) { trap += result.trap[t]; ++count; }
-        out.push_back({tick, (1 - (all > 0 ? odd / all : 0)) * (1 - (count ? trap / count : 0)), 1});
+        out.push_back({tick, (1 - unfair[0]) * (1 - (count ? trap / count : 0)), 1});
     }
     return out;
 }
@@ -445,7 +485,7 @@ std::vector<Sample> varietyOf(std::vector<Press> const& presses, GameplayOptions
 
 // What keeps players off a way although it may be easy: objects in full view that it leaves out while others use
 // them, things that kill right next to it, and leaving the structures of the level.
-void surroundings(Group const& g, SearchResult const& result, Simulator const& sim, Section const& section, Sight const& sight, int steps, GameplayOptions const& o, std::vector<Gameplay::Pull>& pulls) {
+void surroundings(Group const& g, SearchResult const& result, std::vector<State> const& all, Simulator const& sim, Section const& section, Sight const& sight, int steps, GameplayOptions const& o, std::vector<Gameplay::Pull>& pulls) {
     std::vector<Event> others;
     for (auto const& other : result.groups) for (Event const& e : other.type)
         if ((e.kind == EventKind::Orb || e.kind == EventKind::Pad || e.kind == EventKind::Teleport || e.kind == EventKind::Portal)
@@ -454,8 +494,8 @@ void surroundings(Group const& g, SearchResult const& result, Simulator const& s
     std::vector<Offer> offers;
     for (Event const& e : others) if (const int at = sight.indexOf(e.id); at >= 0) { offers.emplace_back(); offers.back().object = at; }
 
-    State s = section.start;
     for (int t = 0; t <= steps; ++t) {
+        State const& s = all[t];
         if (t % Gameplay::kStride == 0) {
             const int now = section.startTick + t;
             for (auto& offer : offers) {
@@ -484,7 +524,6 @@ void surroundings(Group const& g, SearchResult const& result, Simulator const& s
             if (deadly < 6 * o.close) pulls.push_back({t, Reason::Danger, std::log(1 - o.fear) * std::exp(-deadly / o.close) * passed / 0.5});
             if (open > 0.01) pulls.push_back({t, Reason::Outside, std::log(1 - o.stray) * open * passed});
         }
-        if (t < steps) sim.step(s, g.path[t + 1].button, section.startTick + t);
     }
     for (auto const& offer : offers) if (offer.off < 3 * o.reach) {
         const double inView = grown(sight.seen({offer.object, offer.x, offer.y, offer.tick}, offer.tick, offer.acts) / o.look);
@@ -495,7 +534,7 @@ void surroundings(Group const& g, SearchResult const& result, Simulator const& s
 } // namespace
 
 Gameplay judge(Group const& g, SearchResult const& result, Difficulty const& d, Simulator const& given, Section const& section,
-               std::vector<double> const& onsets, Screen const* screen, GameplayOptions const& o) {
+               std::vector<double> const& onsets, Screen const* screen, GameplayOptions const& o, JudgeMemory* memory) {
     Gameplay out;
     Simulator sim = given;
     sim.clickCost = 0;
@@ -503,23 +542,30 @@ Gameplay judge(Group const& g, SearchResult const& result, Difficulty const& d, 
     std::vector<InputTiming const*> inputs;
     std::vector<int> ticks;
     for (auto const& in : g.inputs) if (in.tick < steps) { inputs.push_back(&in); ticks.push_back(in.tick); }
-    const auto states = statesBefore(ticks, g, sim, section);
+    if (!sim.game) memory = nullptr;
+    const auto all = flown(g, sim, section, steps);
+    const auto states = statesBefore(ticks, all);
     // How much an input does: what becomes of the path if it comes a little late.
     const int slip = std::max(1, (int)std::lround(o.slip * kTps));
     auto effect = [&](size_t k) {
         const size_t after = k + (inputs[k]->press ? 2 : 1); // the next press
         const int room = (after < inputs.size() ? ticks[after] : steps) - ticks[k];
-        return grown(shifted(states[k], g, sim, section, ticks[k], std::clamp(room - 2, 1, slip), std::min(steps, ticks[k] + kTps / 2)) / o.visible);
+        const int delay = std::clamp(room - 2, 1, slip), end = std::min(steps, ticks[k] + kTps / 2);
+        return grown(remembered(memory, keyOf('e', states[k], g, section, ticks[k], ticks[k], end + 1).add(delay), [&] { return std::vector<double>{shifted(states[k], g, sim, section, ticks[k], delay, end)}; })[0] / o.visible);
     };
     const Sight sight(*sim.world, sim.physics, section, g.path, screen);
     std::vector<int> earlier; // the step before the earliest possible one, but not before the input that precedes
     for (size_t k = 0; k < inputs.size(); ++k) earlier.push_back(std::max(ticks[k] - inputs[k]->early - 1, k ? ticks[k - 1] : 0));
-    const auto earlyStates = statesBefore(earlier, g, sim, section);
+    const auto earlyStates = statesBefore(earlier, all);
     std::vector<double> effects;
     for (size_t k = 0; k < inputs.size(); ++k) effects.push_back(effect(k));
     auto seen = [&](size_t k) {
         const bool room = earlier[k] == ticks[k] - inputs[k]->early - 1 && (!k || earlier[k] > ticks[k - 1]);
-        return sightOf(k, inputs, effects, states[k], earlyStates[k], room ? earlier[k] : -1, g, sim, section, sight, steps, o);
+        // The view follows the play of the last seconds, and what later inputs could avoid depends on how much they do.
+        auto const& in = *inputs[k];
+        const int next = k + 1 < inputs.size() ? ticks[k + 1] : steps, until = in.tick + in.late + (int)(o.fate * kTps) + kTps;
+        return remembered(memory, keyOf('s', states[k], g, section, in.tick, in.tick - 4 * kTps, until).add((uint64_t)(uint32_t)in.late << 32 | (uint32_t)in.early).add((uint64_t)in.free << 1 | (uint64_t)in.press).add(room ? earlier[k] : -1).add(std::min(next, until)).add(std::min(steps, until)),
+            [&] { return std::vector<double>{sightOf(k, inputs, effects, states[k], earlyStates[k], room ? earlier[k] : -1, g, sim, section, sight, steps, o)}; })[0];
     };
     std::vector<Press> presses;
     InputTiming const* released = nullptr;
@@ -537,7 +583,7 @@ Gameplay judge(Group const& g, SearchResult const& result, Difficulty const& d, 
         presses[i].climb = (b.y - a.y) / 30;
         if (a.dual && b.dual) presses[i].climb2 = (b.y2 - a.y2) / 30;
     }
-    surroundings(g, result, sim, section, sight, steps, o, out.pulls);
+    surroundings(g, result, all, sim, section, sight, steps, o, out.pulls);
     if (presses.empty()) return out;
     for (auto const& p : presses) {
         out.signs.push_back({p.tick, grown(p.seen / o.look)});
@@ -546,9 +592,9 @@ Gameplay judge(Group const& g, SearchResult const& result, Difficulty const& d, 
 
     if (!onsets.empty()) out[Element::Sync] = markOf(syncOf(presses, onsets, o, out.pulls), steps, o);
     out[Element::Flow] = markOf(flowOf(presses, o), steps, o);
-    out[Element::Control] = markOf(controlOf(presses, g, sim, section, steps, o), steps, o);
+    out[Element::Control] = markOf(controlOf(presses, all, g, sim, section, steps, o, memory), steps, o);
     out[Element::Readability] = markOf(readabilityOf(presses, g, o), steps, o);
-    out[Element::Fairness] = markOf(fairnessOf(presses, g, result, sim, section, steps, o), steps, o);
+    out[Element::Fairness] = markOf(fairnessOf(presses, all, g, result, sim, section, steps, o, memory), steps, o);
     out[Element::Balance] = markOf(balanceOf(presses, d), steps, o);
     out[Element::Variety] = markOf(varietyOf(presses, o), steps, o);
 

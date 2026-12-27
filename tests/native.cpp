@@ -27,6 +27,7 @@ class Fake : public Game {
     struct Kept : Shot {
         State s;
         uint64_t flat() const override { Kept k; k.s = s; k.s.shot.reset(); k.s.p1.y = 0; k.s.p1.turn = k.s.p1.anchor = 0; return k.exact(); }
+        uint64_t loose() const override { Kept k; k.s = s; k.s.shot.reset(); k.s.p1.x = k.s.p1.y = 0; k.s.p1.turn = k.s.p1.anchor = 0; return k.exact(); }
         uint64_t exact() const override {
             uint64_t h = 7; auto add = [&](auto const& v) { uint64_t x = 0; std::memcpy(&x, &v, sizeof v); h = (h ^ x) * 0x9E3779B97F4A7C15ull; h ^= h >> 31; };
             for (Player const* p : {&s.p1, &s.p2}) { add(p->x); add(p->y); add(p->vy); add(p->robotTime); add(p->dash); add(p->turn); add(p->slopeVy); add(p->slope); add(p->settling);
@@ -46,6 +47,9 @@ public:
     ~Fake() { close(); m_thread.join(); }
     static ShotPtr keep(State const& s) { auto k = std::make_shared<Kept>(); k->s = s; k->s.shot.reset(); return k; }
     ShotPtr lifted(State const& s, float y) const override { auto k = std::make_shared<Kept>(); k->s = static_cast<Kept const&>(*s.shot).s; k->s.p1.y = y; return k; }
+    ShotPtr carried(State const&, State const&, State const& b, State const&, State const& then, float y, int tick) const override {
+        auto k = std::make_shared<Kept>(); k->s = static_cast<Kept const&>(*b.shot).s; k->s.p1.y = y; k->s.p1.x = then.p1.x; return k;
+    }
 protected:
     ShotPtr advance(State const& s, bool button, int tick, bool keepIt, Seen& seen) override {
         if (s.shot != live()) m_live = static_cast<Kept const&>(*s.shot).s;

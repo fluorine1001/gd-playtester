@@ -185,6 +185,9 @@ public:
     bool beside(int uid, float x, int tick, Activations const& acts, bool sideways) const;
     // Mirrored at the diagonal: what was up is now to the right.
     static Object turned(Object o);
+    // Half of what an object takes up to the sides, and upwards.
+    static float extent(Object const& o);
+    static float tall(Object const& o) { return o.radius > 0 || o.oriented ? extent(o) : o.h * .5f; }
     // Puts a copy of object `i` where it is at a step; false while it is switched off.
     bool place(int i, int tick, Activations const& acts, Object& o) const;
 
@@ -200,8 +203,6 @@ private:
         }
     };
     Grid fixed[2], moving[2]; // by x, by y
-    static float extent(Object const& o);
-    static float tall(Object const& o) { return o.radius > 0 || o.oriented ? extent(o) : o.h * .5f; }
     // What can be touched from every cell of a fine grid.
     struct Near {
         struct Item { float x, y, w, h; int object; };

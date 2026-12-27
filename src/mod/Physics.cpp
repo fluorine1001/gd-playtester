@@ -143,7 +143,7 @@ void play::writeBlock(GJBaseGameLayer* layer, std::vector<uint64_t> const& block
     for (auto const& f : l.own) std::memcpy((char*)&layer->m_gameState + f.from, (char const*)(block.data() + 2 * l.playerWords) + f.at, f.size);
 }
 
-uint64_t play::core(std::vector<uint64_t> const& block, bool height) {
+uint64_t play::core(std::vector<uint64_t> const& block, bool height, bool along) {
     // By name, so that those that a version of the game does not have are passed over. The ones of slopes and dashes keep their
     // last values for ever and only count during one.
     static const std::set<std::string_view> always = {"m_position", "m_yVelocity", "m_isOnGround", "m_isOnGround2", "m_isUpsideDown", "m_isShip", "m_isBird", "m_isBall", "m_isDart",
@@ -169,14 +169,14 @@ uint64_t play::core(std::vector<uint64_t> const& block, bool height) {
     static const int dual = [&] { for (auto const& f : l.own) if (std::string_view(f.name) == "m_isDualMode") return f.at; return -1; }();
     uint64_t h = 0;
     auto add = [&](char const* from, std::vector<Part> const& parts) {
-        for (auto const& p : parts) { uint64_t v = 0; std::memcpy(&v, from + p.at, p.size); if (p.place && !height) v &= 0xFFFFFFFFu; h ^= v + 0x9E3779B97F4A7C15ull + (h << 6) + (h >> 2); h = (h ^ h >> 32) * 0xff51afd7ed558ccdull; h ^= h >> 29; }
+        for (auto const& p : parts) { uint64_t v = 0; std::memcpy(&v, from + p.at, p.size); if (p.place) v &= (height ? ~0ull : 0xFFFFFFFFull) & (along ? ~0ull : ~0xFFFFFFFFull); h ^= v + 0x9E3779B97F4A7C15ull + (h << 6) + (h >> 2); h = (h ^ h >> 32) * 0xff51afd7ed558ccdull; h ^= h >> 29; }
     };
     auto const base = (char const*)(block.data() + 2 * l.playerWords);
     add(base, own);
     for (int k = 0; k < (dual >= 0 && base[dual] ? 2 : 1); ++k) {
         auto const from = (char const*)(block.data() + k * l.playerWords);
         Nodes n; std::memcpy(&n, from, sizeof n);
-        const float x[2] = {n.x, height ? n.y : 0}; uint64_t v; std::memcpy(&v, x, 8);
+        const float x[2] = {along ? n.x : 0, height ? n.y : 0}; uint64_t v; std::memcpy(&v, x, 8);
         h = (h ^ v) * 0xff51afd7ed558ccdull; h ^= h >> 31; h += n.held;
         add(from, some);
         if ((onSlope >= 0 && from[onSlope]) || (wasOnSlope >= 0 && from[wasOnSlope])) add(from, slope);
@@ -264,7 +264,7 @@ gdp::ShotPtr pack(std::vector<uint64_t> const& block, std::vector<uint64_t> cons
     f->words.reserve(n);
     for (size_t i = 0; i < block.size(); ++i) if (block[i] != common[i]) f->words.push_back(block[i]);
     if (extra) for (size_t i = 1; i < extra->led.size(); i += 2) f->led = (f->led ^ (uint64_t)(int64_t)std::floor(extra->led[i] / 2)) * 0x9E3779B97F4A7C15ull + 1;
-    f->core = play::core(block); f->still = play::core(block, false);
+    f->core = play::core(block); f->still = play::core(block, false); f->free = play::core(block, false, false);
     f->extra = std::move(extra);
     return f;
 }
@@ -340,6 +340,67 @@ uint64_t Flight::flat() const {
     Flight f; f.core = still; f.led = led; f.extra = extra;
     return f.alike();
 }
+uint64_t Flight::loose() const {
+    Flight f; f.core = free; f.led = led; f.extra = extra;
+    return f.alike();
+}
+
+gdp::ShotPtr Physics::carried(gdp::State const& from, gdp::State const& a, gdp::State const& b, gdp::State const& first, gdp::State const& then, float y, int tick) const {
+    auto of = [](gdp::State const& s) -> Flight const& { return static_cast<Flight const&>(*s.shot); };
+    Flight const &f = of(from), &fa = of(a), &fb = of(b), &f1 = of(first), &f2 = of(then);
+    auto same = [](std::shared_ptr<Extra const> const& p, std::shared_ptr<Extra const> const& q) { return p == q || (p && q && *p == *q); };
+    if (f.level != f1.level || f1.level != f2.level || !same(fa.extra, fb.extra) || !same(f1.extra, f2.extra)) return nullptr;
+    if (f.extra && (!f.extra->led.empty() || !f.extra->past[0].empty())) return nullptr;
+    if (waits(from.p1.x)) return nullptr;
+    auto const& l = layout();
+    struct Part { int at, size; };
+    struct Lists { std::vector<Part> points, places, time, rest; };
+    static const Lists lists = [&] {
+        Lists out;
+#define TEXT(name) TEXT_(name)
+#define TEXT_(name) #name
+        for (auto const& field : l.player) {
+            const std::string_view n = field.name;
+            if (n == "m_position" || n == "m_lastPosition" || n == TEXT(LAST_POSITION)) out.points.push_back({field.at, field.size});
+            else if (n == "m_positionX" || n == "m_unmodifiedPositionX" || n == "m_totalTime" || n == "m_gravityMod" || n == "m_controlsDisabled") out.time.push_back({field.at, field.size});
+            else if (n == "m_positionY" || n == "m_unmodifiedPositionY") out.places.push_back({field.at, field.size});
+            else out.rest.push_back({field.at, field.size});
+        }
+#undef TEXT
+#undef TEXT_
+        return out;
+    }();
+    static thread_local std::vector<uint64_t> block, wa, wb, w1, w2;
+    unpack(f, common(), block); unpack(fa, common(), wa); unpack(fb, common(), wb); unpack(f1, common(), w1); unpack(f2, common(), w2);
+    // What the level itself does to the player at this moment is left to the game.
+    const size_t own = 2 * l.playerWords;
+    if (!std::equal(w1.begin() + own, w1.end(), w2.begin() + own) || !std::equal(wa.begin() + own, wa.end(), wb.begin() + own)) return nullptr;
+    auto at = (char*)block.data(); auto const pa = (char const*)wa.data(), pb = (char const*)wb.data(), p2 = (char const*)w2.data();
+    auto load = [](char const* p) { double v; std::memcpy(&v, p, 8); return v; };
+    Nodes n, na, nb, n2; std::memcpy(&n, at, sizeof n); std::memcpy(&na, pa, sizeof n); std::memcpy(&nb, pb, sizeof n); std::memcpy(&n2, p2, sizeof n);
+    const float before = n.y;
+    for (auto const& p : lists.rest) if (std::memcmp(pa + p.at, pb + p.at, p.size)) std::memcpy(at + p.at, pb + p.at, p.size);
+    for (auto const& p : lists.time) std::memcpy(at + p.at, p2 + p.at, p.size);
+    // Heights: as far from where the player is, or was, as in the other step.
+    for (auto const& p : lists.places) { const double v = y + (load(pb + p.at) - nb.y); std::memcpy(at + p.at, &v, 8); }
+    for (auto const& p : lists.points) {
+        float v; std::memcpy(&v, pb + p.at + 4, 4);
+        const float up = std::fabs(v - nb.y) <= std::fabs(v - na.y) ? y + (v - nb.y) : before + (v - na.y);
+        std::memcpy(at + p.at, p2 + p.at, 4); std::memcpy(at + p.at + 4, &up, 4);
+    }
+    const Nodes old = n;
+    n = nb; n.x = n2.x; n.y = y;
+    if (na.scaleX == nb.scaleX) n.scaleX = old.scaleX;
+    if (na.scaleY == nb.scaleY) n.scaleY = old.scaleY;
+    std::memcpy(at, &n, sizeof n);
+    // The second player only waits.
+    for (auto const& p : lists.time) std::memcpy(at + 8 * l.playerWords + p.at, p2 + 8 * l.playerWords + p.at, p.size);
+    auto shot = std::const_pointer_cast<gdp::Shot>(pack(block, common(), f.extra));
+    auto& out = static_cast<Flight&>(*shot);
+    out.level = f.level; out.presses = fb.presses == fa.presses ? f.presses : std::make_shared<Press const>(Press{tick - m_first, (bool)nb.held, f.presses});
+    return shot;
+}
+
 // The same player at another height: where it is and was, and nothing it remembers of the level.
 gdp::ShotPtr Physics::lifted(gdp::State const& s, float y) const {
     auto const& f = static_cast<Flight const&>(*s.shot);

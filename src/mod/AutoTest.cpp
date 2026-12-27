@@ -1,10 +1,11 @@
 // Runs analyses without anybody at the screen, to try the mod on real levels. Off unless the environment variable
 // GDP_AUTOTEST names a text file with one analysis per line:
 //
-//     level-id  from-percent  to-percent  [seconds | every [states] | regions]
+//     level-id  from-percent  to-percent  [seconds | every [states] | regions [check]]
 //
 // The level is downloaded by the game as usual. With a number of seconds the analysis is stopped after them, as with the button; else it takes as long as it takes.
-// With "regions" only the regions that get through are worked out, see gdp::regions. With "every" all plays are counted instead, see gdp::every, up to so many states at one step. What
+// With "regions" only the regions that get through are worked out, see gdp::regions; "check" asks
+// the game about every range that has been looked up, too. With "every" all plays are counted instead, see gdp::every, up to so many states at one step. What
 // happens is written to the same file name with ".log" added; its last line is "done".
 #include "Session.hpp"
 #include <cstdlib>
@@ -80,7 +81,7 @@ public:
         std::ifstream in(file);
         for (std::string line; std::getline(in, line);) {
             std::istringstream words(line); Task t;
-            if (words >> t.level) { words >> t.from >> t.to; if (std::string what; words >> what) { if (what == "regions") t.every = -1; else if (what == "every") { t.every = 50'000; words >> t.every; } else t.limit = std::atof(what.c_str()); } node->m_tasks.push_back(t); }
+            if (words >> t.level) { words >> t.from >> t.to; if (std::string what; words >> what) { if (what == "regions") { t.every = -1; if (words >> what && what == "check") t.every = -2; } else if (what == "every") { t.every = 50'000; words >> t.every; } else t.limit = std::atof(what.c_str()); } node->m_tasks.push_back(t); }
         }
         node->m_log.open(file + ".log");
         node->say(fmt::format("{} analyses, {}", node->m_tasks.size(), GEODE_GD_VERSION_STRING));
@@ -109,7 +110,7 @@ public:
                 auto const& t = m_tasks.front();
                 if (t.from > 0) s.setStartPercent(layer, s.route(layer), t.from);
                 s.setEnd(t.to);
-                s.every = t.every; gdp::Game::study = t.every > 0;
+                s.every = t.every; gdp::Game::study = t.every > 0 || t.every == -2;
                 std::string error;
                 m_stopped = false; m_phase = Session::Phase::Idle;
                 if (!s.analyze(layer, error)) { say("cannot analyse: " + error); go(State::Leaving); return; }

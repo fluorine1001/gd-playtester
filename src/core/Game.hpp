@@ -32,6 +32,8 @@ struct Shot {
     virtual uint64_t alike() const { return exact(); }
     // The same again without the height, for plays that only differ in it (Region.hpp).
     virtual uint64_t flat() const { return alike(); }
+    // And without how far along it is: what decides how it goes on where nothing can be touched.
+    virtual uint64_t loose() const { return flat(); }
     struct Ahead;
     mutable std::unique_ptr<Ahead> ahead[2];
 };
@@ -64,6 +66,12 @@ public:
     bool closed() const { return m_closed; }
     // The same play at another height; none if more hangs on the height than where the player is. For any thread.
     virtual ShotPtr lifted(State const& s, float y) const { (void)s; (void)y; return nullptr; }
+    // The step of another play, seen at another time and place, taken over: `from` ends up at the height `y`, with what the step from
+    // `a` to `b` has changed. Where it is along the level then, and the time, is what a step from `first` to `then` at this very moment
+    // has come to. None if one of the steps has done anything else.
+    virtual ShotPtr carried(State const& from, State const& a, State const& b, State const& first, State const& then, float y, int tick) const {
+        (void)from; (void)a; (void)b; (void)first; (void)then; (void)y; (void)tick; return nullptr;
+    }
 
     // For the thread of the game: works until `until`, and waits for more to do as long as there is time.
     void serve(std::chrono::steady_clock::time_point until);

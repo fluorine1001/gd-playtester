@@ -598,7 +598,8 @@ void Recording::mark(PlayLayer* layer, int tick, bool down, double perStep) {
     static double cost = 0;                                          // of one, in seconds
     static std::deque<std::weak_ptr<Mark>> all;                      // of the flights that branch off
     const int before = marks.empty() ? from : marks.back()->tick;
-    const int apart = std::clamp(perStep > 0 ? (int)(cost * 3 / perStep) : 0, 96, 960);
+    // Everyone starts from the plain flight.
+    const int apart = !origin ? 96 : std::clamp(perStep > 0 ? (int)(cost * 3 / perStep) : 0, 96, 960);
     const bool ends = tick >= until - 28 && tick <= until - 24;      // it may have to go on from there
     if (tick - before < apart && !ends) return;
     const auto begin = std::chrono::steady_clock::now();

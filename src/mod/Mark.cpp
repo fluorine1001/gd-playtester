@@ -100,6 +100,7 @@ void Mark::load(PlayLayer* l) const {
 #endif
     l->resetLevel();
 #if GEODE_COMP_GD_VERSION < 22090
+    if (current && l->m_currentCheckpoint != current) current->retain(); // whether or not the game counts this one
     l->m_currentCheckpoint = current;
 #endif
     all->removeObject(m_checkpoint);

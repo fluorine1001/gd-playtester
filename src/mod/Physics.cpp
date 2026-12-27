@@ -1,11 +1,14 @@
 #include "Physics.hpp"
 #include "Profile.hpp"
 #include <algorithm>
+#include <array>
 #include <bit>
 #include <cmath>
 #include <cstddef>
 #include <deque>
 #include <set>
+#include <utility>
+#include <xmmintrin.h>
 
 using namespace geode::prelude;
 using gdp::EventKind; using gdp::Kind;
@@ -45,60 +48,83 @@ struct Nodes { float x, y, turnX, turnY, scaleX, scaleY; int held, down; }; // o
 static_assert(sizeof(Nodes) % 8 == 0);
 struct Field { const char* name; int from, size, at; bool real; }; // in the object, and in the block
 
-// Neighbouring members are copied together.
-struct Layout {
-    std::vector<Field> player, own, world;
-    struct Run { int from, size, at; };
-    std::vector<Run> playerRuns, worldRuns;
-    int playerWords = 0, ownWords = 0, worldBytes = 0;
-    int words() const { return 2 * playerWords + ownWords; }
-
-    static std::vector<Run> runs(std::vector<Field> const& fields) {
-        std::vector<Run> out;
-        for (auto const& f : fields) {
-            if (!out.empty() && out.back().from + out.back().size == f.from && out.back().at + out.back().size == f.at) out.back().size += f.size;
-            else out.push_back({f.from, f.size, f.at});
-        }
-        return out;
+// Everything about where a member goes is known when this is compiled, so that copying a player is a straight row of moves.
+struct Run { int from, size, at; };                                  // neighbouring members, copied together
+template <size_t N> struct Fields { std::array<Field, N> all; std::array<Run, N> runs; int count, bytes; };
+template <size_t N> consteval Fields<N> arrange(std::array<Field, N> all, int at, bool apart) {
+    std::sort(all.begin(), all.end(), [](Field const& a, Field const& b) { return a.from < b.from; });
+    Fields<N> out{all, {}, 0, 0};
+    int end = -1;
+    for (auto& f : out.all) {
+        // What is next to each other in the game stays so here.
+        if (apart) at = (at + 7) & ~7; else if (f.from != end) at = (at + 3) & ~3;
+        f.at = at; at += f.size; end = f.from + f.size;
+        auto last = out.count ? &out.runs[out.count - 1] : nullptr;
+        if (last && last->from + last->size == f.from && last->at + last->size == f.at) last->size += f.size;
+        else out.runs[out.count++] = {f.from, f.size, f.at};
     }
-    static int arrange(std::vector<Field>& fields, int at, bool apart) {
-        std::sort(fields.begin(), fields.end(), [](Field const& a, Field const& b) { return a.from < b.from; });
-        int end = -1;
-        for (auto& f : fields) {
-            // What is next to each other in the game stays so here.
-            if (apart) at = (at + 7) & ~7; else if (f.from != end) at = (at + 3) & ~3;
-            f.at = at; at += f.size; end = f.from + f.size;
-        }
-        return (at + 7) & ~7;
-    }
-    Layout() {
-#define OF(type, name) {#name, (int)offsetof(type, name), (int)sizeof(type::name), 0, std::is_floating_point_v<decltype(type::name)>}
-#define PLAYER(name) player.push_back(OF(PlayerObject, name));
-#define BASE(name) player.push_back(OF(GameObject, name));
-#define LINK(name) player.push_back(OF(PlayerObject, name));
-#define WORLD(name) world.push_back(OF(GJGameState, name));
-#define OWN(name) own.push_back(OF(GJGameState, name));
+    out.bytes = (at + 7) & ~7;
+    return out;
+}
+#define OF(type, name) Field{#name, (int)__builtin_offsetof(type, name), (int)sizeof(type::name), 0, std::is_floating_point_v<decltype(type::name)>},
+#define NONE(name)
+#define PLAYER(name) OF(PlayerObject, name)
+#define BASE(name) OF(GameObject, name)
+#define LINK(name) OF(PlayerObject, name)
+#define WORLD NONE
+#define OWN NONE
+constexpr auto kPlayer = arrange(std::to_array<Field>({
 #include "Members.inc"
+}), sizeof(Nodes), false);
 #undef PLAYER
 #undef BASE
 #undef LINK
 #undef WORLD
 #undef OWN
+#define PLAYER NONE
+#define BASE NONE
+#define LINK NONE
+#define WORLD(name) OF(GJGameState, name)
+#define OWN NONE
+constexpr auto kWorld = arrange(std::to_array<Field>({
+#include "Members.inc"
+}), 0, false);
+#undef WORLD
+#undef OWN
+#define WORLD NONE
+#define OWN(name) OF(GJGameState, name)
+constexpr auto kOwn = arrange(std::to_array<Field>({
+#include "Members.inc"
+}), 0, true);
+#undef PLAYER
+#undef BASE
+#undef LINK
+#undef WORLD
+#undef OWN
+#undef NONE
 #undef OF
-        playerWords = arrange(player, sizeof(Nodes), false) / 8;
-        ownWords = arrange(own, 0, true) / 8;
-        worldBytes = arrange(world, 0, false);
-        playerRuns = runs(player); worldRuns = runs(world);
-    }
+constexpr int kPlayerWords = kPlayer.bytes / 8, kWords = 2 * kPlayerWords + kOwn.bytes / 8;
+static_assert((kWords + 63) / 64 <= (int)std::tuple_size_v<decltype(Flight::bits)>);
+
+struct Layout {
+    std::vector<Field> player{kPlayer.all.begin(), kPlayer.all.end()}, own{kOwn.all.begin(), kOwn.all.end()};
+    int playerWords = kPlayerWords;
 };
 Layout const& layout() { static const Layout l; return l; }
 
-template <class Runs> void gather(void const* object, Runs const& runs, void* block) {
-    for (auto const& r : runs) std::memcpy((char*)block + r.at, (char const*)object + r.from, r.size);
+template <auto const& fields> void gather(void const* object, void* block) {
+    [&]<size_t... I>(std::index_sequence<I...>) {
+        (std::memcpy((char*)block + fields.runs[I].at, (char const*)object + fields.runs[I].from, std::integral_constant<int, fields.runs[I].size>::value), ...);
+    }(std::make_index_sequence<fields.count>());
 }
-template <class Runs> void scatter(void* object, Runs const& runs, void const* block) {
-    for (auto const& r : runs) std::memcpy((char*)object + r.from, (char const*)block + r.at, r.size);
+template <auto const& fields> void scatter(void* object, void const* block) {
+    [&]<size_t... I>(std::index_sequence<I...>) {
+        (std::memcpy((char*)object + fields.runs[I].from, (char const*)block + fields.runs[I].at, std::integral_constant<int, fields.runs[I].size>::value), ...);
+    }(std::make_index_sequence<fields.count>());
 }
+
+// Objects are scattered all over the memory, so what a loop is going to need is asked for before it gets there.
+template <class T> void soon(std::vector<T> const& all, size_t i, auto const& what) { if (i + 24 < all.size()) _mm_prefetch(reinterpret_cast<char const*>(what(all[i + 24])), _MM_HINT_T0); }
 
 PlayerObject* playerOf(GJBaseGameLayer* layer, int k) { return k ? layer->m_player2 : layer->m_player1; }
 
@@ -119,15 +145,15 @@ void scaleNode(CCSprite* node, float x, float y) {
 
 void play::readBlock(GJBaseGameLayer* layer, std::vector<uint64_t>& block, bool down) {
     auto const& l = layout();
-    block.assign(l.words(), 0);
+    if ((int)block.size() != kWords) block.assign(kWords, 0); // what is between the members stays 0
     for (int k = 0; k < 2; ++k) {
         auto p = playerOf(layer, k);
         auto at = block.data() + k * l.playerWords;
         const Nodes n{p->getPositionX(), p->getPositionY(), p->getRotationX(), p->getRotationY(), p->getScaleX(), p->getScaleY(), holds(p), down};
         std::memcpy(at, &n, sizeof n);
-        gather(p, l.playerRuns, at);
+        gather<kPlayer>(p, at);
     }
-    for (auto const& f : l.own) std::memcpy((char*)(block.data() + 2 * l.playerWords) + f.at, (char const*)&layer->m_gameState + f.from, f.size);
+    gather<kOwn>(&layer->m_gameState, block.data() + 2 * l.playerWords);
 }
 
 void play::writeBlock(GJBaseGameLayer* layer, std::vector<uint64_t> const& block) {
@@ -137,14 +163,14 @@ void play::writeBlock(GJBaseGameLayer* layer, std::vector<uint64_t> const& block
         auto at = block.data() + k * l.playerWords;
         Nodes n; std::memcpy(&n, at, sizeof n);
         moveNode(p, n.x, n.y); turnNode(p, n.turnX, n.turnY); scaleNode(p, n.scaleX, n.scaleY);
-        scatter(p, l.playerRuns, at);
+        scatter<kPlayer>(p, at);
         if (holds(p) != (bool)n.held) p->m_holdingButtons[1] = n.held;
         p->m_isObjectRectDirty = p->m_isOrientedBoxDirty = true;
     }
-    for (auto const& f : l.own) std::memcpy((char*)&layer->m_gameState + f.from, (char const*)(block.data() + 2 * l.playerWords) + f.at, f.size);
+    scatter<kOwn>(&layer->m_gameState, block.data() + 2 * l.playerWords);
 }
 
-uint64_t play::core(std::vector<uint64_t> const& block, bool height, bool along) {
+std::array<uint64_t, 3> play::cores(std::vector<uint64_t> const& block) {
     // By name, so that those that a version of the game does not have are passed over. The ones of slopes and dashes keep their
     // last values for ever and only count during one.
     static const std::set<std::string_view> always = {"m_position", "m_yVelocity", "m_isOnGround", "m_isOnGround2", "m_isUpsideDown", "m_isShip", "m_isBird", "m_isBall", "m_isDart",
@@ -157,10 +183,14 @@ uint64_t play::core(std::vector<uint64_t> const& block, bool height, bool along)
     static const std::set<std::string_view> slopes = {"m_yVelocityBeforeSlope", "m_slopeStartTime", "m_slopeAngle", "m_slopeAngleRadians", "m_currentSlope", "m_currentSlope2", "m_slopeVelocity",
         "m_currentSlopeYVelocity", "m_maybeUpsideDownSlope", "m_isCurrentSlopeTop", "m_slopeFlipGravityRelated"};
     static const std::set<std::string_view> dashes = {"m_dashX", "m_dashY", "m_dashAngle", "m_dashStartTime", "m_dashRing"};
-    struct Part { int at, size; bool real, place = false; };
+    struct Part { int at; uint64_t mask, flat, loose; };
     static const auto chosen = [](std::vector<Field> const& fields, std::set<std::string_view> const& names) {
         std::vector<Part> out;
-        for (auto const& f : fields) if (names.contains(f.name)) for (int k = 0; k < f.size; k += 8) out.push_back({f.at + k, std::min(8, f.size - k), f.real, std::string_view(f.name) == "m_position"});
+        for (auto const& f : fields) if (names.contains(f.name)) for (int k = 0; k < f.size; k += 8) {
+            const uint64_t mask = ~0ull >> (64 - 8 * std::min(8, f.size - k));
+            const bool place = std::string_view(f.name) == "m_position";
+            out.push_back({f.at + k, mask, place ? mask & 0xFFFFFFFFu : mask, place ? 0 : mask});
+        }
         return out;
     };
     auto const& l = layout();
@@ -168,22 +198,24 @@ uint64_t play::core(std::vector<uint64_t> const& block, bool height, bool along)
     static const auto flag = [&](std::string_view name) { for (auto const& f : l.player) if (f.name == name) return f.at; return -1; };
     static const int onSlope = flag("m_isOnSlope"), wasOnSlope = flag("m_wasOnSlope"), dashing = flag("m_isDashing");
     static const int dual = [&] { for (auto const& f : l.own) if (std::string_view(f.name) == "m_isDualMode") return f.at; return -1; }();
-    uint64_t h = 0;
+    // All at once: with the place, without the height, and without the place at all.
+    uint64_t h = 0, g = 0, e = 0;
+    auto mix = [](uint64_t& h, uint64_t v) { h ^= v + 0x9E3779B97F4A7C15ull + (h << 6) + (h >> 2); h = (h ^ h >> 32) * 0xff51afd7ed558ccdull; h ^= h >> 29; };
     auto add = [&](char const* from, std::vector<Part> const& parts) {
-        for (auto const& p : parts) { uint64_t v = 0; std::memcpy(&v, from + p.at, p.size); if (p.place) v &= (height ? ~0ull : 0xFFFFFFFFull) & (along ? ~0ull : ~0xFFFFFFFFull); h ^= v + 0x9E3779B97F4A7C15ull + (h << 6) + (h >> 2); h = (h ^ h >> 32) * 0xff51afd7ed558ccdull; h ^= h >> 29; }
+        for (auto const& p : parts) { uint64_t v; std::memcpy(&v, from + p.at, 8); mix(h, v & p.mask); mix(g, v & p.flat); mix(e, v & p.loose); } // the players come first, so there is always something behind
     };
     auto const base = (char const*)(block.data() + 2 * l.playerWords);
     add(base, own);
     for (int k = 0; k < (dual >= 0 && base[dual] ? 2 : 1); ++k) {
         auto const from = (char const*)(block.data() + k * l.playerWords);
         Nodes n; std::memcpy(&n, from, sizeof n);
-        const float x[2] = {along ? n.x : 0, height ? n.y : 0}; uint64_t v; std::memcpy(&v, x, 8);
-        h = (h ^ v) * 0xff51afd7ed558ccdull; h ^= h >> 31; h += n.held;
+        auto place = [&](uint64_t& h, float along, float up) { const float x[2] = {along, up}; uint64_t v; std::memcpy(&v, x, 8); h = (h ^ v) * 0xff51afd7ed558ccdull; h ^= h >> 31; h += n.held; };
+        place(h, n.x, n.y); place(g, n.x, 0); place(e, 0, 0);
         add(from, some);
         if ((onSlope >= 0 && from[onSlope]) || (wasOnSlope >= 0 && from[wasOnSlope])) add(from, slope);
         if (dashing >= 0 && from[dashing]) add(from, dash);
     }
-    return h;
+    return {h, g, e};
 }
 
 void play::readExtra(GJBaseGameLayer* layer, Extra& e) {
@@ -259,13 +291,21 @@ CCPoint movement(PlayerObject* p) {
 
 gdp::ShotPtr pack(std::vector<uint64_t> const& block, std::vector<uint64_t> const& common, std::shared_ptr<Extra const> extra) {
     auto f = std::make_shared<Flight>();
-    f->bits.assign((block.size() + 63) / 64, 0);
-    size_t n = 0;
-    for (size_t i = 0; i < block.size(); ++i) if (block[i] != common[i]) { f->bits[i / 64] |= 1ull << (i % 64); ++n; }
-    f->words.reserve(n);
-    for (size_t i = 0; i < block.size(); ++i) if (block[i] != common[i]) f->words.push_back(block[i]);
+    // Most of it is the same: eight words are looked at together.
+    std::array<uint64_t, kWords> words; size_t n = 0;
+    uint64_t const *mine = block.data(), *theirs = common.data();
+    auto one = [&](int i) { if (mine[i] != theirs[i]) { f->bits[i / 64] |= 1ull << (i % 64); words[n++] = mine[i]; } };
+    int i = 0;
+    for (; i + 8 <= kWords; i += 8) {
+        uint64_t any = 0;
+        for (int k = 0; k < 8; ++k) any |= mine[i + k] ^ theirs[i + k];
+        if (any) for (int k = 0; k < 8; ++k) one(i + k);
+    }
+    for (; i < kWords; ++i) one(i);
+    f->words.assign(words.begin(), words.begin() + n);
     if (extra) for (size_t i = 1; i < extra->led.size(); i += 2) f->led = (f->led ^ (uint64_t)(int64_t)std::floor(extra->led[i] / 2)) * 0x9E3779B97F4A7C15ull + 1;
-    f->core = play::core(block); f->still = play::core(block, false); f->free = play::core(block, false, false);
+    const auto cores = play::cores(block);
+    f->core = cores[0]; f->still = cores[1]; f->free = cores[2];
     f->extra = std::move(extra);
     return f;
 }
@@ -321,7 +361,7 @@ uint64_t Flight::course(int tick) const {
 uint64_t Flight::exact() const {
     uint64_t h = (uint64_t)(uintptr_t)level.get();
     auto add = [&](uint64_t v) { h ^= v + 0x9E3779B97F4A7C15ull + (h << 6) + (h >> 2); h = (h ^ h >> 32) * 0xff51afd7ed558ccdull; h ^= h >> 29; };
-    for (uint64_t v : bits) add(v);
+    for (int i = 0; i < (kWords + 63) / 64; ++i) add(bits[i]);
     for (uint64_t v : words) add(v);
     if (extra) {
         auto list = [&](auto const& all) { add(all.size()); for (auto const& v : all) add(std::bit_cast<uint64_t>((double)v)); };
@@ -531,8 +571,8 @@ void Recording::phase(PlayLayer* layer, float inner) {
     s->seen = true; s->inner = inner;
     if (!m_led.empty()) shifted(s->shifts, (int)s->leads.size());
     auto const& l = layout();
-    s->world = std::make_shared<std::vector<uint8_t>>(l.worldBytes);
-    gather(&layer->m_gameState, l.worldRuns, s->world->data());
+    s->world = std::make_shared<std::vector<uint8_t>>(kWorld.bytes);
+    gather<kWorld>(&layer->m_gameState, s->world->data());
     s->ground[0] = layer->m_groundLayer ? layer->m_groundLayer->getPositionY() : 0;
     s->ground[1] = layer->m_groundLayer2 ? layer->m_groundLayer2->getPositionY() : 0;
     if (!m_after.empty()) for (size_t i = 0; i < l.own.size(); ++i) {
@@ -931,17 +971,23 @@ void Physics::open() {
     if (l->m_groundLayer) b.ground[0] = l->m_groundLayer->getPosition();
     if (l->m_groundLayer2) b.ground[1] = l->m_groundLayer2->getPosition();
     b.held.clear(); b.held.reserve(m_all.size());
-    for (auto o : m_all) { b.held.push_back(o->m_uReference); o->m_uReference += kHeld; }
+    auto count = [](GameObject* o) { return &o->m_uReference; };
+    for (size_t i = 0; i < m_all.size(); ++i) { soon(m_all, i, count); auto o = m_all[i]; b.held.push_back(o->m_uReference); o->m_uReference += kHeld; }
     readBlock(l, b.block, false); readExtra(l, b.extra);
     if (!b.state) b.state = std::make_unique<GJGameState>(l->m_gameState); else *b.state = l->m_gameState;
     b.spent.clear();
-    for (auto e : m_usable) {
+    for (size_t i = 0; i < m_usable.size(); ++i) {
+        soon(m_usable, i, [](EnhancedGameObject* e) { return &e->m_activatedByPlayer1; });
+        auto e = m_usable[i];
         b.spent.push_back((e->m_activatedByPlayer1 ? 1 : 0) | (e->m_activatedByPlayer2 ? 2 : 0));
         e->m_activatedByPlayer1 = e->m_activatedByPlayer2 = false;
     }
     // The last flight may have broken something.
     b.gone.clear();
-    for (auto [o, gone] : m_still) if ((o->m_isDisabled || o->m_isDisabled2) != gone) {
+    for (size_t i = 0; i < m_still.size(); ++i) {
+        soon(m_still, i, [](auto const& s) { return &s.first->m_isDisabled; });
+        auto [o, gone] = m_still[i];
+        if ((o->m_isDisabled || o->m_isDisabled2) == gone) continue;
         b.gone.push_back({o, (o->m_isDisabled ? 1 : 0) | (o->m_isDisabled2 ? 2 : 0)});
         o->m_isDisabled = o->m_isDisabled2 = gone;
     }
@@ -976,11 +1022,12 @@ void Physics::shut() {
         auto p = playerOf(l, k);
         for (auto log : {p->m_collisionLogTop, p->m_collisionLogBottom, p->m_collisionLogLeft, p->m_collisionLogRight}) if (log) log->removeAllObjects();
     }
-    for (size_t i = 0; i < m_usable.size(); ++i) { m_usable[i]->m_activatedByPlayer1 = b.spent[i] & 1; m_usable[i]->m_activatedByPlayer2 = b.spent[i] & 2; }
+    for (size_t i = 0; i < m_usable.size(); ++i) { soon(m_usable, i, [](EnhancedGameObject* e) { return &e->m_activatedByPlayer1; }); m_usable[i]->m_activatedByPlayer1 = b.spent[i] & 1; m_usable[i]->m_activatedByPlayer2 = b.spent[i] & 2; }
     if (l->m_groundLayer) l->m_groundLayer->setPosition(b.ground[0]);
     if (l->m_groundLayer2) l->m_groundLayer2->setPosition(b.ground[1]);
     // Pointers have been copied without counting them. Whatever else holds an object by now still counts.
     for (size_t i = 0; i < m_all.size(); ++i) {
+        soon(m_all, i, [](GameObject* o) { return &o->m_uReference; });
         const unsigned now = m_all[i]->m_uReference, more = now > kHeld ? now - kHeld : 0;
         m_all[i]->m_uReference = std::max(b.held[i], more);
     }
@@ -1157,7 +1204,7 @@ void Physics::lead(int tick) {
 
 void Physics::setWorld(int tick) {
     auto const& r = at(tick);
-    scatter(&m_layer->m_gameState, layout().worldRuns, r.world->data());
+    scatter<kWorld>(&m_layer->m_gameState, r.world->data());
     if (m_layer->m_groundLayer && m_layer->m_groundLayer->getPositionY() != r.ground[0]) m_layer->m_groundLayer->setPositionY(r.ground[0]);
     if (m_layer->m_groundLayer2 && m_layer->m_groundLayer2->getPositionY() != r.ground[1]) m_layer->m_groundLayer2->setPositionY(r.ground[1]);
 }

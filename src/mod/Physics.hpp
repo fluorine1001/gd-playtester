@@ -43,7 +43,7 @@ struct Flight : gdp::Shot {
         bool operator==(Extra const&) const = default;
         bool empty() const { return *this == Extra{}; }
     };
-    std::vector<uint64_t> bits, words;                               // which words differ, and what they are
+    std::array<uint64_t, 12> bits{}; std::vector<uint64_t> words;     // which words differ, and what they are
     std::shared_ptr<Extra const> extra; uint64_t led = 0;            // and roughly where the things are that it takes along
     uint64_t core = 0;                                               // of what decides how the play goes on, see `alike`
     uint64_t still = 0, free = 0;                                    // the same without the height, and without the place at all
@@ -55,7 +55,7 @@ struct Flight : gdp::Shot {
 namespace play {
 void readBlock(GJBaseGameLayer* layer, std::vector<uint64_t>& block, bool down);
 void writeBlock(GJBaseGameLayer* layer, std::vector<uint64_t> const& block);
-uint64_t core(std::vector<uint64_t> const& block, bool height = true, bool along = true);                   // hash of the members that decide how the play goes on
+std::array<uint64_t, 3> cores(std::vector<uint64_t> const& block);   // hashes of the members that decide how the play goes on: all, without the height, without the place at all
 void readExtra(GJBaseGameLayer* layer, Flight::Extra& e);            // what is touched; not what has been used up
 void writeExtra(GJBaseGameLayer* layer, Flight::Extra const& e);
 void keep(GJBaseGameLayer* layer);                                   // objects the players point to stay, however the game counts them

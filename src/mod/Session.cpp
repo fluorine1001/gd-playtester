@@ -1048,7 +1048,7 @@ void Session::searchFrame(PlayLayer* layer, std::function<void()> const& run) {
     using Clock = std::chrono::steady_clock;
     if (m_waiting || !m_job || !m_job->game) return;
     FMODAudioEngine::sharedEngine()->pauseAllMusic(true);
-    const auto until = Clock::now() + std::chrono::milliseconds(28); // some 30 pictures per second are left
+    const auto until = Clock::now() + std::chrono::milliseconds(90); // every picture costs time that the search could use: ten per second are enough
     while (phase == Phase::Searching && !m_job->done && Clock::now() < until) {
         if (m_flying) {
             const int before = m_tick;

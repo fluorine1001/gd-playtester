@@ -373,7 +373,8 @@ void Session::release(PlayLayer* layer) {
 
 void Session::finish(PlayLayer* layer) {
     release(layer);
-    if (phase != Phase::Searching) phase = Phase::Idle;
+    Recording::active = nullptr;
+    if (phase != Phase::Searching) { phase = Phase::Idle; mark(false); }
     m_waiting = true;
     queueInMainThread([] {
         Session::get().m_waiting = false;

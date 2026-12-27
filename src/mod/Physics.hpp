@@ -44,7 +44,7 @@ struct Flight : gdp::Shot {
         bool operator==(Extra const&) const = default;
         bool empty() const { return *this == Extra{}; }
     };
-    std::vector<uint64_t> bits, words;                               // which words differ, and what they are
+    std::array<uint64_t, 12> bits{}; std::vector<uint64_t> words;     // which words differ, and what they are
     std::shared_ptr<Extra const> extra; uint64_t led = 0;            // and roughly where the things are that it takes along
     uint64_t core = 0;                                               // of what decides how the play goes on, see `alike`
     uint64_t free = 0;                                               // the same without the place
@@ -56,7 +56,7 @@ struct Flight : gdp::Shot {
 namespace play {
 void readBlock(GJBaseGameLayer* layer, std::vector<uint64_t>& block, bool down);
 void writeBlock(GJBaseGameLayer* layer, std::vector<uint64_t> const& block);
-uint64_t core(std::vector<uint64_t> const& block, bool place = true);                   // hash of the members that decide how the play goes on
+std::array<uint64_t, 2> cores(std::vector<uint64_t> const& block);   // hashes of the members that decide how the play goes on: all, and without the place
 void readExtra(GJBaseGameLayer* layer, Flight::Extra& e);            // what is touched; not what has been used up
 void writeExtra(GJBaseGameLayer* layer, Flight::Extra const& e);
 void keep(GJBaseGameLayer* layer);                                   // objects the players point to stay, however the game counts them
@@ -277,5 +277,6 @@ private:
         std::vector<char> spent; std::vector<std::pair<GameObject*, int>> gone; std::vector<unsigned> held; cocos2d::CCPoint ground[2]; bool performance, visible[2]; gdp::Mode mode[2]; bool mini[2];
     } m_before;
     std::string m_report; int m_wrong = 0, m_compared = 0, m_cut = 0, m_flights = 0, m_marked = 0, m_longer = 0, m_repeated = 0, m_unlike = 0, m_worlds = 0; bool m_faulty = false; long long m_flownSteps = 0; double m_loadTime = 0, m_placeTime = 0, m_playerTime = 0, m_storeTime = 0, m_placed = 0, m_parts[4] = {}; int m_timed = 0; bool m_timing = false; double m_checkTime = 0, m_flightTime = 0;
+    double m_openTime = 0, m_shutTime = 0; int m_turns = 0; std::chrono::steady_clock::time_point m_began; // of `serveFor`
     std::map<std::string, int> m_others;
 };

@@ -96,6 +96,7 @@ public:
     long long steps() const { return m_steps; }
     long long looked() const { return m_looked; }          // steps taken from an atlas
     double busy() const { return m_seconds; }              // spent on them
+    double idle() const { return m_idle; }                 // spent on waiting for something to do
 
 protected:
     // What the game shows after a step.
@@ -127,7 +128,7 @@ private:
     void note(State const& before, State const& after, bool button, Seen const& seen);
     std::deque<std::weak_ptr<Shot const>> m_stored;        // where steps are remembered, the oldest first
     int m_at = 0; bool m_stuck = false;
-    std::atomic<long long> m_steps{0}, m_looked{0}; double m_seconds = 0;
+    std::atomic<long long> m_steps{0}, m_looked{0}; double m_seconds = 0, m_idle = 0;
     friend struct Shot;
     static inline std::mutex m_known[64];
     static std::mutex& known(Shot const* s) { return m_known[(reinterpret_cast<uintptr_t>(s) >> 6) % 64]; }

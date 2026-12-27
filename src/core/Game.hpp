@@ -1,0 +1,83 @@
+// The game's own physics, for the search to go on with.
+//
+// Simulator only imitates the game, and among millions of tried states even the smallest difference is found and
+// made use of. So where a Game is there, it decides what a step leads to: the mod restores a real player, runs the
+// game's own functions for one step and keeps the result. The rest of the search does not have to know.
+//
+// The game can only be used on its own thread. Other threads hand in what they want to try and wait, while the
+// game's thread works through all of it in `serve`. tests/native.cpp has a Game without the game.
+#pragma once
+#include "Sim.hpp"
+#include <atomic>
+#include <chrono>
+#include <condition_variable>
+#include <functional>
+#include <memory>
+#include <mutex>
+
+namespace gdp {
+
+// A player as the game keeps it. What has been tried from here before is remembered.
+struct Shot {
+    virtual ~Shot();
+    struct Ahead;
+    mutable std::unique_ptr<Ahead> ahead[2];
+};
+
+struct Shot::Ahead {
+    State s; StepInfo info;
+    static inline std::atomic<int> count{0};
+    Ahead(State const& s, StepInfo const& info) : s(s), info(info) { ++count; }
+    ~Ahead() { --count; }
+};
+
+class Game {
+public:
+    // `State::shot` says where to go on; `s` ends up `steps` later, or where the player dies. Only the state after the
+    // last step can be gone on from, or every one with `all`.
+    struct Try { State* s; bool button; int tick, steps; bool all = false; };
+    // Called on the thread of the game after every step, also a deadly one; false ends this try: (which one, step
+    // within it, what happened).
+    using After = std::function<bool(size_t, int, StepInfo const&)>;
+
+    explicit Game(Simulator const& like) : m_like(like) { m_like.game = nullptr; m_like.clickCost = 0; }
+    virtual ~Game() = default;
+
+    // For other threads. After `close` nothing moves any more: every play counts as over.
+    void fly(Try* tries, size_t count, After const& after);
+    void step(State& s, bool button, int tick, StepInfo& info); // clicks are not counted here
+    void close();
+    bool closed() const { return m_closed; }
+
+    // For the thread of the game: works until `until`, and waits for more to do as long as there is time.
+    void serve(std::chrono::steady_clock::time_point until);
+    long long steps() const { return m_steps; }
+    double busy() const { return m_seconds; }              // spent on them
+
+protected:
+    // What the game shows after a step.
+    struct Seen {
+        Player p1, p2; bool dual = false, dead = false; int killer = 0;
+        std::array<Event, 8> events; int count = 0;        // as in StepInfo; a jump is an event, too
+        void add(EventKind k, int id) { if (count < (int)events.size()) events[count++] = {k, id}; }
+    };
+    // Goes one step on from `s.shot`, or from the player as it is if that is `live()`. With `keep`, the result has to
+    // last: it is stored as a new shot. Without it, the next call goes on from it.
+    virtual ShotPtr advance(State const& s, bool button, int tick, bool keep, Seen& seen) = 0;
+    virtual bool moving() const { return false; }          // going from one step to another takes time
+    static ShotPtr const& live();
+
+private:
+    struct Work { Try* tries; size_t count, next = 0, over = 0; int stage = 0; After const* after; std::vector<char> ended; std::atomic<bool> done{false}; };
+    void single(State& s, bool button, int tick, bool keep, StepInfo& info);
+    bool piece(Work& w);                                   // does a little of it; true when it is done
+    Simulator m_like;                                      // keeps track of what the game does not show
+    std::mutex m_mutex, m_known[64]; std::condition_variable m_asked;
+    std::vector<Work*> m_works; std::atomic<int> m_waiting{0}; std::atomic<bool> m_closed{false};
+    std::weak_ptr<Shot const> m_first;                     // most of what is remembered hangs on this one
+    int m_at = 0;
+    std::atomic<long long> m_steps{0}; double m_seconds = 0;
+    std::mutex& known(Shot const* s) { return m_known[(reinterpret_cast<uintptr_t>(s) >> 6) % 64]; }
+};
+
+} // namespace gdp

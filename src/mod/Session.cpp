@@ -973,6 +973,8 @@ void Session::startSearch() {
     job->rating.passRate = Mod::get()->getSettingValue<int64_t>("pass-rate") / 100.0;
     job->rating.nerve = -std::log(1 - Mod::get()->getSettingValue<double>("nerves") / 100) / 60;
     job->clickCost = (int)std::ceil((double)gdp::kTps / Mod::get()->getSettingValue<int64_t>("max-cps"));
+    if (cps) job->clickCost = cps < 0 ? 0 : (int)std::ceil((double)gdp::kTps / cps);
+    job->options.look = look;
     phase = Phase::Searching;
     // Not in the middle of a step.
     queueInMainThread([job] {
@@ -992,6 +994,58 @@ void Session::startSearch() {
         s.phase = Phase::Idle;
         s.finish(layer);
     });
+}
+
+std::string Session::around(PlayLayer* layer, int tick, float x, float y) const {
+    std::string out;
+    std::set<int> groups;
+    auto known = [&](GameObject* o) -> std::string { // where it was in the plain flight
+        if (!m_job || !m_job->plain) return "";
+        for (auto const& t : m_job->plain->things) if (t.object == o) {
+            std::string text; Recording::Place const* now = nullptr;
+            for (auto const& [from, p] : *t.places) { if (from <= tick || !now) now = &p; }
+            if (now) text = fmt::format(" | plain flight: {} places, at step {} at {:.2f} {:.2f}, off {}, gone {}", t.places->size(), tick, now->x, now->y, now->off, now->gone);
+            bool off = false; int said = 0;
+            for (auto const& [from, p] : *t.places) { if (p.off != off && said++ < 8) text += fmt::format(", {} from step {}", p.off ? "off" : "on", from); off = p.off; }
+            return text;
+        }
+        return " | does not move";
+    };
+    auto line = [&](GameObject* o) {
+        auto const& r = o->getObjectRect();
+        const bool simulated = m_job && std::any_of(m_job->world.objects.begin(), m_job->world.objects.end(), [&](gdp::Object const& w) { return w.uid == o->m_uniqueID; });
+        out += fmt::format("object {} id {} type {} at {:.2f} {:.2f}, box {:.2f} {:.2f} {:.2f} {:.2f}, radius {:.2f}, no touch {}, off {}, gone {}, known {}", o->m_uniqueID, o->m_objectID, (int)o->m_objectType, o->m_positionX, o->m_positionY,
+            r.getMinX(), r.getMinY(), r.getMaxX(), r.getMaxY(), o->m_objectRadius, o->m_isNoTouch, o->m_isGroupDisabled, o->m_isDisabled || o->m_isDisabled2, simulated) + known(o) + " | " + std::string(o->getSaveString(layer)) + "\n";
+    };
+    int count = 0;
+    for (auto o : CCArrayExt<GameObject*>(layer->m_objects)) {
+        if (!o || o->m_objectType == GameObjectType::Decoration || o->m_objectType == GameObjectType::Modifier) continue;
+        auto const& r = o->getObjectRect();
+        if (r.getMaxX() < x - 60 || r.getMinX() > x + 180 || r.getMaxY() < y - 120 || r.getMinY() > y + 120 || ++count > 150) continue;
+        line(o);
+        if (o->m_groups) for (int i = 0; i < o->m_groupCount; ++i) groups.insert((*o->m_groups)[i]);
+    }
+    out += "groups there:"; for (int g : groups) out += fmt::format(" {}", g);
+    // Whatever mentions one of these groups, in any of its values: which one means what is easier to see in the text than here.
+    out += "\ntriggers with one of these numbers, and all in front of it that spawn, toggle or move:\n";
+    count = 0;
+    for (auto o : CCArrayExt<GameObject*>(layer->m_objects)) {
+        auto e = o && o->m_objectType == GameObjectType::Modifier ? typeinfo_cast<EffectGameObject*>(o) : nullptr;
+        if (!e || Physics::onlyLooks(o->m_objectID)) continue;
+        const auto text = std::string(o->getSaveString(layer));
+        std::vector<std::string> parts(1);
+        for (char c : text) if (c == ',') parts.emplace_back(); else parts.back() += c;
+        bool named = false;
+        for (size_t i = 0; i + 1 < parts.size(); i += 2) {
+            if (parts[i] == "1" || parts[i] == "2" || parts[i] == "3" || parts[i] == "155" || parts[i] == "20" || parts[i] == "61" || parts[i] == "21" || parts[i] == "24" || parts[i] == "25") continue; // kind, place, layers
+            std::string number;
+            for (char c : parts[i + 1] + ".") { if (c != '.') { number += c; continue; } if (number.size() < 6 && !number.empty() && std::all_of(number.begin(), number.end(), [](char d) { return d >= '0' && d <= '9'; })) named |= groups.contains(std::stoi(number)); number.clear(); }
+        }
+        const bool close = std::fabs((float)o->m_positionX - x) < 1200;
+        if ((!named && !close) || ++count > 400) continue;
+        out += fmt::format("trigger {} id {} at {:.1f} {:.1f}, target {}, touch {}, spawn {}{} | ", o->m_uniqueID, o->m_objectID, o->m_positionX, o->m_positionY, e->m_targetGroupID, e->m_isTouchTriggered, e->m_isSpawnTriggered, named ? ", NAMES ONE" : "") + text + "\n";
+    }
+    return out;
 }
 
 bool Session::takeOver() {

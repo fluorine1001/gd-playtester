@@ -36,6 +36,7 @@ struct ReachOptions {
     size_t memory = size_t(1000) << 20;      // bytes, roughly
     float further = 0;                       // better if the play survives this distance after the end, too
     SearchLive* live = nullptr;
+    double look = 0;                         // for tests: stop after so many seconds, and tell where the plays have come to
     long long tries = 0;                     // for a guess that may stay open: stop after so many states; 0 = never
 };
 struct ReachResult {
@@ -49,6 +50,7 @@ struct ReachResult {
     int relieved = 0;                // how often memory ran out
     int blocker = 0;                 // uid of what ends most tries at the furthest point
     double seconds = 0;
+    std::string course;              // with `look`
 };
 ReachResult reach(Simulator const& sim, Section const& section, ReachOptions const& options = {},
                   std::atomic<bool> const* cancel = nullptr, std::function<void(float)> const& progress = {});

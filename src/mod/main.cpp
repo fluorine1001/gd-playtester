@@ -110,6 +110,18 @@ class $modify(PlaytesterGame, GJBaseGameLayer) {
     }
     void playerTouchedTrigger(PlayerObject* player, EffectGameObject* object) {
         if (Session::get().holdsBack(object)) return;
+        if (Physics::active) {
+            // The game keeps a list of what has gone off in this attempt. Here every play has its own: the marks at the objects.
+            const bool second = player == m_player2;
+            if (!object->m_isMultiActivate && (second ? object->m_activatedByPlayer2 : object->m_activatedByPlayer1)) return;
+            m_effectManager->removeTriggeredID(object->m_uniqueID, player->m_uniqueID);
+            if (Physics::mayTrigger(object)) {
+                GJBaseGameLayer::playerTouchedTrigger(player, object);
+                (second ? object->m_activatedByPlayer2 : object->m_activatedByPlayer1) = true;
+                Physics::active->used(object, player);
+                return;
+            }
+        }
         if (!Physics::mayTrigger(object)) {
             if (Physics::active) { // only noted: the level is played by the flight that is made for it
                 if (!this->canBeActivatedByPlayer(player, object)) return;

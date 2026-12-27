@@ -7,7 +7,7 @@
 #include "../src/core/Region.hpp"
 
 int main() {
-    for (Mode mode : {Mode::Cube, Mode::Ball}) for (float shift : {0.f, 13.f, 26.f}) {
+    for (Mode mode : {Mode::Cube, Mode::Ball, Mode::Wave}) for (float shift : {0.f, 13.f, 26.f}) {
         Section section; World world = layout(mode, section);
         for (auto& o : world.objects) if (o.kind == Kind::Hazard && o.x > 700) o.y += shift;
         world.build();

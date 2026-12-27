@@ -1,8 +1,6 @@
 name: Build
-on:
+on: # only by hand, builds are limited
   workflow_dispatch:
-  push:
-    branches: ["**"]
 jobs:
   tests:
     runs-on: ubuntu-latest

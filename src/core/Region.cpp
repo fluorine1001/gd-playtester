@@ -1,5 +1,6 @@
 #include "Region.hpp"
 #include "Game.hpp"
+#include "Crew.hpp"
 #include <algorithm>
 #include <bit>
 #include <chrono>
@@ -244,6 +245,7 @@ class Search {
     struct Job { int from; bool button; Range at; std::vector<Sample> samples, more; int touch = 2; uint64_t key = 0; bool done = false; std::vector<End> ends; float by = 0; };
     struct Ask { int from; bool button; float y; int to = kDead; float at = 0; Job* job = nullptr; int info = 0, held = -1; };
     std::vector<Ask> m_asks;
+    Crew m_crew{std::min(3, spareCores())};
 
     static uint64_t keyOf(State const& s, uint64_t loose, uint64_t behind, uint64_t course) {
         uint64_t h = mix(bits(s.p1.x), (uint64_t)s.p1.button | (uint64_t)s.turns << 8);
@@ -278,7 +280,11 @@ class Search {
     }
     int settle(State&& s, int tick) {
         const uint64_t loose = s.shot->loose(), behind = s.shot->behind();
-        const auto [at, fresh] = place(keyOf(s, loose, behind, s.shot->course(tick)), tick);
+        const uint64_t key = keyOf(s, loose, behind, s.shot->course(tick));
+        return settle(std::move(s), loose, behind, key, tick);
+    }
+    int settle(State&& s, uint64_t loose, uint64_t behind, uint64_t key, int tick) {
+        const auto [at, fresh] = place(key, tick);
         if (fresh) { auto& m = m_next[at]; m.clicks = !s.p1.button; m.loose = loose; m.behind = behind; m.origin = s.shot; m.state = std::move(s); }
         return at;
     }
@@ -304,45 +310,68 @@ class Search {
     }
     bool stopped() const { return m_cancel && *m_cancel; }
 
-    // Every question goes to the game, many at once.
-    bool ask(int tick) {
-        constexpr int kMany = 256;
-        State states[kMany]; Game::Try tries[kMany]; StepInfo infos[kMany]; ShotPtr shots[kMany]; int which[kMany];
-        for (size_t first = 0; first < m_asks.size() && !stopped(); first += kMany) {
-            const int count = (int)std::min<size_t>(kMany, m_asks.size() - first); int n = 0;
-            for (int i = 0; i < count; ++i) {
-                Ask const& a = m_asks[first + i];
-                State const& from = m_now[a.from].state;
-                State& s = states[i];
-                s = from; if (m_now[a.from].lined) put(s, m_now[a.from].line.to(a.y)); else s.p1.y = a.y;
-                s.shot = shotOf(m_now[a.from], a.y);
-                if (!s.shot) { r.why = "something here depends on the height itself"; return false; }
-                shots[i] = s.shot;
+    // Every question goes to the game, many at once. Several threads make them ready and read the answers, so that the game always has
+    // something to do; what the answers mean is then settled in order, so that the result does not depend on which came first.
+    struct Answer { State state; ShotPtr from; StepInfo info; uint64_t loose = 0, behind = 0, key = 0; bool asked = false, odd = false; };
+    std::vector<Answer> m_answers;
+    void fetch(size_t first, int from, int to, int tick) {
+        constexpr int kMany = 128;
+        Game::Try tries[kMany]; int which[kMany];
+        for (; from < to && !stopped(); from += kMany) {
+            int n = 0;
+            for (int i = from; i < std::min(from + kMany, to); ++i) {
+                Ask const& a = m_asks[first + i]; Manner const& m = m_now[a.from]; Answer& w = m_answers[i];
+                w.asked = w.odd = false;
+                State& s = w.state;
+                s = m.state; if (m.lined) put(s, m.line.to(a.y)); else s.p1.y = a.y;
+                s.shot = shotOf(m, a.y);
+                if (!s.shot) { w.odd = true; continue; }
+                w.from = s.shot;
                 bool button = a.button;
                 if (!m_sim.press(s, button, tick)) continue;
                 which[n] = i; tries[n++] = {&s, button, tick, 1, true};
             }
-            m_sim.game->fly(tries, n, [&](size_t k, int, StepInfo const& info) { infos[k] = info; return true; });
-            r.asked += n;
+            m_sim.game->fly(tries, n, [&](size_t k, int, StepInfo const& info) { m_answers[which[k]].info = info; return true; });
+            if (stopped()) return;
             for (int k = 0; k < n; ++k) {
-                Ask& a = m_asks[first + which[k]]; State& s = states[which[k]];
-                a.info = infoOf(infos[k]); a.at = s.p1.y;
+                Answer& w = m_answers[which[k]]; State const& s = w.state;
+                w.asked = true;
+                if (s.dead()) continue;
+                w.loose = s.shot->loose(); w.behind = s.shot->behind();
+                w.key = m_now[m_asks[first + which[k]].from].lined || !plain(s) ? kindOf(s, tick + 1) : keyOf(s, w.loose, w.behind, s.shot->course(tick + 1));
+            }
+        }
+    }
+    bool ask(int tick) {
+        constexpr size_t kMost = 4096;
+        for (size_t first = 0; first < m_asks.size() && !stopped(); first += kMost) {
+            const int count = (int)std::min(kMost, m_asks.size() - first);
+            if (m_answers.size() < (size_t)count) m_answers.resize(count);
+            m_crew.run(count, 48, [&](int from, int to) { fetch(first, from, to, tick); });
+            if (stopped()) return false;
+            for (int k = 0; k < count; ++k) {
+                Answer& w = m_answers[k];
+                if (w.odd) { r.why = "something here depends on the height itself"; return false; }
+                if (!w.asked) continue;
+                ++r.asked;
+                Ask& a = m_asks[first + k]; State& s = w.state;
+                a.info = infoOf(w.info); a.at = s.p1.y;
                 if (s.dead()) continue;
                 s.p1.strain = s.p1.wait = 0;
                 if (m_now[a.from].lined || !plain(s)) {
-                    a.to = kLoose + m_kinds.try_emplace(kindOf(s, tick + 1), (int)m_kinds.size()).first->second;
+                    a.to = kLoose + m_kinds.try_emplace(w.key, (int)m_kinds.size()).first->second;
                     a.held = (int)m_held.size(); m_held.push_back(std::move(s));
                     continue;
                 }
                 if (a.job && a.job->touch < 2) {
                     Manner const& m = m_now[a.from];
                     if (auto& first = m_first[along(m.state, a.button)]; !first.asked) {
-                        State before = m.state; before.shot = shots[which[k]]; first.asked = true; first.course = m.origin->course(tick);
+                        State before = m.state; before.shot = w.from; first.asked = true; first.course = m.origin->course(tick);
                         if (m_sim.game->usual(before, s, tick)) first.after = std::make_shared<State const>(s);
                     }
                     if (!m_table.contains(a.job->key)) a.job->ends.push_back({a.y, s, kDead});
                 }
-                a.to = settle(std::move(s), tick + 1);
+                a.to = settle(std::move(s), w.loose, w.behind, w.key, tick + 1);
                 if (a.job && !a.job->ends.empty() && a.job->ends.back().y == a.y) a.job->ends.back().to = a.to;
             }
         }
@@ -738,11 +767,12 @@ public:
             if (!more && (r.through || m_further <= 0)) break;
             r.further = more && m_further > 0;
             r.trap.assign(m_layers.size(), 0);
-            std::vector<Region> out;
+            std::vector<std::vector<Region>> outs;
             for (size_t t = m_layers.size(); t-- > 0;) {
                 auto& layer = m_layers[t]; layer.wins.clear(); layer.firstWin.assign(1, 0); double left = 0;
-                for (size_t i = 0; i < layer.players.size(); ++i) {
-                    out.clear();
+                if (outs.size() < layer.players.size()) outs.resize(layer.players.size());
+                m_crew.run((int)layer.players.size(), 256, [&](int from, int to) { for (size_t i = from; i < (size_t)to; ++i) {
+                    auto& out = outs[i]; out.clear();
                     State end; end.p1 = layer.players[i]; end.turns = layer.turns[i];
                     const float past = r.further ? m_further : 0;
                     auto const* on = layer.lines(i);
@@ -754,6 +784,9 @@ public:
                     } else if (m_sec.reached(end, past)) out.push_back({-1e9f, 1e9f, free});
                     if (out.empty() || out[0].lo > -1e8f || out[0].hi < 1e8f) for (int b = 0; b < 2; ++b) for (Piece const& p : layer.of(i, b)) back(p, b && layer.clicks[i], m_layers[t + 1], out);
                     best(out);
+                } });
+                for (size_t i = 0; i < layer.players.size(); ++i) {
+                    auto const& out = outs[i];
                     if (out.empty() || out[0].lo > -1e8f) for (auto const& w : out) if (w.lo > -1e8f && w.hi < 1e8f) left += w.hi - w.lo;
                     layer.wins.insert(layer.wins.end(), out.begin(), out.end()); layer.firstWin.push_back((uint32_t)layer.wins.size());
                 }

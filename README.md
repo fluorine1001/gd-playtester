@@ -110,6 +110,9 @@ area closes them.
 
   The play shown for a type is the one with the least superfluous input, and every input is put in the middle of its
   timing window where that costs no other input.
+* **Region** - all passing inputs at once, as regions instead of plays (`src/core/Region.hpp`): one step of the game answers for
+  a whole range of heights, and what gets through is worked out backwards from the end. With two players or turned gameplay, for
+  a line through all their coordinates. Still being compared with the game; until then the search above is what the window uses.
 * **Game** - the game's own physics in place of **Sim**, see below. The search threads hand in what they want to try.
 * **Locked controls** - where the level switches the controls off (Options trigger), the scan records it, and no play
   clicks there.

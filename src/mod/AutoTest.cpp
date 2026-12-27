@@ -1,9 +1,11 @@
 // Runs analyses without anybody at the screen, to try the mod on real levels. Off unless the environment variable
 // GDP_AUTOTEST names a text file with one analysis per line:
 //
-//     level-id  from-percent  to-percent  [seconds | every [states] | regions]
+//     level-id  from-percent  to-percent  [seconds | every [states] | regions | look [seconds [cps]]]
 //
 // The level is downloaded by the game as usual. With a number of seconds the analysis is stopped after them, as with the button; else it takes as long as it takes.
+// With "look" only one way is looked for, for so many seconds, and the log tells how far the plays have come, what ends them there and which
+// objects and triggers belong to it; then the game plays the furthest one by itself. The clicks per second can be given, -1 for any number.
 // With "regions" only the regions that get through are worked out, see gdp::regions. With "every" all plays are counted instead, see gdp::every, up to so many states at one step. What
 // happens is written to the same file name with ".log" added; its last line is "done".
 #include "Session.hpp"
@@ -17,14 +19,14 @@ using namespace geode::prelude;
 namespace {
 class AutoTest : public CCNode, public LevelDownloadDelegate {
     using Clock = std::chrono::steady_clock;
-    struct Task { int level = 0; float from = 0, to = 100; double limit = 0; int every = 0; };
+    struct Task { int level = 0; float from = 0, to = 100; double limit = 0; int every = 0; double look = 0; int cps = 0; };
     enum class State { Next, Loading, Opening, Running, Leaving, Done } m_state = State::Next;
     std::deque<Task> m_tasks;
     std::ofstream m_log;
     Clock::time_point m_since = Clock::now(), m_said = Clock::now();
     const Clock::time_point m_began = Clock::now();
     Session::Phase m_phase = Session::Phase::Idle;
-    bool m_stopped = false;
+    bool m_stopped = false, m_replayed = false;
 
     double waited() const { return std::chrono::duration<double>(Clock::now() - m_since).count(); }
     void go(State state) { m_state = state; m_since = Clock::now(); }
@@ -72,6 +74,17 @@ class AutoTest : public CCNode, public LevelDownloadDelegate {
         say("report: " + s.saveReport());
     }
 
+    // How the furthest play has gone when the game flew it from the start, without the search.
+    void replayed() {
+        auto const& a = Session::get().attempt;
+        if (!a) return;
+        say(fmt::format("played by the game: {}, {:.2f} units apart at most, ended at {:.2f} %", a->check == RatedGroup::Check::Passed ? "alive up to the furthest place" : a->check == RatedGroup::Check::Died ? "died" : "not finished", a->drift, a->checkPercent));
+        auto const& path = a->play.path;
+        std::string inputs; for (size_t i = 1; i < path.size(); ++i) if (path[i].button != path[i - 1].button) inputs += fmt::format(" {}{}", path[i].button ? "+" : "-", i - 1);
+        say("its inputs:" + inputs);
+        for (size_t i = 0; i < path.size(); i += i + 120 < path.size() ? 60 : 4) say(fmt::format("step {}: {:.2f} {:.2f} {}{}{} speed {} button {}", i, path[i].x, path[i].y, gdp::modeName(path[i].mode), path[i].mini ? " mini" : "", path[i].flipped ? " flipped" : "", path[i].speed, path[i].button));
+    }
+
 public:
     static AutoTest* create(std::string const& file) {
         auto node = new AutoTest();
@@ -80,7 +93,7 @@ public:
         std::ifstream in(file);
         for (std::string line; std::getline(in, line);) {
             std::istringstream words(line); Task t;
-            if (words >> t.level) { words >> t.from >> t.to; if (std::string what; words >> what) { if (what == "regions") t.every = -1; else if (what == "every") { t.every = 50'000; words >> t.every; } else t.limit = std::atof(what.c_str()); } node->m_tasks.push_back(t); }
+            if (words >> t.level) { words >> t.from >> t.to; if (std::string what; words >> what) { if (what == "regions") t.every = -1; else if (what == "every") { t.every = 50'000; words >> t.every; } else if (what == "look") { t.look = 120; words >> t.look >> t.cps; if (t.look <= 0) t.look = 120; } else t.limit = std::atof(what.c_str()); } node->m_tasks.push_back(t); }
         }
         node->m_log.open(file + ".log");
         node->say(fmt::format("{} analyses, {}", node->m_tasks.size(), GEODE_GD_VERSION_STRING));
@@ -109,7 +122,7 @@ public:
                 auto const& t = m_tasks.front();
                 if (t.from > 0) s.setStartPercent(layer, s.route(layer), t.from);
                 s.setEnd(t.to);
-                s.every = t.every; gdp::Game::study = t.every > 0;
+                s.every = t.every; s.look = t.look; s.cps = t.cps; m_replayed = false; gdp::Game::study = t.every > 0;
                 std::string error;
                 m_stopped = false; m_phase = Session::Phase::Idle;
                 if (!s.analyze(layer, error)) { say("cannot analyse: " + error); go(State::Leaving); return; }
@@ -122,7 +135,19 @@ public:
                     m_phase = s.phase; m_said = Clock::now();
                     say(fmt::format("{} {:.1f} %{}", nameOf(s.phase), s.progress() * 100, s.searching().empty() ? "" : ", " + s.searching()));
                 }
-                if (s.phase == Session::Phase::Idle && !s.waiting()) { results(layer); go(State::Leaving); return; }
+                if (s.phase == Session::Phase::Idle && !s.waiting()) {
+                    if (m_replayed) { replayed(); go(State::Leaving); return; }
+                    results(layer);
+                    if (m_tasks.front().look > 0) {
+                        say("looked:\n" + s.looked());
+                        auto const& path = s.attempt ? s.attempt->play.path : std::vector<gdp::PathPoint>{};
+                        if (!path.empty()) {
+                            say(fmt::format("around the furthest place:\n{}", s.around(layer, (int)path.size() - 1, path.back().x, path.back().y)));
+                            m_replayed = true; s.play(layer, 0); return;
+                        }
+                    }
+                    go(State::Leaving); return;
+                }
                 if (m_tasks.front().limit > 0 && waited() > m_tasks.front().limit && !m_stopped) { m_stopped = true; say("time is up"); s.stop(); }
                 return;
             }

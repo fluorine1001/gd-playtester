@@ -202,6 +202,7 @@ public:
         while (m_result.verdict == ReachResult::Verdict::Stopped) {
             if (m_cancel && *m_cancel) break;
             if (m_options.tries && m_result.states > m_options.tries) break;
+            if (m_options.look > 0 && std::chrono::duration<double>(std::chrono::steady_clock::now() - begin).count() > m_options.look) break;
             if (!m_first.empty() && m_result.states > m_enough) { m_result.buttons = m_first; m_result.verdict = ReachResult::Verdict::Found; break; }
             if ((++m_rounds & 255) == 0) {
                 if (used() > m_options.memory) relieve();
@@ -222,10 +223,53 @@ public:
         int most = 0;
         for (auto const& [uid, count] : m_killers) if (count > most) { most = count; m_result.blocker = uid; }
         m_result.seconds = std::chrono::duration<double>(std::chrono::steady_clock::now() - begin).count();
+        if (m_options.look > 0) m_result.course = told();
         return m_result;
     }
 
 private:
+    // For `look`: which kinds of player there have been and how far each has come, what the last steps before the furthest one
+    // were like, and what has ended the plays there.
+    struct Range { double low = 1e18, high = -1e18; void add(double v) { low = std::min(low, v); high = std::max(high, v); } };
+    struct Sort { long long states = 0; int first = 0, last = 0; float x = 0; Range y; };   // `x` and `y` at the last step
+    struct Moment { long long states = 0, deaths = 0; Range x, y, vy; std::unordered_map<int, std::pair<long long, Range>> killers; };
+    std::unordered_map<uint64_t, Sort> m_sorts; std::vector<Moment> m_moments; long long m_expanded[8] = {};
+    void look(State const& s, int tick) {
+        Player const& p = s.p1;
+        const uint64_t kind = (uint64_t)p.mode | (uint64_t)p.mini << 8 | (uint64_t)p.flipped << 9 | (uint64_t)s.dual << 10 | (uint64_t)p.speed << 11 | (uint64_t)p.left << 14 | (uint64_t)p.sideways << 15 | (uint64_t)s.acts.count << 16;
+        auto [it, added] = m_sorts.try_emplace(kind);
+        Sort& sort = it->second; ++sort.states;
+        if (added || tick < sort.first) sort.first = tick;
+        if (tick > sort.last) { sort.last = tick; sort.y = {}; sort.x = p.x; }
+        if (tick == sort.last) sort.y.add(p.y);
+        Moment& m = moment(tick); ++m.states; m.x.add(p.x); m.y.add(p.y); m.vy.add(p.vy);
+    }
+    Moment& moment(int tick) { if ((int)m_moments.size() <= tick) m_moments.resize(tick + 256); return m_moments[tick]; }
+    void ended(State const& before, int killer, int tick) { Moment& m = moment(tick); ++m.deaths; auto& [n, y] = m.killers[killer]; ++n; y.add(before.p1.y); }
+    std::string told() const {
+        std::string out; char text[320];
+        auto say = [&](auto const&... all) { std::snprintf(text, sizeof text, all...); out += text; };
+        say("%lld states in %.1f s, furthest step %d at x %.1f, memory ran out %d times\n", m_result.states, m_result.seconds, m_result.furthestTick, m_result.furthestX, m_result.relieved);
+        for (int l = 0; l < kLevels; ++l) say("fineness %d: %lld tried, %lld waiting\n", l, m_expanded[l], m_count[l]);
+        std::vector<std::pair<uint64_t, Sort>> sorts(m_sorts.begin(), m_sorts.end());
+        std::sort(sorts.begin(), sorts.end(), [](auto const& a, auto const& b) { return a.second.last > b.second.last; });
+        for (size_t i = 0; i < sorts.size() && i < 60; ++i) {
+            auto const& [k, s] = sorts[i];
+            say("%s%s%s%s%s%s speed %d, %d triggers: %lld states, steps %d to %d, there at x %.1f y %.2f to %.2f\n", modeName((Mode)(k & 255)), k >> 8 & 1 ? " mini" : "", k >> 9 & 1 ? " flipped" : "", k >> 10 & 1 ? " dual" : "",
+                k >> 14 & 1 ? " left" : "", k >> 15 & 1 ? " sideways" : "", (int)(k >> 11 & 7), (int)(k >> 16 & 255), s.states, s.first, s.last, s.x, s.y.low, s.y.high);
+        }
+        // Coarsely all along, to see where it gets narrow, and every step at the end.
+        const int last = m_result.furthestTick;
+        for (int t = 0; t <= last + 1 && t < (int)m_moments.size(); t += t < last - 80 ? 40 : 1) {
+            Moment const& m = m_moments[t];
+            if (!m.states && !m.deaths) continue;
+            say("step %d: %lld states, x %.1f to %.1f, y %.2f to %.2f, vy %.2f to %.2f; %lld end", t, m.states, m.x.low, m.x.high, m.y.low, m.y.high, m.vy.low, m.vy.high, m.deaths);
+            for (auto const& [uid, all] : m.killers) say(" [%d: %lld from y %.2f to %.2f]", uid, all.first, all.second.low, all.second.high);
+            out += '\n';
+        }
+        return out;
+    }
+
     static constexpr int kBatch = 16;
     struct Node { int from, tick, slot, second, acts; uint8_t turns; bool input; };
     Simulator const& m_sim; Section const& m_section; ReachOptions const& m_options; std::atomic<bool> const* m_cancel; std::function<void(float)> const& m_progress;
@@ -358,6 +402,7 @@ private:
             states[2 * i] = stateOf(m_batch[i]);
             if (const double p = m_section.progress(states[2 * i]); p > m_best) { m_best = p; m_furthest = m_batch[i]; m_result.furthestTick = tick; m_result.furthestX = states[2 * i].p1.x; m_killers.clear(); }
             states[2 * i + 1] = states[2 * i];
+            if (m_options.look > 0) look(states[2 * i], tick);
         }
         auto inputOf = [&](int i) { return (i & 1) != m_button[i / 2]; }; // first the button as it is
         for (int i = 0; i < count; ++i) m_button[i] = states[2 * i].p1.button;
@@ -375,6 +420,7 @@ private:
         }
         for (int i = 0; i < 2 * count; ++i) {
             const int from = m_batch[i / 2];
+            if (!lives[i] && m_options.look > 0) ended(stateOf(from), infos[i].killer, tick);
             if (!lives[i]) { if (infos[i].killer && tick + 3 >= m_result.furthestTick) ++m_killers[infos[i].killer]; continue; }
             if (arrived(states[i], from, {inputOf(i)}, tick + 1)) return;
             const int off = (i & 1) && coasts(states[i].p1.mode) && now % 4 ? (now % 2 ? 2 : 1) : 0; // a finer rhythm is a finer level
@@ -472,7 +518,7 @@ private:
         const int count = m_alone ? 1 : std::min<int>(m_sim.game ? kBatch : 1, (int)list.size());
         m_batch.assign(list.end() - count, list.end());
         list.resize(list.size() - count); m_open -= count;
-        m_count[best] -= count;
+        m_count[best] -= count; m_expanded[best] += count;
         m_result.level = std::max(m_result.level, best);
     }
 };

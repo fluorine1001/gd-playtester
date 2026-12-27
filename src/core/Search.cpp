@@ -2529,7 +2529,7 @@ SearchResult findPlays(Simulator const& sim, Section const& section, SearchOptio
     const Progress tell = [&](float f) { if (float at = from + share * f; progress && at > shown) progress(shown = at); }; // never goes back
     // First of all one way, by a search that misses none (Reach.hpp). It alone decides whether there is a way.
     share = 0.5f;
-    ReachOptions one; one.further = options.beyondEnd; one.live = options.live.get();
+    ReachOptions one; one.further = options.beyondEnd; one.live = options.live.get(); one.look = options.look;
     const ReachResult way = reach(sim, section, one, cancel, tell);
     if (way.verdict != ReachResult::Verdict::Found) {
         SearchResult none;
@@ -2537,7 +2537,8 @@ SearchResult findPlays(Simulator const& sim, Section const& section, SearchOptio
         none.complete = none.counted = !none.cancelled;
         none.nodes = (int)std::min<long long>(way.states, 1 << 30); none.ticks = none.furthestTick = way.furthestTick; none.furthestX = way.furthestX;
         none.blocker = way.blocker; none.seconds = way.seconds;
-        none.attempt = plainly(way.buttons, sim, section);
+        none.attempt = plainly(way.buttons, sim, section); none.course = way.course;
+        if (options.look > 0) return none;
         if (!none.cancelled && sim.clickCost > 0) { // is it only a matter of clicking faster?
             Simulator tireless = sim; tireless.clickCost = 0;
             ReachOptions quick; quick.tries = 3'000'000;
@@ -2546,6 +2547,11 @@ SearchResult findPlays(Simulator const& sim, Section const& section, SearchOptio
             none.tooFast = r.verdict == ReachResult::Verdict::Found; none.seconds += r.seconds;
         }
         return none;
+    }
+    if (options.look > 0) {
+        SearchResult r; r.reachable = true; r.course = way.course; r.seconds = way.seconds; r.furthestTick = way.furthestTick; r.furthestX = way.furthestX;
+        r.groups.push_back(plainly(way.buttons, sim, section)); r.groups[0].exact = true;
+        return r;
     }
     // Then everything around it, sorted into types.
     if (options.live) { options.live->states = way.states; options.live->took = (float)way.seconds; options.live->found = true; }

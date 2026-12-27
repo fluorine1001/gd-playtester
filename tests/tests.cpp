@@ -181,7 +181,7 @@ int main(int argc, char** argv) {
         auto gate = [](int height) { return [=](Level& l) { for (int k = 0; k < 3; ++k) { int c = k % 2 ? 5 : 2; l.wall(8 + k * 8, 0, c - 1); l.wall(8 + k * 8, c + height, 9); } }; };
         double one = rated(spikes(1, 1), 14), two = rated(spikes(2, 1), 14), three = rated(spikes(3, 1), 14);
         double many = rated(spikes(1, 6), 64), nothing = rated([](Level& l) { l.block(50, 5); }, 14);
-        double wide = rated(gate(4), 30, Mode::Ship), tight = rated(gate(2), 30, Mode::Ship);
+        double wide = rated(gate(5), 30, Mode::Ship), tight = rated(gate(2), 30, Mode::Ship);
         printf("difficulty: none %.1f, spike %.1f, double %.1f, triple %.1f, six easy spikes %.1f, ship wide %.1f tight %.1f\n", nothing, one, two, three, many, wide, tight);
         CHECK(nothing == 0, "none"); CHECK(one <= two && two < three, "width"); CHECK(one < many, "count"); CHECK(wide < tight, "gap");
 

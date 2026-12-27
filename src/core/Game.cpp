@@ -189,18 +189,24 @@ void Game::step(State& s, bool button, int tick, StepInfo& info) {
         Try one{&t, button, tick, most, true};
         fly(&one, 1, [&](size_t, int, StepInfo const& i) { steps.emplace_back(t, i); return true; });
         if (steps.empty()) { s.p1.dead = true; info = {}; return; } // closed
-        if (Shot::Ahead::count > kMostStored) {
-            ShotPtr first; { std::lock_guard lock(m_mutex); first = m_first.lock(); m_first.reset(); }
-            if (first) { std::lock_guard lock(this->known(first.get())); first->ahead[0].reset(); first->ahead[1].reset(); }
+        while (Shot::Ahead::count > kMostStored) {
+            ShotPtr first;
+            { std::lock_guard lock(m_mutex); if (m_stored.empty()) break; first = m_stored.front().lock(); m_stored.pop_front(); }
+            if (first) {
+                std::unique_ptr<Shot::Ahead> gone[2]; // what hangs on it goes without the lock
+                std::lock_guard lock(this->known(first.get()));
+                for (int b = 0; b < 2; ++b) gone[b] = std::move(first->ahead[b]);
+            }
         }
-        { std::lock_guard lock(m_mutex); if (m_first.expired()) m_first = s.shot; }
         ShotPtr at = s.shot;
+        std::vector<std::weak_ptr<Shot const>> added;
         for (auto const& a : steps) {
             std::lock_guard lock(this->known(at.get()));
-            if (!at->ahead[button]) at->ahead[button] = std::make_unique<Shot::Ahead>(a);
+            if (!at->ahead[button]) { at->ahead[button] = std::make_unique<Shot::Ahead>(a); added.push_back(at); }
             if (a.s.dead()) break;
             at = a.s.shot;
         }
+        { std::lock_guard lock(m_mutex); m_stored.insert(m_stored.end(), added.begin(), added.end()); }
         info = steps[0].info; s = steps[0].s;
     }
     s.p1.strain = strain; s.p1.wait = wait;

@@ -11,6 +11,7 @@
 #include <atomic>
 #include <chrono>
 #include <condition_variable>
+#include <deque>
 #include <functional>
 #include <memory>
 #include <mutex>
@@ -34,6 +35,7 @@ struct Shot::Ahead {
     State s; StepInfo info;
     static inline std::atomic<int> count{0};
     Ahead(State const& s, StepInfo const& info) : s(s), info(info) { ++count; }
+    Ahead(Ahead const& o) : s(o.s), info(o.info) { ++count; }
     ~Ahead() { --count; }
 };
 
@@ -86,7 +88,7 @@ private:
     Simulator m_like;                                      // the level, for what to call things; it takes no steps
     std::mutex m_mutex, m_known[64]; std::condition_variable m_asked;
     std::vector<Work*> m_works; std::atomic<int> m_waiting{0}; std::atomic<bool> m_closed{false};
-    std::weak_ptr<Shot const> m_first;                     // most of what is remembered hangs on this one
+    std::deque<std::weak_ptr<Shot const>> m_stored;        // where steps are remembered, the oldest first
     int m_at = 0; bool m_stuck = false;
     std::atomic<long long> m_steps{0}; double m_seconds = 0;
     std::mutex& known(Shot const* s) { return m_known[(reinterpret_cast<uintptr_t>(s) >> 6) % 64]; }

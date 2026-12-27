@@ -2308,8 +2308,8 @@ class Alongside {
         return !s.dead();
     }
     // The inputs from step `at` to the end of the section. `gone`: there is no way on, or none for which 0.1 units more or less in
-    // height do not matter (0.5 with two `levels`) if `left` is not 0. A ship that is going to crash can be in more states than anybody could try.
-    std::vector<char> lead(State const& s, int at, long long tries, bool& gone, long long& left, int levels = 2) const {
+    // height do not matter (0.5 with four `levels`) if `left` is not 0. A ship that is going to crash can be in more states than anybody could try.
+    std::vector<char> lead(State const& s, int at, long long tries, bool& gone, long long& left, int levels = 4) const {
         std::vector<State> states;
         if (at < (int)m_way.size()) {
             std::vector<char> rest(m_way.begin() + at, m_way.end());
@@ -2367,20 +2367,21 @@ public:
         const auto begin = std::chrono::steady_clock::now();
         replay(m_sec.start, 0, m_way, m_states);
         m_result.reachable = true;
-        for (int at = 0; at < (int)m_way.size() && !stopped(); at += kStride) {
+        for (int at = 0; !stopped(); at += kStride) {
             const float share = 1.f / m_way.size();
             window(at, [&](float f) { if (progress) progress(0.8f * share * (at + f * kStride)); });
             if (m_opt.live) m_opt.live->types = 1 + (int)m_others.size();
+            if (at + kWindow >= (int)m_way.size()) break;
         }
         m_result.groups.push_back(whole(m_way, {}));
         // A little effort for each at first, and more for the ones that are left. When all are settled that easily, once more
         // and finer for those that have not been proven to end.
         int left = (int)m_others.size(), unproven = 0;
-        for (int levels : {2, 3}) {
+        for (int levels : {4, 5}) {
             unproven = 0;
             std::vector<Other*> open;
             for (auto& o : m_others) if (!o.done) open.push_back(&o);
-            const float from = levels == 2 ? 0.8f : 0.9f; const size_t all = open.size();
+            const float from = levels == 4 ? 0.8f : 0.9f; const size_t all = open.size();
             for (long long tries = 20'000; !open.empty() && !stopped(); tries *= 4) for (size_t i = 0; i < open.size() && !stopped();) {
                 left = (int)open.size() + unproven;
                 if (m_opt.live) m_opt.live->open = left;
@@ -2417,6 +2418,23 @@ private:
         if (!known && (int)m_result.groups.size() < std::max(m_opt.maxGroups, 500)) m_result.groups.push_back(std::move(g)); // they are as many as there are places, not combinations
         return 1;
     }
+    static std::vector<Event> triggers(Group const& g) { std::vector<Event> e; for (auto const& v : g.events) if (definesType(v.kind)) e.push_back(v); return e; }
+    // Leaves out clicks that could come at any time and are not needed, unless the play without them is one of the others.
+    void simplify(Group& g, Section const& w, std::vector<Group> const& all) const {
+        for (size_t i = 0; i < g.inputs.size() && !stopped();) {
+            const InputTiming press = g.inputs[i];
+            auto buttons = buttonsOf(g);
+            if (!press.press || !press.free || press.tick >= (int)buttons.size()) { ++i; continue; }
+            const bool held = i + 1 == g.inputs.size(); // to the end
+            std::fill(buttons.begin() + press.tick, held ? buttons.end() : buttons.begin() + std::min<int>(g.inputs[i + 1].tick, (int)buttons.size()), 0);
+            Group without = plainly(buttons, m_sim, w);
+            if ((int)without.path.size() <= (int)buttons.size() || triggers(without) != triggers(g)
+                || std::any_of(all.begin(), all.end(), [&](Group const& other) { return &other != &g && parts(without, other) < 0; })) { ++i; continue; }
+            without.inputs = g.inputs; without.inputs.erase(without.inputs.begin() + i, without.inputs.begin() + i + (held ? 1 : 2));
+            without.exact = g.exact; without.steps = g.steps; without.clicks = g.clicks - 1;
+            g = std::move(without);
+        }
+    }
     void window(int at, Progress const& progress) {
         const int to = std::min(at + kWindow, (int)m_way.size());
         const bool last = to == (int)m_way.size();
@@ -2430,7 +2448,8 @@ private:
         }
         Finder finder(m_sim, w, o, progress, m_cancel);
         finder.guide({m_way.begin() + at, m_way.begin() + to});
-        const SearchResult r = std::move(finder.run(o.maxGroups));
+        SearchResult r = std::move(finder.run(o.maxGroups));
+        for (auto& g : r.groups) simplify(g, w, r.groups);
         const int committed = last ? to - at : kStride;
         m_result.nodes += r.nodes; m_result.coarse |= r.coarse || !r.complete;
         m_result.trap.resize(at); for (int t = 0; t < committed && t < (int)r.trap.size(); ++t) m_result.trap.push_back(r.trap[t]);

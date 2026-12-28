@@ -2,7 +2,7 @@
 //
 // What a checkpoint of the game does not carry was measured by PathWeaver (gdsolver authors, MIT licence), whose list
 // this follows. Nothing here is taken on trust: Physics compares every flight that starts from a mark with the
-// recording it has the mark from, and flies some of them once more from the start.
+// recording it has the mark from, and flies some of them once more from an earlier mark or the start.
 #pragma once
 #include <Geode/Geode.hpp>
 #include <memory>
@@ -38,6 +38,7 @@ private:
     std::vector<Moved> m_moved;
     std::vector<std::pair<GameObject*, cocos2d::CCPoint>> m_late;    // drawn somewhere else than they are
     std::vector<std::pair<GameObject*, cocos2d::CCPoint>> m_turned;
+    std::vector<std::pair<GameObject*, cocos2d::CCPoint>> m_scaled;  // drawn larger or smaller than they are, in the order of the level
     std::vector<Cell> m_cells;
     std::vector<float> m_heights[2];                                 // where the players have been, for what follows them
     std::vector<GameObject*> m_area, m_areaDone; int m_areaIndex = 0, m_areaDoneIndex = 0;

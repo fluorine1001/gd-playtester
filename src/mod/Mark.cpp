@@ -38,7 +38,7 @@ void Mark::seed() { for (int i = 0; i < 3; ++i) if (auto s = seeds(i)) *s = 0x25
 
 void Mark::clear() {
     m_checkpoint = nullptr; m_state.reset(); m_players = {}; m_touched.reset(); m_flags.reset(); m_chances.reset();
-    m_moved = {}; m_late = {}; m_turned = {}; m_cells = {}; m_area = {}; m_areaDone = {};
+    m_moved = {}; m_late = {}; m_turned = {}; m_scaled = {}; m_cells = {}; m_area = {}; m_areaDone = {};
 }
 
 std::shared_ptr<Mark> Mark::take(PlayLayer* l, int tick, bool down, Mark const* last) {
@@ -71,6 +71,7 @@ std::shared_ptr<Mark> Mark::take(PlayLayer* l, int tick, bool down, Mark const* 
         const CCPoint node{o->getPositionX(), o->getPositionY()};
         if (node.x != (float)o->m_positionX || node.y != (float)o->m_positionY) m->m_late.push_back({o, node});
         if (o->m_rotationXOffset != 0 || o->m_rotationYOffset != 0) m->m_turned.push_back({o, {o->getRotationX(), o->getRotationY()}});
+        if (const CCPoint scale{o->getScaleX(), o->getScaleY()}; scale.x != o->m_scaleX || scale.y != o->m_scaleY) m->m_scaled.push_back({o, scale});
         float const* offsets = &o->m_positionXOffset;
         if (o->m_unk4C8 != stamp && std::all_of(offsets, offsets + 10, [](float v) { return v == 0; })) continue;
         Moved moved{o, {}, o->m_positionX, o->m_positionY, o->m_scaleX, o->m_scaleY, o->m_unk4C8, o->m_unk508};
@@ -125,6 +126,7 @@ void Mark::load(PlayLayer* l) const {
     }
     for (auto const& c : m_cells) play::bucket(l, c.object, c.column, c.row);
     size_t i = 0;
+    auto scaled = m_scaled.begin();
     auto const& flags = *m_flags; auto const& chances = *m_chances;
     for (auto o : CCArrayExt<GameObject*>(l->m_objects)) {
         if (i >= flags.size()) break;
@@ -133,6 +135,11 @@ void Mark::load(PlayLayer* l) const {
         if (const bool outer = f & 1; o->m_shouldUseOuterOb != outer) { o->m_shouldUseOuterOb = outer; o->m_isObjectRectDirty = o->m_isOrientedBoxDirty = true; }
         o->m_isDisabled = f & 2; o->m_isDisabled2 = f & 4;
         if (play::usable(o)) { auto e = static_cast<EnhancedGameObject*>(o); e->m_activated = f & 8; e->m_activatedByPlayer1 = f & 16; e->m_activatedByPlayer2 = f & 32; }
+        // An orb that has just been used is drawn larger for a while, and a restart leaves it like that.
+        CCPoint scale{o->m_scaleX, o->m_scaleY};
+        if (scaled != m_scaled.end() && scaled->first == o) scale = (scaled++)->second;
+        if (o->getScaleX() != scale.x) { o->CCSprite::setScaleX(scale.x); o->m_isObjectRectDirty = o->m_isOrientedBoxDirty = true; }
+        if (o->getScaleY() != scale.y) { o->CCSprite::setScaleY(scale.y); o->m_isObjectRectDirty = o->m_isOrientedBoxDirty = true; }
         const CCPoint at{(float)o->m_positionX, (float)o->m_positionY};
         if (o->getPositionX() != at.x || o->getPositionY() != at.y) o->CCSprite::setPosition(at);
     }

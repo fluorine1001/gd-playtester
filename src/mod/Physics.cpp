@@ -843,7 +843,7 @@ bool Recording::enter(PlayLayer* layer, int tick) {
 }
 
 void Recording::mark(PlayLayer* layer, int tick, bool down, double perStep) {
-    if (Mark::off || !problem.empty() || tick <= std::max(allowed, from) || tick >= until) return;
+    if (Mark::off || again || !problem.empty() || tick <= std::max(allowed, from) || tick >= until) return;
     static double cost = 0;                                          // of one, in seconds
     static std::deque<std::weak_ptr<Mark>> all;                      // of the flights that branch off
     const int before = marks.empty() ? from : marks.back()->tick;
@@ -1553,6 +1553,7 @@ bool Physics::ready(gdp::State const& s, bool button, int tick) {
 }
 
 void Physics::flown(double seconds, std::string const& problem) {
+    constexpr int kEarlier = 240;                                    // steps to the mark that a flight is repeated from
     auto flight = m_wanted.front();
     m_wanted.erase(m_wanted.begin());
     if (flight->problem.empty()) flight->problem = problem;
@@ -1561,8 +1562,16 @@ void Physics::flown(double seconds, std::string const& problem) {
     auto level = flight->longer ? flight->longer : flight;
 
     if (!flight->problem.empty()) { say(flight->problem); if (!flight->again) level->refused = true; }
-    else if (flight->again) { // the same without a mark
+    else if (flight->again) { // the same from an earlier mark, or without one
         bool world = false;
+        if (flight->start) if (auto bad = flight->unlike(*flight->origin, flight->from, flight->allowed, world); !bad.empty()) {
+            say("does not go on from an earlier mark: " + bad); // so this one proves nothing
+            flight->clear(*m_plain);
+            flight->from = std::max(0, flight->allowed - 1);
+            prepare(*flight, flight->origin, flight->allowed, true);
+            m_wanted.insert(m_wanted.begin(), flight);
+            return;
+        }
         ++m_repeated;
         if (auto bad = flight->again->unlike(*flight, flight->allowed + 1, flight->until, world); !bad.empty()) { say("not the same from a mark: " + bad); m_faulty = true; }
         m_worlds += world;
@@ -1596,12 +1605,16 @@ void Physics::flown(double seconds, std::string const& problem) {
         }
         if (flight->longer) { level->append(*flight); ++m_longer; }
         level->settle(m_plain);
-        // The first ones and some of the others are flown from the start, too: nothing may be missing in the marks.
+        // The first ones and some of the others are flown twice: nothing may be missing in the marks. Only the very first one
+        // again from the start, which takes longer the further away it is. An earlier mark shows as much: from there, the
+        // flight has to do the same as the recording on a longer way, and to end in the same.
         if (flight->start && (m_marked <= 3 || m_marked % 16 == 0 || (flight->longer && (m_longer <= 3 || m_longer % 16 == 0)))) {
             auto again = std::make_shared<Recording>();
             again->like(*m_plain);
             again->again = level; again->origin = level->origin; again->allowed = level->allowed; again->inputs = level->inputs;
             again->from = std::max(0, level->allowed - 1); again->until = level->last();
+            again->before = level->before; again->down = level->down;
+            prepare(*again, level->origin, std::min(level->allowed, flight->start->tick) - kEarlier, !level->before || !m_repeated);
             m_wanted.insert(m_wanted.begin(), std::move(again));
         }
     }

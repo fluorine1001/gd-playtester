@@ -312,9 +312,9 @@ class Search {
     // What nobody has needed for a while is asked again if it should be needed after all.
     void forget() {
         constexpr int kOld = 480;
-        if (++m_turn % 120) return;
+        if (++m_turn % 16 == 0) std::erase_if(m_last, [&](auto const& l) { return l.second.used < m_turn - 4; }); // only good for the next step
+        if (m_turn % 120) return;
         std::erase_if(m_table, [&](auto const& k) { return k.second.used < m_turn - kOld; });
-        if (m_last.size() > 200'000) m_last.clear();
     }
     // One step of the game at this moment for all plays that are equally far along.
     struct First { std::shared_ptr<State const> after; uint64_t course = 0; };
@@ -663,7 +663,7 @@ class Search {
         return true;
     }
     struct Same { Range at; int kind; }; // between two edges, in heights after the step; `kind` as in Job::quick
-    struct Edges { std::vector<Job*> all; std::vector<Range> seen; std::vector<Same> same; std::vector<float> before, after, next; float turns = 1; }; // in heights before and after the step; `next`: where they may be a step later; `turns`: -1 if the button turns the movement around
+    struct Edges { std::vector<Job*> all; std::vector<Range> seen; std::vector<Same> same; std::vector<float> before, after, next; float turns = 1; int used = 0; }; // in heights before and after the step; `next`: where they may be a step later; `turns`: -1 if the button turns the movement around
 
     // A step among objects that did nothing but move the player along, over a whole range, is one that holds where there are none.
     void learnFree(Job const& j, int tick) {
@@ -976,7 +976,7 @@ class Search {
         }
         for (auto& [k, f] : found) if (f.before.size() < 40) {
             auto& l = m_last[f.all[0]->shape];
-            l.next.clear();
+            l.next.clear(); l.used = m_turn;
             for (float e : f.after) {
                 const auto it = std::lower_bound(l.after.begin(), l.after.end(), e); float by = 9;
                 if (it != l.after.end()) by = e - *it;
@@ -1342,7 +1342,7 @@ class Search {
         constexpr int kMostTogether = 1 << 16;
         const int start = m_sec.startTick;
         const float whole = std::max(1.f, std::fabs(m_sec.endX - m_sec.start.p1.x));
-        std::vector<Manner> now; bool lost = false; float shown = 0;
+        std::vector<Manner> now; bool lost = false, cut = false; float shown = 0;
         now.swap(m_now); m_now.clear();
         m_lined = now[0].lined || std::any_of(m_sim.world->objects.begin(), m_sim.world->objects.end(), [](Object const& o) { return o.kind == Kind::Dual || o.kind == Kind::Rotate || o.kind == Kind::Reverse; });
         m_waiting.resize(1); m_done.resize(1); m_loose.resize(1);
@@ -1393,7 +1393,7 @@ class Search {
                 }
             }
             m_waits = 0; for (auto const& w : m_waiting) m_waits += w.size();
-            for (size_t i = 0; i < m_now.size(); ++i) if (!chosen[i]) m_waiting[t].push_back(std::move(m_now[i]));
+            for (size_t i = 0; i < m_now.size(); ++i) if (!chosen[i]) { m_waiting[t].push_back(std::move(m_now[i])); cut = true; }
             { size_t i = 0; std::erase_if(m_now, [&](Manner const&) { return !chosen[i++]; }); }
             // They may not take more than so much together: of the fullest steps only the most different ones stay.
             for (; m_waits > kMostWaiting; lost = true) {
@@ -1414,7 +1414,7 @@ class Search {
                 int from = std::max(0, last - back); while (from > 0 && m_waiting[from].empty()) --from;
                 if (m_waiting[from].empty()) { from = 0; while (from <= last && from < (int)m_waiting.size() && m_waiting[from].empty()) ++from; }
                 if (from > last || from >= (int)m_waiting.size()) { if (lost) { r.why = "not everything could be kept"; r.dropped = true; } return !lost; }
-                ++r.sweeps; back = std::min(back * 2, 1 << 20); together = std::min(together * 2, kMostTogether);
+                ++r.sweeps; back = std::min(back * 2, 1 << 20); if (std::exchange(cut, false)) together = std::min(together * 2, kMostTogether); // else it was not for lack of room
                 t = from; continue;
             }
             if (t > last && last >= 0) { last = -1; back = 60; together = most; } // past it

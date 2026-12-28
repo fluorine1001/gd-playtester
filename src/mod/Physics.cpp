@@ -847,7 +847,7 @@ void Recording::append(Recording const& more) {
 }
 
 bool Recording::button(int tick) const {
-    if (!start) return tick < (int)inputs.size() && inputs[tick];
+    if (!placed()) return tick < (int)inputs.size() && inputs[tick];
     for (auto r = this; r; r = r->origin.get()) {
         if (tick > r->allowed) return false;
         if (tick == r->allowed) return r->down;
@@ -857,13 +857,19 @@ bool Recording::button(int tick) const {
 
 // From a mark, only the steps in which one of these ways has set something off do so again.
 bool Recording::holds() const {
-    if (!start) return m_tick > allowed;
+    if (!placed()) return m_tick > allowed;
     for (auto r = this; r; r = r->origin.get()) if (r->allowed == m_tick) return false;
     return true;
 }
 
+bool Recording::placed() const {
+    if (start) return true;
+    for (Recording const* r = this; r->origin; r = r->origin.get()) if (!r->before) return false;
+    return origin != nullptr;
+}
+
 bool Recording::enter(PlayLayer* layer, int tick) {
-    if (!start) return false;
+    if (!placed()) return false;
     for (Recording const* r = this; r; r = r->origin.get()) if (r->allowed == tick && r->before) {
         auto const& flight = static_cast<Flight const&>(*r->before);
         std::vector<uint64_t> block;
@@ -1596,7 +1602,6 @@ Physics::What Physics::clicked(Flight const& flight) const {
 std::shared_ptr<Recording> Physics::branch(std::shared_ptr<Recording const> const& level, int tick, What const& what, uint64_t aim) {
     auto& found = m_branches[{level.get(), {tick, what}}];
     if (found) return found;
-    m_varies = true;
     found = std::make_shared<Recording>();
     found->like(*m_plain);
     found->origin = level;
@@ -1605,7 +1610,9 @@ std::shared_ptr<Recording> Physics::branch(std::shared_ptr<Recording const> cons
     uint64_t h = level->kind + 1;
     bool set = false;
     if (aim) { set = true; h ^= aim; }
+    // Passing a trigger a little earlier or later moves things at another time, but to the same places.
     for (int w : what) if (w >= -1 && w < (1 << 30)) { set = true; h = (h ^ (uint64_t)(uint32_t)w) * 0x100000001B3ull; }
+    if (set) m_varies = true;
     found->kind = set ? (h ^ (uint64_t)(tick / 2)) * 0x9E3779B97F4A7C15ull : level->kind.load();
     auto made = found;
     if (m_branches.size() > m_room) {
@@ -1638,7 +1645,9 @@ void Physics::prepare(Recording& flight, std::shared_ptr<Recording const> const&
     if (flight.start) flight.from = flight.start->tick;
     // Most ways end soon, so it is not flown any further at first.
     const int length = m_plain->last();
-    if (!flight.again) flight.until = Mark::off || flight.longer || flight.allowed + 2 * kAhead >= length ? length : flight.allowed + kAhead;
+    // Going on, twice as far each time.
+    const int ahead = flight.longer ? std::max(kAhead, 2 * (flight.longer->last() - flight.allowed)) : kAhead, since = flight.longer ? flight.longer->last() : flight.allowed;
+    if (!flight.again) flight.until = Mark::off || since + ahead + kAhead >= length ? length : since + ahead;
 }
 
 bool Physics::have(std::shared_ptr<Recording const> const& r, int tick, std::shared_ptr<Press const> const& presses) {
@@ -1731,7 +1740,7 @@ void Physics::flown(double seconds, std::string const& problem) {
             }
         }
         if (flight->longer) { level->append(*flight); ++m_longer; }
-        if (!flight->longer) level->whole = !flight->start;
+        if (!flight->longer) level->whole = !flight->placed();
         level->settle(m_plain);
         // The first ones and some of the others are flown twice: nothing may be missing in the marks. Only the very first one
         // again from the start, which takes longer the further away it is. An earlier mark shows as much: from there, the

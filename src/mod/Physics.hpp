@@ -171,6 +171,7 @@ public:
     void collided(PlayLayer* layer, float dt, bool ignore);
     void turned(float dt) { if (auto s = now()) s->turn = dt; }
     void died(int killer) { if (const size_t i = m_tick - from; m_tick >= from && i < deaths.size() && !deaths[i]) deaths[i] = killer ? killer : -1; }
+    bool placed() const;                                             // the plays are put in, not flown with their buttons: many exist only as a place and a state
     bool holds() const;                                              // what the player touches now does nothing to the level
     static Recording* active;                                        // the one that is being made
 
@@ -217,7 +218,7 @@ public:
     // on; always if it is not in here, as it moves, or the level can lead back.
     bool amend() override;
     void measure();                                                  // works out `reaches` and `leaps`
-    bool m_follows = false; std::atomic<bool> m_varies{false};       // things that move are where the recording has them in every play; not so
+    bool m_follows = false; std::atomic<bool> m_varies{false};       // things that move are where the recording has them in every play; not so any more
     static inline std::unordered_map<GameObject*, Flight::Reach> reaches;
     static inline std::vector<std::pair<float, float>> leaps; // between which x something can take a player to another place at once
     void died(GameObject* killer) { if (!m_dead) { m_dead = true; m_killer = killer ? killer->m_uniqueID : 0; } }

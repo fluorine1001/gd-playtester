@@ -28,11 +28,12 @@ struct Flight : gdp::Shot {
     uint64_t exact() const override;
     uint64_t alike() const override;
     uint64_t loose() const override;
+    uint64_t stance() const override;
     uint64_t behind(float x) const override;
     uint64_t around(float x, float lo, float hi) const override;
     uint64_t hash(uint64_t h, bool used) const;                      // `h` with what does not have a fixed size
     Flight() = default;
-    Flight(Flight const& o) : gdp::Shot(), bits(o.bits), words(o.words), extra(o.extra), led(o.led), core(o.core), open(o.open), free(o.free), level(o.level), presses(o.presses) {}
+    Flight(Flight const& o) : gdp::Shot(), bits(o.bits), words(o.words), extra(o.extra), led(o.led), core(o.core), open(o.open), free(o.free), still(o.still), level(o.level), presses(o.presses) {}
     struct Extra {
         std::vector<int> touched[2], used[2];                        // orbs, by unique id
         std::vector<std::pair<int, bool>> forces[2];
@@ -49,10 +50,11 @@ struct Flight : gdp::Shot {
     std::shared_ptr<Extra const> extra; uint64_t led = 0;            // and roughly where the things are that it takes along
     uint64_t core = 0;                                               // of what decides how the play goes on, see `alike`
     std::array<uint64_t, 2> snapped{};                               // the block each player has snapped to last: only counts where there are blocks
-    struct Reach { float since = -1e30f, until = 1e30f, lo = -1e30f, hi = 1e30f; }; // where a player has to be to touch an object
+    struct Reach { float since = -1e30f, until = 1e30f, lo = -1e30f, hi = 1e30f, last = 1e30f; }; // where a player has to be to touch an object; `last`: from where on it can't get back there
     struct Used { Reach at; uint64_t what; };
     std::vector<Used> open;                                          // what has been used and can be touched again
     uint64_t free = 0;                                               // the same without the place
+    uint64_t still = 0;                                              // also without how fast it goes up or down, see `stance`
     std::shared_ptr<Recording const> level;                          // how the level goes on from here
     std::shared_ptr<Press const> presses;                            // since the start
 };
@@ -61,7 +63,7 @@ struct Flight : gdp::Shot {
 namespace play {
 void readBlock(GJBaseGameLayer* layer, std::vector<uint64_t>& block, bool down);
 void writeBlock(GJBaseGameLayer* layer, std::vector<uint64_t> const& block);
-std::array<uint64_t, 2> cores(std::vector<uint64_t> const& block);   // hashes of the members that decide how the play goes on: all, and without the place
+std::array<uint64_t, 3> cores(std::vector<uint64_t> const& block);   // hashes of the members that decide how the play goes on: all, and without the place
 void readExtra(GJBaseGameLayer* layer, Flight::Extra& e);            // what is touched; not what has been used up
 void writeExtra(GJBaseGameLayer* layer, Flight::Extra const& e);
 void keep(GJBaseGameLayer* layer);                                   // objects the players point to stay, however the game counts them

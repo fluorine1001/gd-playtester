@@ -191,18 +191,19 @@ static bool deciding(std::string_view name) {
     return all.contains(name);
 }
 
-std::array<uint64_t, 2> play::cores(std::vector<uint64_t> const& block) {
+std::array<uint64_t, 3> play::cores(std::vector<uint64_t> const& block) {
     // The ones of slopes and dashes keep their last values for ever and only count during one.
     static const std::set<std::string_view> slopes = {"m_yVelocityBeforeSlope", "m_slopeStartTime", "m_slopeAngle", "m_slopeAngleRadians", "m_currentSlope", "m_currentSlope2", "m_slopeVelocity",
         "m_currentSlopeYVelocity", "m_maybeUpsideDownSlope", "m_isCurrentSlopeTop", "m_slopeFlipGravityRelated"};
     static const std::set<std::string_view> dashes = {"m_dashX", "m_dashY", "m_dashAngle", "m_dashStartTime", "m_dashRing"};
-    struct Part { int at; uint64_t mask, loose; bool counts; }; // `loose`: what counts of it without the place
+    struct Part { int at; uint64_t mask, loose, still; bool counts; }; // `loose`: what counts of it without the place; `still`: nor the speed upwards
     static const auto chosen = [](std::vector<Field> const& fields, auto const& wanted) {
         std::vector<Part> out;
         for (auto const& f : fields) if (wanted(f.name)) for (int k = 0; k < f.size; k += 8) {
             const uint64_t mask = ~0ull >> (64 - 8 * std::min(8, f.size - k));
             if (std::string_view(f.name) == "m_objectSnappedTo") continue; // see Flight::open
-            out.push_back({f.at + k, mask, std::string_view(f.name) == "m_position" ? 0 : mask, counter(f.name)});
+            const uint64_t loose = std::string_view(f.name) == "m_position" ? 0 : mask;
+            out.push_back({f.at + k, mask, loose, std::string_view(f.name) == "m_yVelocity" ? 0 : loose, counter(f.name)});
         }
         return out;
     };
@@ -212,11 +213,11 @@ std::array<uint64_t, 2> play::cores(std::vector<uint64_t> const& block) {
     static const auto flag = [&](std::string_view name) { for (auto const& f : l.player) if (f.name == name) return f.at; return -1; };
     static const int onSlope = flag("m_isOnSlope"), wasOnSlope = flag("m_wasOnSlope"), dashing = flag("m_isDashing");
     static const int dual = [&] { for (auto const& f : l.own) if (std::string_view(f.name) == "m_isDualMode") return f.at; return -1; }();
-    // Both at once: with the place, and without it.
-    uint64_t h = 0, e = 0;
+    // All at once: with the place, without it, and also without the speed.
+    uint64_t h = 0, e = 0, q = 0;
     auto mix = [](uint64_t& h, uint64_t v) { h ^= v + 0x9E3779B97F4A7C15ull + (h << 6) + (h >> 2); h = (h ^ h >> 32) * 0xff51afd7ed558ccdull; h ^= h >> 29; };
     auto add = [&](char const* from, std::vector<Part> const& parts) {
-        for (auto const& p : parts) { uint64_t v; std::memcpy(&v, from + p.at, 8); v &= p.mask; mix(h, v); mix(e, p.counts && (int32_t)v <= 0 ? 0 : v & p.loose); } // the players come first, so there is always something behind
+        for (auto const& p : parts) { uint64_t v; std::memcpy(&v, from + p.at, 8); v &= p.mask; const bool over = p.counts && (int32_t)v <= 0; mix(h, v); mix(e, over ? 0 : v & p.loose); mix(q, over ? 0 : v & p.still); } // the players come first, so there is always something behind
     };
     auto const base = (char const*)(block.data() + 2 * l.playerWords);
     add(base, own);
@@ -224,12 +225,12 @@ std::array<uint64_t, 2> play::cores(std::vector<uint64_t> const& block) {
         auto const from = (char const*)(block.data() + k * l.playerWords);
         Nodes n; std::memcpy(&n, from, sizeof n);
         auto place = [&](uint64_t& h, float along, float up) { const float x[2] = {along, up}; uint64_t v; std::memcpy(&v, x, 8); h = (h ^ v) * 0xff51afd7ed558ccdull; h ^= h >> 31; h += n.held; };
-        place(h, n.x, n.y); place(e, 0, 0);
+        place(h, n.x, n.y); place(e, 0, 0); place(q, 0, 0);
         add(from, some);
         if ((onSlope >= 0 && from[onSlope]) || (wasOnSlope >= 0 && from[wasOnSlope])) add(from, slope);
         if (dashing >= 0 && from[dashing]) add(from, dash);
     }
-    return {h, e};
+    return {h, e, q};
 }
 
 void play::readExtra(GJBaseGameLayer* layer, Extra& e) {
@@ -319,13 +320,13 @@ gdp::ShotPtr pack(std::vector<uint64_t> const& block, std::vector<uint64_t> cons
     f->words.assign(words.begin(), words.begin() + n);
     if (extra) for (size_t i = 1; i < extra->led.size(); i += 2) f->led = (f->led ^ (uint64_t)(int64_t)std::floor(extra->led[i] / 2)) * 0x9E3779B97F4A7C15ull + 1;
     const auto cores = play::cores(block);
-    f->core = cores[0]; f->free = cores[1];
+    f->core = cores[0]; f->free = cores[1]; f->still = cores[2];
     for (int k = 0; k < 2; ++k) std::memcpy(&f->snapped[k], (char const*)(block.data() + k * kPlayerWords) + kSnapped, 8);
     // What has been left behind for good no longer tells players apart.
     Nodes at; std::memcpy(&at, block.data(), sizeof at);
     auto used = [&](GameObject* o, uint64_t how) {
         auto const it = Physics::reaches.find(o); const Flight::Reach reach = it == Physics::reaches.end() ? Flight::Reach{} : it->second;
-        if (reach.until <= at.x) return;
+        if (reach.last <= at.x) return;
         uint64_t h = (uint64_t)(uintptr_t)o ^ how << 56;
         h = (h ^ h >> 32) * 0xff51afd7ed558ccdull; h = (h ^ h >> 29) * 0x9E3779B97F4A7C15ull; f->open.push_back({reach, h ^ h >> 32});
     };
@@ -403,9 +404,10 @@ uint64_t Flight::exact() const {
 }
 
 uint64_t Flight::loose() const { return hash(free, false); }
+uint64_t Flight::stance() const { return hash(still, false); }
 uint64_t Flight::behind(float x) const {
     uint64_t h = led;
-    for (auto const& u : open) if (u.at.until > x) h ^= u.what;
+    for (auto const& u : open) if (u.at.last > x) h ^= u.what;
     return h;
 }
 uint64_t Flight::around(float x, float lo, float hi) const {
@@ -985,22 +987,30 @@ Physics::Physics(PlayLayer* layer, gdp::Simulator const& like, gdp::World const&
             m_usable.push_back(e);
             auto const kind = m_kinds.find(obj->m_uniqueID); const auto type = obj->m_objectType;
             if (kind != m_kinds.end() ? kind->second == Kind::Decoration : type == GameObjectType::SecretCoin || type == GameObjectType::UserCoin
-                || type == GameObjectType::InverseMirrorPortal || type == GameObjectType::NormalMirrorPortal) reaches[obj] = {.until = -1e30f};
+                || type == GameObjectType::InverseMirrorPortal || type == GameObjectType::NormalMirrorPortal) reaches[obj] = {.last = -1e30f};
         }
         if (!uids.contains(obj->m_uniqueID) || (obj->m_objectID != 1917 && obj->m_objectID != 2900)) continue;
         if (auto e = typeinfo_cast<EffectGameObject*>(obj); e && !e->m_isTouchTriggered && !e->m_isSpawnTriggered) m_gates.push_back({e, (float)e->m_positionX});
     }
-    const bool back = std::any_of(world.objects.begin(), world.objects.end(), [](auto const& o) { return o.kind == Kind::Reverse || o.kind == Kind::Rotate || (o.hasExit && o.exitX < o.x + 1); });
+    std::set<int> moving; for (auto obj : own) moving.insert(obj->m_uniqueID);
+    const bool back = std::any_of(world.objects.begin(), world.objects.end(), [&](auto const& o) { return o.kind == Kind::Reverse || o.kind == Kind::Rotate || (o.hasExit && moving.contains(o.uid)); });
     if (!back) {
         std::unordered_map<int, Flight::Reach> ends;
         for (auto const& o : world.objects) {
             const float w = gdp::World::extent(o) + 40, h = gdp::World::tall(o) + 40;
-            auto& r = ends.try_emplace(o.uid, Flight::Reach{1e30f, -1e30f, 1e30f, -1e30f}).first->second;
-            r = {std::min(r.since, o.x - w), std::max(r.until, o.x + w), std::min(r.lo, o.y - h), std::max(r.hi, o.y + h)};
+            auto& r = ends.try_emplace(o.uid, Flight::Reach{1e30f, -1e30f, 1e30f, -1e30f, -1e30f}).first->second;
+            r = {std::min(r.since, o.x - w), std::max(r.until, o.x + w), std::min(r.lo, o.y - h), std::max(r.hi, o.y + h), std::max(r.last, o.x + w)};
+        }
+        // A teleport that leads back brings within reach again what lies between its exit and itself, maybe another such teleport.
+        for (bool more = true; more;) {
+            more = false;
+            for (auto const& o : world.objects) if (o.hasExit) {
+                const float exit = std::min(o.exitX, o.x) - 40, last = ends.at(o.uid).last;
+                for (auto& [uid, r] : ends) if (r.until > exit && r.last < last) { r.last = last; more = true; }
+            }
         }
         for (auto const& [obj, gone] : m_still) if (auto const it = ends.find(obj->m_uniqueID); it != ends.end()) reaches.try_emplace(obj, it->second);
     }
-    std::set<int> moving; for (auto obj : own) moving.insert(obj->m_uniqueID);
     for (auto const& o : world.objects) if (o.kind == Kind::Teleport || o.kind == Kind::TeleportOrb || o.kind == Kind::Spider || o.kind == Kind::SpiderOrb || o.kind == Kind::SpiderPad) {
         const float w = moving.contains(o.uid) ? 1e30f : gdp::World::extent(o) + 40;
         leaps.push_back({o.x - w, o.x + w});

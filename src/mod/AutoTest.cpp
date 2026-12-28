@@ -7,7 +7,7 @@
 // With "look" only one way is looked for, for so many seconds, and the log tells how far the plays have come, what ends them there and which
 // objects and triggers belong to it; then the game plays the furthest one by itself. The clicks per second can be given, -1 for any number.
 // With "regions" only the regions that get through are worked out, see gdp::regions; "check" asks
-// the game about every range that has been looked up, too. "narrow": the same for one way only, with so many manners together at first. "atlas": the whole search, but in what has been worked out like that. With "every" all plays are counted instead, see gdp::every, up to so many states at one step.
+// the game about every range that has been looked up, too. "narrow": the same for one way only, with so many manners together at first. "atlas": the whole search as usual, in what has been worked out like that. With "every" all plays are counted instead, see gdp::every, up to so many states at one step.
 // "profile" adds which functions the time goes to, see Profile.hpp. What
 // happens is written to the same file name with ".log" added; its last line is "done".
 #include "Profile.hpp"

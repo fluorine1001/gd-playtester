@@ -970,7 +970,7 @@ void Session::startSearch() {
     });
     job->world.build();
     job->options.live = std::make_shared<gdp::SearchLive>();
-    job->options.every = std::max(every, 0); job->options.regions = every == -1 || every == -2; job->options.atlas = every == -3; job->options.narrow = narrow;
+    job->options.every = std::max(every, 0); job->options.regions = every == -1 || every == -2; job->options.narrow = narrow;
     job->options.maxGroups = (int)Mod::get()->getSettingValue<int64_t>("max-types");
     job->rating.passRate = Mod::get()->getSettingValue<int64_t>("pass-rate") / 100.0;
     job->rating.nerve = -std::log(1 - Mod::get()->getSettingValue<double>("nerves") / 100) / 60;

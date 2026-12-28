@@ -825,6 +825,15 @@ class Search {
         Player const& p = m.state.p1; const bool all = m.state.dual || p.mode == Mode::Spider;
         return mix(mix(mix(sceneOf(m.state, m.stance), m.origin->course(tick)), m.origin->around(p.x, all ? -1e30f : at.lo, all ? 1e30f : at.hi)), (uint64_t)p.mode | (uint64_t)p.mini << 4 | (uint64_t)p.flipped << 5 | (uint64_t)p.grounded << 6 | (uint64_t)button << 7 | (uint64_t)p.speed << 8 | (uint64_t)(p.vy > 0) << 16 | (uint64_t)(p.vy < 0) << 17 | (uint64_t)slow(p) << 18);
     }
+    bool tilted(Player const& p, Range at, Activations const& acts, int tick) const {
+        bool any = false; const float half = p.half() * 1.42f + 5, high = std::fabs(p.vy) / 4 + half;
+        auto see = [&](Object const& o) {
+            if (!o.oriented || o.kind == Kind::Decoration) return;
+            const float h = World::tall(o) + high; any |= std::fabs(o.x - p.x) < World::extent(o) + half && o.y + h > at.lo && o.y - h < at.hi;
+        };
+        for (float y = at.lo; !any; y += 15) { m_sim.world->around(p.x, std::min(y, at.hi), tick, acts, p.sideways, see); if (y >= at.hi) break; }
+        return any;
+    }
     uint64_t shapeOf(Job const& j) const { return mix(j.shape, bits(m_now[j.from].state.p1.x)); }
     // May turn around within the step. Whether one comes up or down decides what it meets, so these are never taken to be like others.
     static bool slow(Player const& p) { return std::fabs(p.vy) < .3f; }
@@ -852,6 +861,9 @@ class Search {
         for (auto& j : jobs) if (j.touch == 2 && !j.more.empty() && !j.point() && !m_now[j.from].lined) {
             aim(j, tick);
             j.shape = shape(m_now[j.from], j.button, j.at, tick);
+            // What is turned meets the player's box as that is turned, too, so another angle may have other edges.
+            if (Player const& p = m_now[j.from].state.p1; tilted(p, j.at, m_now[j.from].state.acts, tick))
+                j.shape = mix(j.shape, (uint64_t)std::llround(std::fmod(std::fmod(p.turn, 1.5707963f) + 1.5707963f, 1.5707963f) * 1e4f));
             found[shapeOf(j)].all.push_back(&j);
         }
         std::vector<std::pair<Job*, std::vector<Sample>>> held; std::unordered_map<uint64_t, Group> groups;

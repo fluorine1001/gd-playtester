@@ -340,7 +340,9 @@ gdp::ShotPtr pack(std::vector<uint64_t> const& block, std::vector<uint64_t> cons
     // What has been left behind for good no longer tells players apart.
     Nodes at; std::memcpy(&at, block.data(), sizeof at);
     auto used = [&](GameObject* o, uint64_t how) {
-        auto const it = Physics::reaches.find(o); const Flight::Reach reach = it == Physics::reaches.end() ? Flight::Reach{} : it->second;
+        auto const it = Physics::reaches.find(o); Flight::Reach reach = it == Physics::reaches.end() ? Flight::Reach{} : it->second;
+        // Where a cube snaps to on the next block depends on how far that is from the last one, up to a long jump.
+        if (how >= 5) reach.last += 300;
         if (reach.last <= at.x) return;
         uint64_t h = (uint64_t)(uintptr_t)o ^ how << 56;
         h = (h ^ h >> 32) * 0xff51afd7ed558ccdull; h = (h ^ h >> 29) * 0x9E3779B97F4A7C15ull; f->open.push_back({reach, h ^ h >> 32});
@@ -1538,6 +1540,7 @@ gdp::ShotPtr Physics::advance(gdp::State const& s, bool button, int tick, bool k
         const auto g = readPlayer(l, p, seen.dual);
         const auto at = p->getPosition();
         out.x = g.sideways ? at.y : at.x; out.y = g.sideways ? at.x : at.y;
+        out.turn = -(float)CC_DEGREES_TO_RADIANS(p->getRotationX());
         out.vy = g.vy; out.mode = g.mode; out.speed = g.speed; out.mini = g.mini; out.flipped = g.flipped; out.grounded = g.grounded; out.rising = g.rising;
         out.left = g.left; out.sideways = g.sideways; out.floor = g.floor; out.ceil = g.ceil;
         out.dashing = p->m_isDashing; out.onSlope = p->m_isOnSlope; out.button = button; out.buffered = p->m_jumpBuffered; out.fresh = p->m_stateRingJump;

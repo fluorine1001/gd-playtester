@@ -819,7 +819,7 @@ class Search {
         Manner const& m = m_now[j.from]; Player const& p = m.state.p1;
         const Free free = freeOf(j, tick);
         j.sure = free.part || p.mode == Mode::Wave;
-        j.moves = free.part ? free.part->piece.by : p.mode == Mode::Wave ? (goes(m, j.button) - p.x) * (j.button != p.flipped ? 1.f : -1.f) * (p.mini ? 2.f : 1.f) : (float)(p.vy * 0.9 * p.dir() / 4);
+        j.moves = free.part ? free.part->piece.by : p.mode == Mode::Wave ? (goes(m, j.button) - p.x) * (j.button != p.flipped ? 1.f : -1.f) * (p.mini ? 2.f : 1.f) : (float)(p.vy * 0.9 / 4);
     }
     // What the whole range does if it moves by `by`, as far as others have told; 0 if there may be an edge in it.
     // `about`: how far it goes is only estimated.

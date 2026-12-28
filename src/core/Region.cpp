@@ -2,6 +2,7 @@
 #include "Game.hpp"
 #include "Crew.hpp"
 #include <algorithm>
+#include <numeric>
 #include <bit>
 #include <chrono>
 #include <cstdio>
@@ -18,6 +19,8 @@ namespace {
 constexpr int kDead = -1;
 constexpr float kFine = 2e-4f;       // how exactly an edge is known
 constexpr float kPad = 0.01f;        // around a single height, for rounding
+constexpr float kRound = 1e-4f;      // what adding and taking away again may change a height by
+constexpr float kOff = 1e-3f;        // less than this apart is next to each other
 constexpr float kJoin = 12;           // ranges closer than this are looked at as one
 constexpr int kMostManners = 100'000; // at one step, until it is known how many the game has
 constexpr size_t kMostSamples = 240; // for one range of heights
@@ -167,35 +170,37 @@ void unite(std::vector<Range>& all) {
     all.resize(n);
 }
 
-// At each height the least of all. Neighbours that are nearly the same become one.
+// At each height only those that no other one is less tired than. Nothing is put together that is not the same: that a finger of one play
+// has waited longer and that of another one has clicked less does not mean that there is one that has done both.
 void least(std::vector<Tired>& all) {
     if (all.size() < 2) return;
     std::vector<float> cuts;
     for (auto const& t : all) { cuts.push_back(t.lo); cuts.push_back(t.hi); }
     std::sort(cuts.begin(), cuts.end()); cuts.erase(std::unique(cuts.begin(), cuts.end()), cuts.end());
     std::sort(all.begin(), all.end(), [](Tired const& a, Tired const& b) { return a.lo < b.lo; });
-    std::vector<Tired> out; std::vector<Tired const*> open; size_t next = 0;
+    std::vector<Tired> out; std::vector<Tired const*> open, front; std::vector<size_t> last, now; size_t next = 0; // `last`: those that end at this cut
     for (size_t i = 0; i < cuts.size(); ++i) for (int part = 0; part < 2; ++part) { // the point itself, and up to the next one
         const float a = cuts[i], b = part ? i + 1 < cuts.size() ? cuts[i + 1] : a : a;
         if (part && b == a) continue;
         while (next < all.size() && all[next].lo <= a) open.push_back(&all[next++]);
         std::erase_if(open, [&](Tired const* t) { return t->hi < b; });
-        Tired now{a, b, 1000, 1000};
-        for (auto t : open) { now.strain = std::min(now.strain, t->strain); now.wait = std::min(now.wait, t->wait); }
-        if (now.strain == 1000) continue;
-        if (!out.empty() && out.back().hi == a && std::abs(out.back().strain - now.strain) <= 2 && out.back().wait == now.wait) { out.back().hi = b; out.back().strain = std::min(out.back().strain, now.strain); }
-        else out.push_back(now);
-    }
-    // Too many: those that are more alike than others count as the less tired of them, so none is lost.
-    for (int apart = 4; out.size() > 16 && apart < 1000; apart *= 2) {
-        size_t n = 0;
-        for (size_t i = 1; i < out.size(); ++i) {
-            Tired &a = out[n], &b = out[i];
-            if (b.lo - a.hi < kJoin && std::abs(a.strain - b.strain) + 2 * std::abs(a.wait - b.wait) <= apart) a = {a.lo, b.hi, std::min(a.strain, b.strain), std::min(a.wait, b.wait)};
-            else out[++n] = b;
+        front.clear(); now.clear();
+        for (auto t : open) {
+            if (std::any_of(front.begin(), front.end(), [&](auto o) { return o->strain <= t->strain && o->wait <= t->wait; })) continue;
+            std::erase_if(front, [&](auto o) { return t->strain <= o->strain && t->wait <= o->wait; });
+            front.push_back(t);
         }
-        out.resize(n + 1);
+        for (auto t : front) {
+            const auto same = std::find_if(last.begin(), last.end(), [&](size_t k) { return out[k].hi == a && out[k].strain == t->strain && out[k].wait == t->wait; });
+            if (same != last.end()) { out[*same].hi = b; now.push_back(*same); }
+            else if (part || std::none_of(last.begin(), last.end(), [&](size_t k) { return out[k].hi == a && out[k].strain <= t->strain && out[k].wait <= t->wait; })) { now.push_back(out.size()); out.push_back({a, b, t->strain, t->wait}); }
+        }
+        // A single height at the edge of a range that is no more tired is part of it.
+        if (part) for (size_t k : last) if (out[k].lo == out[k].hi && std::any_of(front.begin(), front.end(), [&](auto t) { return t->strain <= out[k].strain && t->wait <= out[k].wait; })) out[k].hi = out[k].lo - 1;
+        last.swap(now);
     }
+    std::erase_if(out, [](Tired const& t) { return t.hi < t.lo; });
+    std::sort(out.begin(), out.end(), [](Tired const& a, Tired const& b) { return a.lo < b.lo; });
     all = std::move(out);
 }
 
@@ -604,6 +609,11 @@ class Search {
             auto& to = m_now[j.from].pieces[j.button];
             for (Piece const& p : piecesOf(j, tick)) add(to, p);
         }
+        // Where one piece ends and another one begins is only known so exactly. Neither forward nor back may anything get lost between them.
+        for (auto& m : m_now) for (auto& all : m.pieces) {
+            std::sort(all.begin(), all.end(), [](Piece const& a, Piece const& b) { return a.lo < b.lo; });
+            for (size_t i = 1; i < all.size(); ++i) if (const float gap = all[i].lo - all[i - 1].hi; gap > 0 && gap < kOff) all[i].lo = all[i - 1].hi = all[i - 1].hi + gap / 2;
+        }
         if (Game::study && !check(jobs, tick)) return false;
         return true;
     }
@@ -614,13 +624,27 @@ class Search {
         for (auto& m : m_next) m.at.clear();
         for (auto const& m : m_now) for (int b = 0; b < 2; ++b) for (Piece const& p : m.pieces[b]) if (p.to != kDead) for (Tired t : m.tired) {
             float lo = std::max(p.lo, t.lo), hi = std::min(p.hi, t.hi);
-            if (hi < lo - 2 * kPad) continue;
+            if (hi < lo - kRound) continue;
             if (hi < lo) lo = hi = (lo + hi) / 2;
             if (b && m.clicks) { if (!rested(t)) continue; t.strain += cost; t.wait = cost / 3; }
             t.strain = std::max(t.strain - 1, 0); t.wait = std::max(t.wait - 1, 0);
             if (p.fixed) t.lo = t.hi = p.by; else t.lo = lo + p.by, t.hi = hi + p.by;
             m_next[p.to].tired.push_back(t);
         }
+    }
+    // Single heights far apart, as a wave or a UFO comes to, may be thousands. Only so many go on: the longest ranges, and of the others some
+    // everywhere. What is left is given back. They must not be put together, for between them are heights that nobody can come to.
+    static std::vector<Tired> split(std::vector<Tired>& all, size_t most) {
+        if (all.size() <= most) return {};
+        std::vector<int> order(all.size()); std::iota(order.begin(), order.end(), 0);
+        std::stable_sort(order.begin(), order.end(), [&](int a, int b) { return all[a].hi - all[a].lo > all[b].hi - all[b].lo; });
+        std::vector<char> goes(all.size(), 0); size_t n = 0;
+        for (; n < most / 2; ++n) goes[order[n]] = 1;
+        for (size_t i = 0, left = most - n; i < left; ++i) goes[i * all.size() / left] = 1;
+        std::vector<Tired> now, later;
+        for (size_t i = 0; i < all.size(); ++i) (goes[i] ? now : later).push_back(all[i]);
+        all = std::move(now);
+        return later;
     }
     static void heights(Manner& m) { m.at.clear(); for (Tired const& t : m.tired) m.at.push_back({t.lo, t.hi}); unite(m.at); }
     void add(std::vector<Piece>& to, Piece const& p) {
@@ -1145,8 +1169,10 @@ class Search {
         };
         if (p.to == kDead) return;
         for (auto const& w : next.winsOf(p.to)) {
-            if (p.fixed) { if (w.lo - 1e-3f <= p.by && p.by <= w.hi + 1e-3f) add(p.lo, p.hi, w.finger); }
-            else add(std::max(p.lo, w.lo - p.by), std::min(p.hi, w.hi - p.by), w.finger);
+            // Just what `tire` does, the other way round.
+            if (p.fixed) { if (w.lo - kRound <= p.by && p.by <= w.hi + kRound) add(p.lo, p.hi, w.finger); continue; }
+            const float lo = std::max(p.lo, w.lo - p.by), hi = std::min(p.hi, w.hi - p.by);
+            if (hi - lo >= kRound) add(lo, hi, w.finger); else if (hi >= lo - kRound) add((lo + hi - kRound) / 2, (lo + hi + kRound) / 2, w.finger);
         }
     }
 
@@ -1323,8 +1349,8 @@ class Search {
             std::vector<Tired> out;
             for (Tired const& a : all) {
                 if (d.hi < a.lo || d.lo > a.hi || d.strain > a.strain || d.wait > a.wait) { out.push_back(a); continue; }
-                if (d.lo > a.lo + kPad) out.push_back({a.lo, d.lo, a.strain, a.wait});
-                if (d.hi < a.hi - kPad) out.push_back({d.hi, a.hi, a.strain, a.wait});
+                if (d.lo > a.lo + kOff) out.push_back({a.lo, d.lo, a.strain, a.wait});
+                if (d.hi < a.hi - kOff) out.push_back({d.hi, a.hi, a.strain, a.wait});
             }
             all = std::move(out);
         }
@@ -1362,7 +1388,7 @@ class Search {
     }
     bool narrow(int most) {
         constexpr size_t kMostWaiting = 150'000, kLately = 1500, kOften = 10;             // for how many steps all of the others are kept, and how many before that
-        constexpr int kMostTogether = 1 << 16;
+        constexpr int kMostTogether = 1 << 16, kMostHeights = 64;
         const int start = m_sec.startTick;
         const float whole = std::max(1.f, std::fabs(m_sec.endX - m_sec.start.p1.x));
         std::vector<Manner> now; bool lost = false, cut = false; float shown = 0;
@@ -1370,7 +1396,7 @@ class Search {
         m_lined = now[0].lined || std::any_of(m_sim.world->objects.begin(), m_sim.world->objects.end(), [](Object const& o) { return o.kind == Kind::Dual || o.kind == Kind::Rotate || o.kind == Kind::Reverse; });
         m_waiting.resize(1); m_done.resize(1); m_loose.resize(1);
         now[0].ready = true; now[0].tired = {{now[0].at[0].lo, now[0].at[0].hi, m_sec.start.p1.strain, m_sec.start.p1.wait}}; describe(m_layers[0], now, start);
-        int back = 60, together = most, last = -1, deep = 0;
+        int back = 60, together = most, last = -1, deep = 0, broke = -1;
         for (int t = 0;;) {
             // Those that come from before, and those that wait here.
             if ((int)m_waiting.size() <= t + 1) { m_waiting.resize(t + 2); m_done.resize(t + 2); m_loose.resize(t + 2); }
@@ -1395,14 +1421,20 @@ class Search {
                 for (Done const& d : done) if (where[d.id] >= 0) been[where[d.id]].push_back({d.lo, d.hi, d.strain, d.wait});
                 for (size_t i = 0; i < m_now.size(); ++i) without(m_now[i].tired, been[i]);
             }
-            for (auto& m : m_now) heights(m);
+            std::vector<Manner> rest;                             // of those with too many heights, which wait as well
+            for (auto& m : m_now) { if (there(m)) ; else if (auto others = split(m.tired, std::max(kMostHeights, together)); !others.empty()) { rest.push_back(m); rest.back().tired = std::move(others); heights(rest.back()); } heights(m); }
             std::erase_if(m_now, [](Manner const& m) { return m.tired.empty(); });
             if (std::any_of(m_now.begin(), m_now.end(), [&](Manner const& m) { return there(m); })) {
                 while ((int)r.width.size() <= t) r.width.push_back(0);
                 r.width[t] = std::max(r.width[t], (int)m_now.size());
                 m_layers.resize(t + 1); seal(0); r.further = m_further > 0; backward();
                 if (inside(m_layers[0].winsOf(0), m_sec.start.p1.y, m_sec.start.p1).first) { r.through = true; return true; }
-                m_layers.emplace_back();                          // too many clicks in too short a time, so another one is needed
+                // Too many clicks in too short a time, so another one is needed: from before the step up to which none leads back.
+                broke = t; while (broke > 0 && m_layers[broke].wins.empty()) --broke;
+                for (int k = broke; k > 0; --k) if (m_layers[k].wins.empty()) { broke = k; break; }
+                for (auto& l : m_layers) { l.pieces = {}; l.first = {0}; l.wins = {}; l.firstWin = {0}; }
+                ++r.broken; r.brokeAt = broke;
+                m_layers.emplace_back();
                 m_waiting[t].clear(); m_now.clear();
             }
             auto chosen = choose(m_now, together);
@@ -1421,6 +1453,13 @@ class Search {
                     const auto kept = choose(some, together); chosen.assign(m_now.size(), 0);
                     for (size_t i = 0; i < which.size(); ++i) { chosen[which[i]] = kept[i]; m_now[which[i]] = std::move(some[i]); }
                 }
+            }
+            if (!rest.empty()) {                                  // one that waits as a whole takes them with it
+                cut = true;
+                std::unordered_map<int, Manner*> waits; for (auto& w : m_waiting[t]) waits[w.id] = &w;
+                std::vector<Manner> alone;
+                for (auto& o : rest) if (const auto it = waits.find(o.id); it != waits.end()) { it->second->tired.insert(it->second->tired.end(), o.tired.begin(), o.tired.end()); heights(*it->second); } else alone.push_back(std::move(o));
+                for (auto& o : alone) m_waiting[t].push_back(std::move(o));
             }
             m_waits = 0; for (auto const& w : m_waiting) m_waits += w.size();
             r.waited = std::max(r.waited, m_waits);
@@ -1442,13 +1481,13 @@ class Search {
             if (m_now.empty()) {
                 // Nothing goes on from here. Back to where others wait, further each time.
                 last = std::max(last, t); deep = std::max(deep, t);
-                int from = std::max(0, last - back); while (from > 0 && m_waiting[from].empty()) --from;
+                int from = std::max(0, (broke >= 0 ? broke : last) - back); while (from > 0 && m_waiting[from].empty()) --from;
                 if (m_waiting[from].empty()) { from = 0; while (from <= last && from < (int)m_waiting.size() && m_waiting[from].empty()) ++from; }
                 if (from > last || from >= (int)m_waiting.size()) { if (lost) { r.why = "not everything could be kept"; r.dropped = true; } else m_goal = deep - 1; return !lost; }
                 ++r.sweeps; back = std::min(back * 2, 1 << 20); if (std::exchange(cut, false)) together = std::min(together * 2, kMostTogether); // else it was not for lack of room
                 t = from; continue;
             }
-            if (t > last && last >= 0) { last = -1; back = 60; together = most; } // past it
+            if (t > last && last >= 0) { last = broke = -1; back = 60; together = most; } // past it
             while ((int)r.width.size() <= t) r.width.push_back(0);
             r.width[t] = std::max(r.width[t], (int)m_now.size()); r.manners += (long long)m_now.size();
             { size_t more = done.size(); for (auto const& m : m_now) more += m.tired.size(); done.reserve(more); } // there are many steps, so no room to spare
@@ -1586,6 +1625,7 @@ std::string Regions::text() const {
     std::string where;
     for (size_t i = 0; i < spent.size(); ++i) if (spent[i].first) { std::snprintf(part, sizeof part, "%s %lld/%lld", kinds[i], spent[i].second, spent[i].first); where += (where.empty() ? " (" : ", ") + std::string(part); }
     if (!where.empty()) out.insert(out.rfind("; manners"), "; steps/ranges" + where + "), one step enough for " + std::to_string(held) + " of " + std::to_string(tried) + "; told by two others " + std::to_string(told) + " with " + std::to_string(toldAsked) + " steps, " + std::to_string(untold) + " not so");
+    if (broken) out.insert(out.rfind("; manners"), "; the end did not lead back to the start " + std::to_string(broken) + " times, last at step " + std::to_string(brokeAt));
     if (resumed) out.insert(out.rfind("; manners"), "; went on from the real play " + std::to_string(resumed) + " times");
     out.insert(out.rfind("; manners"), "; at most " + std::to_string(table) + " known and " + std::to_string(waited) + " waiting");
     if (sweeps) out.insert(out.rfind("; manners"), "; went back " + std::to_string(sweeps) + " times");

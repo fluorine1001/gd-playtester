@@ -33,6 +33,7 @@ struct Regions {
     std::vector<State> path; std::vector<char> pathButtons; // with `most`: the states of the way, or how far one that does not work has come, with real steps
     std::vector<char> nearly;        // if nothing gets through, inputs that come as far as any
     size_t table = 0, waited = 0;    // the most that was kept at a time: of what is known, and with `most` of those that wait
+    int broken = 0, brokeAt = 0;     // with `most`: how often the end was reached in a way that does not lead back, and up to where it did
     int resumed = 0;                 // with `most`: how often it went on from there
     int retries = 0;                 // steps taken back on the way
     std::vector<int> width;          // manners at each step

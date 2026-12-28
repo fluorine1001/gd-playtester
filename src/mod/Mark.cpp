@@ -1,6 +1,9 @@
 #include "Mark.hpp"
 #include "Physics.hpp"
 #include <cstring>
+#ifdef GEODE_IS_WINDOWS
+#include <Psapi.h>
+#endif
 
 using namespace geode::prelude;
 
@@ -39,6 +42,15 @@ void Mark::seed() { for (int i = 0; i < 3; ++i) if (auto s = seeds(i)) *s = 0x25
 void Mark::clear() {
     m_checkpoint = nullptr; m_state.reset(); m_players = {}; m_touched.reset(); m_flags.reset(); m_chances.reset();
     m_moved = {}; m_late = {}; m_turned = {}; m_cells = {}; m_area = {}; m_areaDone = {};
+}
+
+size_t Mark::memory() {
+#ifdef GEODE_IS_WINDOWS
+    PROCESS_MEMORY_COUNTERS now{}; now.cb = sizeof now;
+    return K32GetProcessMemoryInfo(GetCurrentProcess(), &now, sizeof now) ? now.PagefileUsage : 0;
+#else
+    return 0;
+#endif
 }
 
 std::shared_ptr<Mark> Mark::take(PlayLayer* l, int tick, bool down, Mark const* last) {

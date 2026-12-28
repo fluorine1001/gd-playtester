@@ -20,6 +20,8 @@ public:
     bool empty() const { return !m_checkpoint; }
     void clear();                                                    // gives the memory back
 
+    static size_t memory();                                          // what the whole game takes up, in bytes; 0 if not known
+    static inline size_t each = 0;                                   // about how much one of them takes up
     static void seed();                                              // chance goes the same way in every flight
     static inline bool busy = false;                                 // the game must not notice
     static inline bool off = false;                                  // they do not work in this level

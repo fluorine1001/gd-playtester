@@ -64,7 +64,7 @@ constexpr int kLoose = 1 << 28; // a sample's next manner is not known before it
 struct Manner {
     bool lined = false; Line line;   // more than a height
     State state;                     // one of them; without a shot if it has not been needed yet, then it is put together from these
-    ShotPtr origin; std::shared_ptr<Game::Trail const> since; State const* example = nullptr; std::shared_ptr<State const> now;
+    ShotPtr origin; std::shared_ptr<Game::Trail const> since; std::shared_ptr<State const> example; std::shared_ptr<State const> now;
     uint64_t loose = 0, behind = 0, stance = 0;
     std::vector<Range> at;
     std::vector<Piece> pieces[2];
@@ -202,6 +202,7 @@ struct Map : Atlas, std::enable_shared_from_this<Map> {
         std::vector<Piece> pieces; std::vector<uint32_t> first{0};   // of manner i with the button up or down: 2 * i + button
         std::vector<Region> wins; std::vector<uint32_t> firstWin{0};
         struct Lined { Line line; bool dual; Player second; uint64_t loose; };
+        std::vector<uint8_t> past;                                   // in place of `players`, for one way only: whether the end is reached, and by how much
         std::vector<Lined> lined; std::vector<int> lineOf;          // empty as long as heights are enough
         Lined const* lines(size_t i) const { return i < lineOf.size() && lineOf[i] >= 0 ? &lined[lineOf[i]] : nullptr; }
         float x = 0;
@@ -269,8 +270,16 @@ class Search {
     Regions r;
 
     // Steps of the game that hold for every place where nothing can be touched.
-    struct Known { struct Part { Piece piece; State after; uint64_t loose = 0, stance = 0; }; std::vector<Part> parts; };
-    std::unordered_map<uint64_t, Known> m_table;
+    struct Known { struct Part { Piece piece; std::shared_ptr<State const> after; uint64_t loose = 0, stance = 0; }; std::vector<Part> parts; mutable int used = 0; }; // `used`: when last
+    std::unordered_map<uint64_t, Known> m_table; int m_turn = 0;
+    void use(Known const& k) const { std::atomic_ref(k.used).store(m_turn, std::memory_order_relaxed); }
+    // What nobody has needed for a while is asked again if it should be needed after all.
+    void forget() {
+        constexpr int kOld = 480;
+        if (++m_turn % 120) return;
+        std::erase_if(m_table, [&](auto const& k) { return k.second.used < m_turn - kOld; });
+        if (m_last.size() > 200'000) m_last.clear();
+    }
     // One step of the game at this moment for all plays that are equally far along.
     struct First { std::shared_ptr<State const> after; uint64_t course = 0; };
     std::unordered_map<uint64_t, First> m_first;
@@ -342,7 +351,7 @@ class Search {
     // The end of another player's step as this one's.
     State carried(Known::Part const& part, Manner const& from, First const& first) const {
         State s = from.state;
-        s.p1 = part.after.p1; s.p1.x = first.after->p1.x; s.p1.y = part.piece.fixed ? part.piece.by : from.state.p1.y + part.piece.by;
+        s.p1 = part.after->p1; s.p1.x = first.after->p1.x; s.p1.y = part.piece.fixed ? part.piece.by : from.state.p1.y + part.piece.by;
         s.p1.used = from.state.p1.used; s.p1.usedPos = from.state.p1.usedPos; s.p1.strain = s.p1.wait = 0; s.acts = first.after->acts;
         return s;
     }
@@ -352,7 +361,7 @@ class Search {
         const auto [at, fresh] = place(keyOf(s, part.loose, behind, from.origin->course(tick + 1)), tick + 1);
         if (fresh) {
             auto& m = m_next[at];
-            m.clicks = !s.p1.button; m.loose = part.loose; m.behind = behind; m.stance = part.stance; m.origin = from.origin; m.example = &part.after; m.now = first.after;
+            m.clicks = !s.p1.button; m.loose = part.loose; m.behind = behind; m.stance = part.stance; m.origin = from.origin; m.example = part.after; m.now = first.after;
             m.since = button == from.state.p1.button ? from.since : std::make_shared<Game::Trail const>(Game::Trail{tick, button, from.since});
             s.shot.reset(); m.state = std::move(s);
         }
@@ -498,6 +507,7 @@ class Search {
     bool step(int tick) {
         World const& world = *m_sim.world;
         std::vector<Job> jobs; std::vector<Zone> parts;
+        forget();
         m_first.clear(); m_goes.clear(); m_held.clear(); m_kinds.clear();
         // Of each group that moves on alike, one is asked first; it answers for the time and the way along the level.
         for (int i = 0; i < (int)m_now.size(); ++i) {
@@ -582,11 +592,12 @@ class Search {
             State before = m_now[j.from].state;
             before.shot = shotOf(m_now[j.from], end->y);
             if (!before.shot || !m_sim.game->usual(before, end->state, tick)) return;
-            k.parts.push_back({p, end->state, end->state.shot->loose(), end->state.shot->stance()});
+            k.parts.push_back({p, std::make_shared<State const>(end->state), end->state.shot->loose(), end->state.shot->stance()});
         }
-        m_table.emplace(j.key, std::move(k));
+        k.used = m_turn; m_table.emplace(j.key, std::move(k));
     }
     bool look(Job& j, Known const& k, First const& first, int tick) {
+        use(k);
         Manner const& from = m_now[j.from];
         if (from.origin->course(tick) != first.course) return false;
         for (auto const& part : k.parts) {
@@ -613,8 +624,8 @@ class Search {
             State before = m_now[j.from].state;
             before.shot = shotOf(m_now[j.from], a.y);
             if (!before.shot || !m_sim.game->usual(before, end->state, tick)) continue;
-            Known k; k.parts.push_back({{0, 0, a.to - a.y, a.next, 0, false}, end->state, end->state.shot->loose(), end->state.shot->stance()});
-            m_table.emplace(j.key, std::move(k));
+            Known k; k.parts.push_back({{0, 0, a.to - a.y, a.next, 0, false}, std::make_shared<State const>(end->state), end->state.shot->loose(), end->state.shot->stance()});
+            k.used = m_turn; m_table.emplace(j.key, std::move(k));
             return;
         }
     }
@@ -625,6 +636,7 @@ class Search {
         Manner const& m = m_now[j.from];
         const auto k = m_table.find(j.key); const auto f = m_first.find(along(m.state, j.button));
         if (k == m_table.end() || k->second.parts.size() != 1 || k->second.parts[0].piece.to == kDead || f == m_first.end() || !f->second.after || m.origin->course(tick) != f->second.course) return {};
+        use(k->second);
         return {&k->second.parts[0], &f->second};
     }
 
@@ -1071,22 +1083,24 @@ class Search {
         std::vector<std::vector<Region>> outs;
         for (size_t t = m_layers.size(); t-- > 0;) {
             auto& layer = m_layers[t]; layer.wins.clear(); layer.firstWin.assign(1, 0);
-            if (outs.size() < layer.players.size()) outs.resize(layer.players.size());
-            m_crew.run((int)layer.players.size(), 256, [&](int from, int to) { for (size_t i = from; i < (size_t)to; ++i) {
+            const size_t count = layer.keys.size();
+            if (outs.size() < count) outs.resize(count);
+            m_crew.run((int)count, 256, [&](int from, int to) { for (size_t i = from; i < (size_t)to; ++i) {
                 auto& out = outs[i]; out.clear();
-                State end; end.p1 = layer.players[i]; end.turns = layer.turns[i];
                 const float past = r.further ? m_further : 0;
+                State end; const bool lean = !layer.past.empty();
+                if (!lean) { end.p1 = layer.players[i]; end.turns = layer.turns[i]; }
                 auto const* on = layer.lines(i);
                 Finger free; free.most.fill(255);
-                if (on && on->line.moves & 2) { // further along with every bit further on the line, so only from some point on
+                if (on && !lean && on->line.moves & 2) { // further along with every bit further on the line, so only from some point on
                     State beyond = end; beyond.p1.x = m_sec.endX + 2 * (past + 1) * end.p1.ahead();
                     const float edge = m_sec.endX + past * end.p1.ahead() - on->line.at[1] + on->line.at[on->line.lead()];
                     if (m_sec.reached(beyond, past)) out.push_back(end.p1.left ? Region{-1e9f, edge, free} : Region{edge, 1e9f, free});
-                } else if (m_sec.reached(end, past)) out.push_back({-1e9f, 1e9f, free});
+                } else if (lean ? layer.past[i] >> r.further & 1 : m_sec.reached(end, past)) out.push_back({-1e9f, 1e9f, free});
                 if (out.empty() || out[0].lo > -1e8f || out[0].hi < 1e8f) for (int b = 0; b < 2; ++b) for (Piece const& p : layer.of(i, b)) back(p, b && layer.clicks[i], m_layers[t + 1], out);
                 best(out);
             } });
-            for (size_t i = 0; i < layer.players.size(); ++i) {
+            for (size_t i = 0; i < count; ++i) {
                 auto const& out = outs[i];
                 layer.wins.insert(layer.wins.end(), out.begin(), out.end()); layer.firstWin.push_back((uint32_t)layer.wins.size());
             }
@@ -1192,13 +1206,15 @@ class Search {
     std::vector<std::vector<Manner>> m_waiting;                    // by step
     std::vector<std::vector<std::vector<Range>>> m_done;           // by step and manner: at which heights it has gone on already
     struct Loose { std::vector<Piece> pieces; std::vector<uint32_t> of; }; // `of`: 2 * manner + button
-    std::vector<Loose> m_loose;
+    std::vector<Loose> m_loose; size_t m_waits = 0; bool m_lined = false;              // some may be lines
 
     void describe(Map::Layer& layer, std::vector<Manner> const& all, int tick) {
-        const size_t n = layer.keys.size(), before = layer.players.size();
-        layer.players.resize(n); layer.turns.resize(n); layer.acts.resize(n); layer.clicks.resize(n); if (!layer.lineOf.empty()) layer.lineOf.resize(n, -1);
+        const size_t n = layer.keys.size(), before = layer.clicks.size();
+        layer.clicks.resize(n); if (m_lined) { layer.players.resize(n); layer.turns.resize(n); } else layer.past.resize(n); if (!layer.lineOf.empty()) layer.lineOf.resize(n, -1);
         for (Manner const& m : all) if (m.ready && (size_t)m.id >= before) {
-            layer.players[m.id] = m.state.p1; layer.turns[m.id] = m.state.turns; layer.acts[m.id] = actsOf(m.state.acts); layer.clicks[m.id] = m.clicks; layer.x = m.state.p1.x;
+            if (m_lined) { layer.players[m.id] = m.state.p1; layer.turns[m.id] = m.state.turns; }
+            else layer.past[m.id] = m.lined ? 3 * there(m) : (uint8_t)(m_sec.reached(m.state, 0) | m_sec.reached(m.state, m_further) << 1);
+            layer.clicks[m.id] = m.clicks; layer.x = m.state.p1.x;
             if (m.lined) { layer.lineOf.resize(n, -1); layer.lineOf[m.id] = (int)layer.lined.size(); layer.lined.push_back({m.line, m.state.dual, m.state.p2, kindOf(m.state, tick)}); }
         }
     }
@@ -1249,12 +1265,13 @@ class Search {
         }
     }
     bool narrow(int most) {
-        constexpr size_t kLately = 1500, kOften = 10;             // for how many steps all of the others are kept, and how many before that
+        constexpr size_t kMostWaiting = 150'000, kLately = 1500, kOften = 10;             // for how many steps all of the others are kept, and how many before that
         constexpr int kMostTogether = 1 << 16;
         const int start = m_sec.startTick;
         const float whole = std::max(1.f, std::fabs(m_sec.endX - m_sec.start.p1.x));
         std::vector<Manner> now; bool lost = false; float shown = 0;
         now.swap(m_now); m_now.clear();
+        m_lined = now[0].lined || std::any_of(m_sim.world->objects.begin(), m_sim.world->objects.end(), [](Object const& o) { return o.kind == Kind::Dual || o.kind == Kind::Rotate || o.kind == Kind::Reverse; });
         m_waiting.resize(1); m_done.resize(1); m_loose.resize(1);
         now[0].ready = true; describe(m_layers[0], now, start);
         int back = 60, together = most, last = -1;
@@ -1286,8 +1303,18 @@ class Search {
                 m_waiting[t].clear(); m_now.clear();
             }
             const auto chosen = choose(m_now, together);
+            m_waits = 0; for (auto const& w : m_waiting) m_waits += w.size();
             for (size_t i = 0; i < m_now.size(); ++i) if (!chosen[i]) m_waiting[t].push_back(std::move(m_now[i]));
             { size_t i = 0; std::erase_if(m_now, [&](Manner const&) { return !chosen[i++]; }); }
+            // They may not take more than so much together: of the fullest steps only the most different ones stay.
+            for (; m_waits > kMostWaiting; lost = true) {
+                size_t all = 0; for (auto& w : m_waiting) all = std::max(all, w.size());
+                const size_t room = std::max<size_t>(all / 2, 1); m_waits = 0;
+                for (auto& w : m_waiting) {
+                    if (w.size() > room) { const auto keep = choose(w, room); size_t i = 0; std::erase_if(w, [&](Manner const&) { return !keep[i++]; }); w.shrink_to_fit(); }
+                    m_waits += w.size();
+                }
+            }
             if (t >= (int)kLately) if (auto& old = m_waiting[t - kLately]; old.size() > kOften) {
                 const auto keep = choose(old, kOften); size_t i = 0;
                 std::erase_if(old, [&](Manner const&) { return !keep[i++]; }); lost = true;

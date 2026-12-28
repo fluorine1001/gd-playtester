@@ -116,6 +116,7 @@ public:
         std::vector<GameObject*> breakable;
         double clock[2] = {}, levelClock = 0; bool clocked = false;  // m_totalTime of the players and of the level at the start
         bool events = false;                                         // something waits for what happens to the player
+        size_t memory = 0;                                           // what the game took up before
         int pulsing = 0;                                             // things that only their picture makes larger and smaller
         int passed(PlayerObject* p) const;
     };
@@ -134,7 +135,7 @@ public:
     std::shared_ptr<Recording const> origin; gdp::ShotPtr before; bool down = false;
     int until = 1 << 30;                                             // flown up to there
     std::shared_ptr<Mark const> start;                               // and from there; else from the start of the part, with `inputs`
-    std::vector<std::shared_ptr<Mark>> marks;
+    std::vector<std::shared_ptr<Mark>> marks; int m_apart = 96;      // and how far apart, for the plain flight
     std::shared_ptr<Recording> longer, again;                        // the one this goes on with, or repeats to compare
     std::shared_ptr<Recording const> parent; int depth = 0;          // what it is compared with: complete
     std::vector<int> changed;                                        // things that are ever somewhere else than in `parent`
@@ -218,6 +219,7 @@ public:
     // on; always if it is not in here, as it moves, or the level can lead back.
     bool amend() override;
     void measure();                                                  // works out `reaches` and `leaps`
+    size_t m_memory = 0;                                             // and before the search
     bool m_follows = false; std::atomic<bool> m_varies{false};       // things that move are where the recording has them in every play; not so any more
     static inline std::unordered_map<GameObject*, Flight::Reach> reaches;
     static inline std::vector<std::pair<float, float>> leaps; // between which x something can take a player to another place at once

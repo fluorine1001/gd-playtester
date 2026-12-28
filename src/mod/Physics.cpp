@@ -569,7 +569,7 @@ int Recording::Shared::passed(PlayerObject* p) const {
 }
 
 void Recording::begin(PlayLayer* layer, std::vector<std::pair<GameObject*, int>> const& list) {
-    shared = std::make_shared<Shared>();
+    shared = std::make_shared<Shared>(); shared->memory = Mark::memory();
     for (auto o : CCArrayExt<GameObject*>(layer->m_objects)) {
         if (!o) continue;
         if (o->m_isDisabled || o->m_isDisabled2) shared->gone.push_back(o);
@@ -909,9 +909,12 @@ void Recording::mark(PlayLayer* layer, int tick, bool down, double perStep) {
     if (Mark::off || again || !problem.empty() || tick <= std::max(allowed, from) || tick >= until) return;
     static double cost = 0;                                          // of one, in seconds
     static std::deque<std::weak_ptr<Mark>> all;                      // of the flights that branch off
+    static size_t began = 0; static int taken = 0;                   // to see how much memory one takes
+    constexpr size_t kPlain = 192u << 20, kOthers = 96u << 20;       // for all of the plain flight, and for the last ones of the others
+    if (!origin && marks.empty()) { began = Mark::memory(); taken = 0; }
     const int before = marks.empty() ? from : marks.back()->tick;
     // Everyone starts from the plain flight.
-    const int apart = !origin ? 96 : std::clamp(perStep > 0 ? (int)(cost * 3 / perStep) : 0, 96, 960);
+    const int apart = !origin ? m_apart : std::clamp(perStep > 0 ? (int)(cost * 3 / perStep) : 0, 96, 960);
     const bool ends = tick >= until - 28 && tick <= until - 24;      // it may have to go on from there
     if (tick - before < (ends ? 6 : apart)) return;
     const auto begin = std::chrono::steady_clock::now();
@@ -920,9 +923,18 @@ void Recording::mark(PlayLayer* layer, int tick, bool down, double perStep) {
     const double took = std::chrono::duration<double>(std::chrono::steady_clock::now() - begin).count();
     cost = cost > 0 ? cost * .8 + took * .2 : took;
     marks.push_back(m);
-    if (!origin) return;
+    if (!origin) {
+        if (++taken >= 8) if (const size_t now = Mark::memory(); now > began) Mark::each = (now - began) / taken;
+        // Too much in all: every other one goes, and the next ones are as far apart.
+        if (marks.size() >= 16 && marks.size() * Mark::each > kPlain) {
+            for (size_t i = 1; i < marks.size(); ++i) if (i % 2 == 0) marks[i / 2] = marks[i];
+            marks.resize((marks.size() + 1) / 2); m_apart *= 2;
+        }
+        return;
+    }
     all.push_back(m);
-    for (size_t n = all.size(); n-- > 120;) {
+    const size_t most = Mark::each ? std::clamp<size_t>(kOthers / Mark::each, 16, 120) : 120;
+    for (size_t n = all.size(); n-- > most;) {
         auto oldest = all.front(); all.pop_front();
         if (oldest.use_count() > 1) all.push_back(oldest);           // a flight is about to start there
         else if (auto old = oldest.lock()) old->clear();
@@ -1044,6 +1056,7 @@ Physics::Physics(PlayLayer* layer, gdp::Simulator const& like, gdp::World const&
     auto const& shared = *m_plain->shared;
     m_follows = shared.led.empty() && shared.clicks.empty() && !shared.events
         && std::none_of(world.objects.begin(), world.objects.end(), [](auto const& o) { return o.kind == Kind::TriggerOrb || o.kind == Kind::TouchTrigger; });
+    m_memory = Mark::memory();
     measure();
     m_spots.resize(m_plain->things.size()); m_cursor.assign(m_plain->things.size(), 0);
     m_moving = std::count_if(m_plain->things.begin(), m_plain->things.end(), [](auto const& t) { return t.places->size() > 1; }) > 24;
@@ -1855,6 +1868,9 @@ std::string Physics::summary() const {
     out += fmt::format("; the player: {:.2f} before moving, {:.2f} moving, {:.2f} collisions, {:.2f} after", m_parts[0] * each, m_parts[1] * each, m_parts[2] * each, m_parts[3] * each);
     if (m_turns) out += fmt::format("; of {:.2f} s in {} turns: {:.2f} for steps, {:.2f} waiting for the search, {:.2f} to take the level over, {:.2f} to give it back, {:.2f} for flights", std::chrono::duration<double>(std::chrono::steady_clock::now() - m_began).count(),
         m_turns, busy(), idle(), m_openTime, m_shutTime, m_flightTime);
+    long long held = 0; for (auto const& [from, level] : m_branches) held += (long long)level->steps.size();
+    out += fmt::format("; memory: {} MB before the scan, {} before the search, {} now; {} marks of {:.1f} MB, {} levels with {} steps", m_plain->shared->memory >> 20, m_memory >> 20, Mark::memory() >> 20,
+        m_plain->marks.size(), Mark::each / 1048576., m_branches.size(), held);
     out += m_report;
     if (!m_others.empty()) { out += "; also different:"; for (auto const& [name, n] : m_others) out += fmt::format(" {} {}x", name, n); }
     return out;

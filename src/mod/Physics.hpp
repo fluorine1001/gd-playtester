@@ -78,7 +78,8 @@ public:
         bool operator==(Place const& o) const;
     };
     using Places = std::vector<std::pair<int, Place>>;               // from which step on
-    struct Thing { GameObject* object; int index; float reach; std::shared_ptr<Places> places; bool nearby = false; int met = -1; }; // when it was last near the player
+    struct Thing { GameObject* object; int index; float reach; std::shared_ptr<Places> places; bool nearby = false; int met = -1; // when it was last near the player
+        bool pulses = false; float scaleX = 1, scaleY = 1; };        // only its picture changes its size, which is this one here
     // One movement of things that the player takes along: which, by their place in `led`; the game's call that did it.
     struct Lead {
         std::shared_ptr<std::vector<int> const> things;
@@ -110,6 +111,7 @@ public:
         std::vector<GameObject*> breakable;
         double clock[2] = {}, levelClock = 0; bool clocked = false;  // m_totalTime of the players and of the level at the start
         bool events = false;                                         // something waits for what happens to the player
+        int pulsing = 0;                                             // things that only their picture makes larger and smaller
         int passed(PlayerObject* p) const;
     };
 
@@ -134,6 +136,7 @@ public:
     int expectedAt = 0; gdp::ShotPtr expected;                       // the player as the search knows it at that step ...
     gdp::ShotPtr came;                                               // ... and as the flight has shown it
     bool wanted = false, refused = false, flown = false;
+    bool whole = false;                                              // flown from the start: until `allowed`, with the play itself
     std::atomic<bool> known{false};                                  // up to the end of the part
     std::atomic<uint64_t> kind{0}; uint64_t end = 0; int still = 0;  // see Flight::course; the second one once all has come to rest
 
@@ -150,6 +153,7 @@ public:
     void finish();                                                   // it has landed
     void settle(std::shared_ptr<Recording const> const& plain);      // compares it with the others
     void append(Recording const& more);
+    std::string strays(bool& world) const;                           // what is different before it leaves the one it branches off from
     std::string unlike(Recording const& real, int a, int b, bool& world) const; // what is different in these steps
 
     // From the hooks.

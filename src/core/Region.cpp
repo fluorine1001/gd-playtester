@@ -311,10 +311,17 @@ class Search {
     void use(Known const& k) const { std::atomic_ref(k.used).store(m_turn, std::memory_order_relaxed); }
     // What nobody has needed for a while is asked again if it should be needed after all.
     void forget() {
-        constexpr int kOld = 480;
+        constexpr int kOld = 480; constexpr size_t kMostKnown = 60'000;
         if (++m_turn % 16 == 0) std::erase_if(m_last, [&](auto const& l) { return l.second.used < m_turn - 4; }); // only good for the next step
-        if (m_turn % 120) return;
-        std::erase_if(m_table, [&](auto const& k) { return k.second.used < m_turn - kOld; });
+        r.table = std::max(r.table, m_table.size());
+        int old = m_turn - kOld;
+        if (most && m_turn % 8 == 0 && m_table.size() > kMostKnown) { // only the half that was needed last
+            std::vector<int> used; used.reserve(m_table.size());
+            for (auto const& k : m_table) used.push_back(k.second.used);
+            std::nth_element(used.begin(), used.end() - kMostKnown / 2, used.end());
+            old = std::max(old, std::min(used[used.size() - kMostKnown / 2], m_turn - 2));
+        } else if (m_turn % 120) return;
+        std::erase_if(m_table, [&](auto const& k) { return k.second.used < old; });
     }
     // One step of the game at this moment for all plays that are equally far along.
     struct First { std::shared_ptr<State const> after; uint64_t course = 0; };
@@ -1283,7 +1290,8 @@ class Search {
     // step, and when nothing gets any further, those from a while before that point join in, and more may go on together: twice as many
     // each time it fails, and from further back. In the end that is every manner, so what is found to be impossible is.
     std::vector<std::vector<Manner>> m_waiting;                    // by step
-    std::vector<std::vector<std::vector<Tired>>> m_done;           // by step and manner: at which heights it has gone on already
+    struct Done { float lo, hi; int id; uint16_t strain, wait; };
+    std::vector<std::vector<Done>> m_done;                         // by step: at which heights which manner has gone on already
     struct Loose { std::vector<Piece> pieces; std::vector<uint32_t> of; }; // `of`: 2 * manner + button
     std::vector<Loose> m_loose; int m_goal = -1; SearchLive* m_live = nullptr; int m_before = 0; size_t m_waits = 0; bool m_lined = false;              // some may be lines
 
@@ -1360,7 +1368,7 @@ class Search {
             if ((int)m_layers.size() <= t + 1) m_layers.emplace_back();
             m_now = std::move(now); now.clear();
             std::erase_if(m_now, [](Manner const& m) { return !m.ready || m.tired.empty(); });
-            auto& done = m_done[t]; done.resize(m_layers[t].keys.size());
+            auto& done = m_done[t];
             const bool sweeps = t <= last;                        // again where others have been
             if (sweeps) {
                 std::vector<int> where(m_layers[t].keys.size(), -1);
@@ -1371,7 +1379,14 @@ class Search {
                 }
                 m_waiting[t].clear();
             }
-            for (auto& m : m_now) { least(m.tired); without(m.tired, done[m.id]); heights(m); }
+            for (auto& m : m_now) least(m.tired);
+            if (!done.empty()) {
+                std::vector<int> where(m_layers[t].keys.size(), -1); std::vector<std::vector<Tired>> been(m_now.size());
+                for (size_t i = 0; i < m_now.size(); ++i) where[m_now[i].id] = (int)i;
+                for (Done const& d : done) if (where[d.id] >= 0) been[where[d.id]].push_back({d.lo, d.hi, d.strain, d.wait});
+                for (size_t i = 0; i < m_now.size(); ++i) without(m_now[i].tired, been[i]);
+            }
+            for (auto& m : m_now) heights(m);
             std::erase_if(m_now, [](Manner const& m) { return m.tired.empty(); });
             if (std::any_of(m_now.begin(), m_now.end(), [&](Manner const& m) { return there(m); })) {
                 while ((int)r.width.size() <= t) r.width.push_back(0);
@@ -1399,6 +1414,7 @@ class Search {
                 }
             }
             m_waits = 0; for (auto const& w : m_waiting) m_waits += w.size();
+            r.waited = std::max(r.waited, m_waits);
             for (size_t i = 0; i < m_now.size(); ++i) if (!chosen[i]) { m_waiting[t].push_back(std::move(m_now[i])); cut = true; }
             { size_t i = 0; std::erase_if(m_now, [&](Manner const&) { return !chosen[i++]; }); }
             // They may not take more than so much together: of the fullest steps only the most different ones stay.
@@ -1426,7 +1442,8 @@ class Search {
             if (t > last && last >= 0) { last = -1; back = 60; together = most; } // past it
             while ((int)r.width.size() <= t) r.width.push_back(0);
             r.width[t] = std::max(r.width[t], (int)m_now.size()); r.manners += (long long)m_now.size();
-            for (auto& m : m_now) done[m.id].insert(done[m.id].end(), m.tired.begin(), m.tired.end());
+            { size_t more = done.size(); for (auto const& m : m_now) more += m.tired.size(); done.reserve(more); } // there are many steps, so no room to spare
+            for (auto const& m : m_now) for (Tired const& g : m.tired) done.push_back({g.lo, g.hi, m.id, (uint16_t)g.strain, (uint16_t)g.wait});
             m_known.clear(); m_next.clear();
             auto const& keys = m_layers[t + 1].keys;
             for (size_t i = 0; i < keys.size(); ++i) m_known.emplace(keys[i], (int)i);
@@ -1434,6 +1451,7 @@ class Search {
             if (!step(start + t)) return false;
             tire();
             auto& loose = m_loose[t];
+            { size_t more = loose.of.size(); for (auto const& m : m_now) for (auto const& p : m.pieces) more += std::count_if(p.begin(), p.end(), [](Piece const& q) { return q.to != kDead; }); loose.pieces.reserve(more); loose.of.reserve(more); }
             for (auto const& m : m_now) { r.ranges += (long long)m.at.size(); for (int b = 0; b < 2; ++b) for (Piece const& p : m.pieces[b]) if (p.to != kDead) { loose.pieces.push_back(p); loose.of.push_back((uint32_t)(2 * m.id + b)); } }
             describe(m_layers[t + 1], m_next, start + t + 1);
             if (m_progress) { shown = std::max(shown, std::min(0.9f, 0.9f * std::fabs(m_layers[t + 1].x - m_sec.start.p1.x) / whole)); if (m_layers[t + 1].x != 0) m_progress(shown); }
@@ -1556,6 +1574,7 @@ std::string Regions::text() const {
     for (size_t i = 0; i < spent.size(); ++i) if (spent[i].first) { std::snprintf(part, sizeof part, "%s %lld/%lld", kinds[i], spent[i].second, spent[i].first); where += (where.empty() ? " (" : ", ") + std::string(part); }
     if (!where.empty()) out.insert(out.rfind("; manners"), "; steps/ranges" + where + "), one step enough for " + std::to_string(held) + " of " + std::to_string(tried) + "; told by two others " + std::to_string(told) + " with " + std::to_string(toldAsked) + " steps, " + std::to_string(untold) + " not so");
     if (resumed) out.insert(out.rfind("; manners"), "; went on from the real play " + std::to_string(resumed) + " times");
+    out.insert(out.rfind("; manners"), "; at most " + std::to_string(table) + " known and " + std::to_string(waited) + " waiting");
     if (sweeps) out.insert(out.rfind("; manners"), "; went back " + std::to_string(sweeps) + " times");
     for (size_t i = 0; i < width.size(); i += every) out += " " + std::to_string(i) + ":" + std::to_string(width[i]);
     return out;

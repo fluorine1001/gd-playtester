@@ -586,10 +586,11 @@ class Search {
     struct Same { Range at; int kind; }; // between two edges, in heights after the step; `kind` as in Job::quick
     struct Edges { std::vector<Job*> all; std::vector<Range> seen; std::vector<Same> same; std::vector<float> before, after, next; float turns = 1; }; // in heights before and after the step; `next`: where they may be a step later; `turns`: -1 if the button turns the movement around
     std::unordered_map<uint64_t, Edges> m_last;
-    static uint64_t shape(Player const& p, bool button) {
-        return (uint64_t)p.mode | (uint64_t)p.mini << 4 | (uint64_t)p.flipped << 5 | (uint64_t)p.grounded << 6 | (uint64_t)button << 7 | (uint64_t)p.speed << 8 | (uint64_t)(p.vy > 0) << 16 | (uint64_t)(p.vy < 0) << 17;
+    static uint64_t shape(Manner const& m, bool button) { // what has been used already has no edges any more
+        Player const& p = m.state.p1;
+        return mix(m.behind, (uint64_t)p.mode | (uint64_t)p.mini << 4 | (uint64_t)p.flipped << 5 | (uint64_t)p.grounded << 6 | (uint64_t)button << 7 | (uint64_t)p.speed << 8 | (uint64_t)(p.vy > 0) << 16 | (uint64_t)(p.vy < 0) << 17);
     }
-    uint64_t shapeOf(Job const& j) const { Player const& p = m_now[j.from].state.p1; return shape(p, j.button) | (uint64_t)bits(p.x) << 32; }
+    uint64_t shapeOf(Job const& j) const { Manner const& m = m_now[j.from]; return mix(shape(m, j.button), bits(m.state.p1.x)); }
     static float moves(Player const& p) { return (float)(p.vy * 0.9 * p.dir() / 4); } // only where to look
     // What the whole range does if it moves by `by`, as far as others have told; 0 if there may be an edge in it.
     // `about`: how far it goes is only estimated.
@@ -654,7 +655,7 @@ class Search {
             good = ask(jobs, tick, &found);
         }
         for (auto& [k, f] : found) if (f.before.size() < 40) {
-            auto& l = m_last[(uint32_t)k];
+            auto& l = m_last[shape(m_now[f.all[0]->from], f.all[0]->button)];
             l.next.clear();
             for (float e : f.after) {
                 const auto it = std::lower_bound(l.after.begin(), l.after.end(), e); float by = 9;
@@ -776,7 +777,7 @@ class Search {
                     std::vector<float> ys;
                     auto hint = [&](float at, float side) { if (at > j.at.lo && at < j.at.hi) { ys.push_back(at); j.hints.push_back({at, side}); } };
                     for (float c : cuts) for (float at : {c, c - by}) if (!within(at + by)) hint(at, 3e-3f);
-                    Edges const* guess = known; if (!known && j.touch == 2) if (const auto last = m_last.find(shape(m.state.p1, j.button)); last != m_last.end()) guess = &last->second;
+                    Edges const* guess = known; if (!known && j.touch == 2) if (const auto last = m_last.find(shape(m, j.button)); last != m_last.end()) guess = &last->second;
                     if (guess) {
                         for (float e : guess->before) hint(e, kFine);
                         for (float e : guess->after) hint(e - by, kFine);

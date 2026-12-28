@@ -583,7 +583,7 @@ class Search {
     // one shape at one place, as few as cover all heights find the edges, and the others only look right there. The edges of a flat
     // side also stay where they were a step before, and those of a slope move on evenly.
     struct Same { Range at; int kind; }; // between two edges, in heights after the step; `kind` as in Job::quick
-    struct Edges { std::vector<Job*> all; std::vector<Range> seen; std::vector<Same> same; std::vector<float> before, after, next; }; // in heights before and after the step; `next`: where they may be a step later
+    struct Edges { std::vector<Job*> all; std::vector<Range> seen; std::vector<Same> same; std::vector<float> before, after, next; float turns = 1; }; // in heights before and after the step; `next`: where they may be a step later; `turns`: -1 if the button turns the movement around
     std::unordered_map<uint64_t, Edges> m_last;
     static uint64_t shape(Player const& p, bool button) {
         return (uint64_t)p.mode | (uint64_t)p.mini << 4 | (uint64_t)p.flipped << 5 | (uint64_t)p.grounded << 6 | (uint64_t)button << 7 | (uint64_t)p.speed << 8 | (uint64_t)(p.vy > 0) << 16 | (uint64_t)(p.vy < 0) << 17;
@@ -594,8 +594,10 @@ class Search {
     // `about`: how far it goes is only estimated.
     static int whole(Edges const& f, Job const& j, float by, bool about) {
         for (float e : f.before) if (e > j.at.lo - .01f && e < j.at.hi + .01f) return 0;
+        // A little beyond where others have been is fine as long as no edge is known there.
+        for (float e : f.after) if (e > j.at.lo + by - .01f && e < j.at.hi + by + .01f) return 0;
         for (auto const& g : f.same) {
-            const float apart = about && g.kind != 1 ? .5f : -kFine;
+            const float apart = about && g.kind != 1 ? .5f : -.15f;
             if (g.at.lo + apart <= j.at.lo + by && j.at.hi + by <= g.at.hi - apart) return g.kind;
         }
         return 0;
@@ -621,6 +623,7 @@ class Search {
         for (auto& [k, f] : found) {
             for (Job* p : f.all) {
                 Job const& j = *p;
+                if (const float about = moves(m_now[j.from].state.p1); std::fabs(j.by - about) >= .5f) f.turns = -1;
                 f.seen.push_back({j.at.lo + j.by, j.at.hi + j.by});
                 for (size_t i = 0; i + 1 < j.samples.size(); ++i) {
                     Sample const &a = j.samples[i], &b = j.samples[i + 1];
@@ -644,7 +647,8 @@ class Search {
         if (!held.empty()) {
             for (auto& [j, more] : held) {
                 j->more = std::move(more);
-                if (const int kind = whole(found.at(shapeOf(*j)), *j, moves(m_now[j->from].state.p1), true)) { j->quick = kind; j->more = {{(j->at.lo + j->at.hi) / 2, 0, 0}}; }
+                if (const int kind = whole(found.at(shapeOf(*j)), *j, moves(m_now[j->from].state.p1) * found.at(shapeOf(*j)).turns, true)) {
+                    ++r.tried; j->quick = kind; j->more = {{(j->at.lo + j->at.hi) / 2, 0, 0}}; }
             }
             good = ask(jobs, tick, &found);
         }
@@ -739,9 +743,10 @@ class Search {
                 if (j.touch == 0 || j.point()) continue;
                 if (j.quick) {
                     Sample const& s = j.samples[0]; const Edges& f = found->at(shapeOf(j));
-                    const float about = moves(m_now[j.from].state.p1), by = s.next >= 0 && std::fabs(s.to - s.y - about) < .5f ? s.to - s.y : about;
+                    const float about = moves(m_now[j.from].state.p1) * f.turns, by = s.next >= 0 && std::fabs(s.to - s.y - about) < .5f ? s.to - s.y : about;
                     // One that lands or dies does not tell how far it would have gone.
                     const bool right = (s.next == kDead) == (j.quick == 3) && whole(f, j, by, j.quick != 1) == j.quick && (j.quick != 1 || by == s.to - s.y);
+                    r.held += right;
                     if (right) { j.trusted = j.begun = true; continue; }
                     j.quick = 0; j.more = {{j.at.lo, 0, 0}, {j.at.hi, 0, 0}};
                     continue;
@@ -754,10 +759,10 @@ class Search {
                     const float move = std::fabs(m.state.p1.vy) / 4 + 2;
                     if (seen != j.from) { edges(world, m.state.p1, tick, m.state.acts, m.at.front().lo - move, m.at.back().hi + move, cuts, tilted); std::sort(cuts.begin(), cuts.end()); seen = j.from; }
                     // How far it goes, by one that has neither landed nor died.
-                    const float about = moves(m.state.p1); float by = about;
-                    for (auto const& s : j.samples) if (s.next >= 0 && std::fabs(s.to - s.y - about) < .5f) { by = s.to - s.y; break; }
+                    const Edges* known = found && j.touch == 2 ? &found->at(shapeOf(j)) : nullptr;
+                    const float about = moves(m.state.p1) * (known ? known->turns : 1); float by = about;
+                    for (auto const& s : j.samples) if (s.next >= 0 && (std::fabs(s.to - s.y - about) < .5f || (!known && std::fabs(s.to - s.y + about) < .5f))) { by = s.to - s.y; break; }
                     j.by = by;
-                    Edges const* known = found && j.touch == 2 ? &found->at(shapeOf(j)) : nullptr;
                     auto within = [&](float y) { return known && std::any_of(known->seen.begin(), known->seen.end(), [&](Range g) { return y > g.lo && y < g.hi; }); };
                     // One step in between any two places where something may change. Only if that shows that something does, the places themselves.
                     std::vector<float> ys;
@@ -980,7 +985,7 @@ std::string Regions::text() const {
     static const char* const kinds[] = {"free", "one height", "first at edges", "with known edges", "partly known edges", "lines"};
     std::string where;
     for (size_t i = 0; i < spent.size(); ++i) if (spent[i].first) { std::snprintf(part, sizeof part, "%s %lld/%lld", kinds[i], spent[i].second, spent[i].first); where += (where.empty() ? " (" : ", ") + std::string(part); }
-    if (!where.empty()) out.insert(out.rfind("; manners"), "; steps/ranges" + where + ")");
+    if (!where.empty()) out.insert(out.rfind("; manners"), "; steps/ranges" + where + "), one step enough for " + std::to_string(held) + " of " + std::to_string(tried));
     for (size_t i = 0; i < width.size(); i += every) out += " " + std::to_string(i) + ":" + std::to_string(width[i]);
     return out;
 }

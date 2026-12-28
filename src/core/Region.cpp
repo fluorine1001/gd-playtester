@@ -1379,6 +1379,7 @@ Regions regions(Simulator const& sim, Section const& section, float further, std
     for (;;) {
         Search s(sim, section, further, cancel, progress); s.most = most;
         Regions r = s.run();
+        if (!(cancel && *cancel) && sim.game->amend()) continue;
         // Surviving for a while after the end is better, but not always there is anything to survive in.
         if (!most || r.through) return r;
         // More together leaves less to keep, up to everything at once.

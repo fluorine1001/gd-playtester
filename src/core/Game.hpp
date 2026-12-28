@@ -70,6 +70,9 @@ public:
 
     explicit Game(Simulator const& like) : m_like(like) { m_like.game = nullptr; m_like.clickCost = 0; }
     virtual ~Game() = default;
+    // Between two searches: whether something assumed about the level has turned out wrong. It is put right then, and the search has to be
+    // done again, because it may have taken plays for the same that are not.
+    virtual bool amend() { return false; }
 
     // For other threads. After `close` nothing moves any more: every play counts as over.
     void fly(Try* tries, size_t count, After const& after);

@@ -990,7 +990,6 @@ Physics::Physics(PlayLayer* layer, gdp::Simulator const& like, gdp::World const&
     : Game(like), m_layer(layer), m_world(world), m_plain(std::move(plain)), m_level(m_plain) {
     std::set<int> uids;
     std::set<GameObject*> own;
-    reaches.clear(); leaps.clear();
     for (auto const& t : m_plain->things) own.insert(t.object);
     for (auto const& o : world.objects) { uids.insert(o.uid); m_kinds.emplace(o.uid, o.kind); }
     auto const& gone = m_plain->shared->gone;
@@ -998,20 +997,46 @@ Physics::Physics(PlayLayer* layer, gdp::Simulator const& like, gdp::World const&
         if (!obj) continue;
         m_all.push_back(obj);
         if (!own.contains(obj)) m_still.push_back({obj, std::binary_search(gone.begin(), gone.end(), obj)});
-        if (auto e = typeinfo_cast<EnhancedGameObject*>(obj)) {
-            m_usable.push_back(e);
-            auto const kind = m_kinds.find(obj->m_uniqueID); const auto type = obj->m_objectType;
-            if (kind != m_kinds.end() ? kind->second == Kind::Decoration : type == GameObjectType::SecretCoin || type == GameObjectType::UserCoin
-                || type == GameObjectType::InverseMirrorPortal || type == GameObjectType::NormalMirrorPortal) reaches[obj] = {.last = -1e30f};
-        }
+        if (auto e = typeinfo_cast<EnhancedGameObject*>(obj)) m_usable.push_back(e);
         if (!uids.contains(obj->m_uniqueID) || (obj->m_objectID != 1917 && obj->m_objectID != 2900)) continue;
         if (auto e = typeinfo_cast<EffectGameObject*>(obj); e && !e->m_isTouchTriggered && !e->m_isSpawnTriggered) m_gates.push_back({e, (float)e->m_positionX});
     }
-    std::set<int> moving; for (auto obj : own) moving.insert(obj->m_uniqueID);
+    // As long as no play makes the level go on otherwise, everything that moves is where the recording has it.
+    auto const& shared = *m_plain->shared;
+    m_follows = shared.led.empty() && shared.clicks.empty() && !shared.events
+        && std::none_of(world.objects.begin(), world.objects.end(), [](auto const& o) { return o.kind == Kind::TriggerOrb || o.kind == Kind::TouchTrigger; });
+    measure();
+    m_spots.resize(m_plain->things.size()); m_cursor.assign(m_plain->things.size(), 0);
+    m_moving = std::count_if(m_plain->things.begin(), m_plain->things.end(), [](auto const& t) { return t.places->size() > 1; }) > 24;
+}
+
+void Physics::measure() {
+    reaches.clear(); leaps.clear();
+    auto const& world = m_world;
+    for (auto e : m_usable) {
+        auto const kind = m_kinds.find(e->m_uniqueID); const auto type = e->m_objectType;
+        if (kind != m_kinds.end() ? kind->second == Kind::Decoration : type == GameObjectType::SecretCoin || type == GameObjectType::UserCoin
+            || type == GameObjectType::InverseMirrorPortal || type == GameObjectType::NormalMirrorPortal) reaches[e] = {.last = -1e30f};
+    }
+    std::set<int> moving; std::unordered_map<int, Flight::Reach> ways;
+    for (auto const& t : m_plain->things) {
+        const int uid = t.object->m_uniqueID;
+        moving.insert(uid);
+        if (!m_follows || !t.places || t.places->empty()) continue;
+        Flight::Reach w{1e30f, -1e30f, 1e30f, -1e30f, -1e30f}; auto const& first = t.places->front().second;
+        for (auto const& [from, p] : *t.places) {
+            const float x = (float)p.x, y = (float)p.y;
+            const float larger = std::max({1.f, std::fabs(p.scaleX) / std::max(std::fabs(first.scaleX), .01f), std::fabs(p.scaleY) / std::max(std::fabs(first.scaleY), .01f)});
+            const float r = t.reach * 1.5f * larger + 40; // turned, it takes more room
+            w = {std::min(w.since, x - r), std::max(w.until, x + r), std::min(w.lo, y - r), std::max(w.hi, y + r), std::max(w.last, x + r)};
+        }
+        ways[uid] = w;
+    }
     const bool back = std::any_of(world.objects.begin(), world.objects.end(), [&](auto const& o) { return o.kind == Kind::Reverse || o.kind == Kind::Rotate || (o.hasExit && !o.keepX && moving.contains(o.uid)); });
     if (!back) {
         std::unordered_map<int, Flight::Reach> ends;
         for (auto const& o : world.objects) {
+            if (moving.contains(o.uid)) { if (auto const it = ways.find(o.uid); it != ways.end()) ends.emplace(*it); else ends.emplace(o.uid, Flight::Reach{}); continue; }
             const float w = gdp::World::extent(o) + 40, h = gdp::World::tall(o) + 40;
             auto& r = ends.try_emplace(o.uid, Flight::Reach{1e30f, -1e30f, 1e30f, -1e30f, -1e30f}).first->second;
             r = {std::min(r.since, o.x - w), std::max(r.until, o.x + w), std::min(r.lo, o.y - h), std::max(r.hi, o.y + h), std::max(r.last, o.x + w)};
@@ -1025,13 +1050,19 @@ Physics::Physics(PlayLayer* layer, gdp::Simulator const& like, gdp::World const&
             }
         }
         for (auto const& [obj, gone] : m_still) if (auto const it = ends.find(obj->m_uniqueID); it != ends.end()) reaches.try_emplace(obj, it->second);
+        for (auto const& t : m_plain->things) if (auto const it = ends.find(t.object->m_uniqueID); it != ends.end()) reaches.try_emplace(t.object, it->second);
     }
     for (auto const& o : world.objects) if (o.kind == Kind::Teleport || o.kind == Kind::TeleportOrb || o.kind == Kind::Spider || o.kind == Kind::SpiderOrb || o.kind == Kind::SpiderPad) {
+        if (auto const it = ways.find(o.uid); it != ways.end()) { leaps.push_back({it->second.since, it->second.until}); continue; }
         const float w = moving.contains(o.uid) ? 1e30f : gdp::World::extent(o) + 40;
         leaps.push_back({o.x - w, o.x + w});
     }
-    m_spots.resize(m_plain->things.size()); m_cursor.assign(m_plain->things.size(), 0);
-    m_moving = std::count_if(m_plain->things.begin(), m_plain->things.end(), [](auto const& t) { return t.places->size() > 1; }) > 24;
+}
+
+bool Physics::amend() {
+    if (!m_follows || !m_varies) return false;
+    m_follows = false; measure();
+    return true;
 }
 
 bool Physics::onlyLooks(int id) {
@@ -1532,6 +1563,7 @@ Physics::What Physics::clicked(Flight const& flight) const {
 std::shared_ptr<Recording> Physics::branch(std::shared_ptr<Recording const> const& level, int tick, What const& what, uint64_t aim) {
     auto& found = m_branches[{level.get(), {tick, what}}];
     if (found) return found;
+    m_varies = true;
     found = std::make_shared<Recording>();
     found->like(*m_plain);
     found->origin = level;

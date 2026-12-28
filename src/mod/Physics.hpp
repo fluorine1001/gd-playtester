@@ -211,6 +211,9 @@ public:
     static Physics* active;
     // Where a player can touch an object again after having used it. Never again if it changes nothing about how a play goes
     // on; always if it is not in here, as it moves, or the level can lead back.
+    bool amend() override;
+    void measure();                                                  // works out `reaches` and `leaps`
+    bool m_follows = false; std::atomic<bool> m_varies{false};       // things that move are where the recording has them in every play; not so
     static inline std::unordered_map<GameObject*, Flight::Reach> reaches;
     static inline std::vector<std::pair<float, float>> leaps; // between which x something can take a player to another place at once
     void died(GameObject* killer) { if (!m_dead) { m_dead = true; m_killer = killer ? killer->m_uniqueID : 0; } }

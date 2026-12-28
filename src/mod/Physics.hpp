@@ -238,6 +238,7 @@ private:
     void lead(int tick);                                             // the game moves what goes along with this player
     void step(int tick, bool button);
     std::shared_ptr<Recording> branch(std::shared_ptr<Recording const> const& level, int tick, What const& what, uint64_t aim = 0);
+    What clicked(Flight const& flight) const;                        // what a press does to the level in the next step
     bool have(std::shared_ptr<Recording const> const& level, int tick, std::shared_ptr<Press const> const& presses); // or orders it
     void prepare(Recording& flight, std::shared_ptr<Recording const> const& source, int limit, bool whole);
     void rewind(Recording& level, bool button);                      // finds the play as it was before the last step

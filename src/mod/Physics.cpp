@@ -1262,7 +1262,9 @@ void Physics::step(int tick, bool button) {
         setThings(tick - 1); setWorld(tick);
         m_presses = std::make_shared<Press const>(Press{tick, button, m_presses});
         press(button);
-        m_influences.clear(); // the recording has them
+        // A recording that has been made for this press has what it did. Otherwise it still has to get one: the press
+        // also uses the orbs that the player is in already.
+        if (m_level->allowed == tick) m_influences.clear();
     }
     const auto begin = m_timing ? std::chrono::steady_clock::now() : std::chrono::steady_clock::time_point{};
     lead(tick);
@@ -1340,7 +1342,7 @@ gdp::ShotPtr Physics::advance(gdp::State const& s, bool button, int tick, bool k
     if (s.shot != live()) {
         auto const& flight = static_cast<Flight const&>(*s.shot);
         auto level = flight.level;
-        if (waits(s.p1.worldX()) && pressed(flight) != button) level = branch(level, now, {-1});
+        if (waits(s.p1.worldX()) && pressed(flight) != button) level = branch(level, now, clicked(flight));
         if (level->refused) { ++m_cut; seen.dead = true; return live(); }
         enter(level, now);
         load(flight);
@@ -1449,6 +1451,21 @@ bool Physics::waits(float x) const {
     return std::any_of(all.begin(), all.end(), [&](auto const& c) { return x >= c.second - 30; });
 }
 
+// What a press does to the level: the click triggers, which are the same for everyone, and the orbs that this play is in.
+Physics::What Physics::clicked(Flight const& flight) const {
+    What what{-1};
+    if (!flight.extra) return what;
+    for (int k = 0; k < 2; ++k) for (auto o : flight.extra->touching[k]) {
+        const auto known = m_kinds.find(o->m_uniqueID);
+        if (!hears() && (known == m_kinds.end() || known->second != Kind::TriggerOrb)) continue;
+        const auto used = std::find_if(flight.extra->spent.begin(), flight.extra->spent.end(), [&](auto const& s) { return s.first == o; });
+        const bool spent = used != flight.extra->spent.end() && (used->second & (k + 1));
+        what.push_back(o->m_uniqueID * 4 + k * 2 + spent);
+    }
+    std::sort(what.begin(), what.end());
+    return what;
+}
+
 // The recording for plays that do `what` to the level in step `tick` of another one.
 std::shared_ptr<Recording> Physics::branch(std::shared_ptr<Recording const> const& level, int tick, What const& what, uint64_t aim) {
     auto& found = m_branches[{level.get(), {tick, what}}];
@@ -1530,7 +1547,7 @@ bool Physics::ready(gdp::State const& s, bool button, int tick) {
     if (!have(flight.level, now, flight.presses)) return false;
     if (flight.level->refused || !waits(s.p1.worldX()) || pressed(flight) == button) return true;
     // The button sets something off in this step, so the level has to be known before.
-    auto level = branch(flight.level, now, {-1});
+    auto level = branch(flight.level, now, clicked(flight));
     if (!level->flown && !level->expected) { level->expected = level->before = s.shot; level->expectedAt = now; level->down = button; }
     return have(level, now, std::make_shared<Press const>(Press{now, button, flight.presses}));
 }

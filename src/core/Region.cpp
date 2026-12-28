@@ -288,10 +288,13 @@ class Search {
     Crew m_crew{std::min(3, spareCores())};
 
     static uint64_t keyOf(State const& s, uint64_t loose, uint64_t behind, uint64_t course) {
-        uint64_t h = mix(bits(s.p1.x), (uint64_t)s.p1.button | (uint64_t)s.turns << 8);
+        return mix(mix(mix(sceneOf(s, bits(s.p1.x)), loose), behind), course);
+    }
+    // What the level is like for this one, apart from `course`.
+    static uint64_t sceneOf(State const& s, uint64_t h) {
+        h = mix(h, (uint64_t)s.p1.button | (uint64_t)s.turns << 8);
         for (int k = 0; k < s.acts.count; ++k) h = mix(h, (uint64_t)s.acts.change[k] << 32 | (uint32_t)s.acts.tick[k]);
-        h = mix(h, bits(s.p1.floor) | (uint64_t)bits(s.p1.ceil) << 32);
-        return mix(mix(mix(h, loose), behind), course);
+        return mix(h, bits(s.p1.floor) | (uint64_t)bits(s.p1.ceil) << 32);
     }
     static uint64_t keyOf(State const& s, int tick) { return keyOf(s, s.shot->loose(), s.shot->behind(s.p1.x), s.shot->course(tick)); }
     static uint64_t along(State const& s, bool button) {
@@ -797,9 +800,10 @@ class Search {
     // one shape at one place, as few as cover all heights find the edges, and the others only look right there. The edges of a flat
     // side also stay where they were a step before, and those of a slope move on evenly.
     std::unordered_map<uint64_t, Edges> m_last;
-    static uint64_t shape(Manner const& m, bool button, Range at) { // what has been used already has no edges any more
+    // Only in the same level, and what has been used already has no edges any more.
+    static uint64_t shape(Manner const& m, bool button, Range at, int tick) {
         Player const& p = m.state.p1; const bool all = m.state.dual || p.mode == Mode::Spider;
-        return mix(mix(m.stance, m.origin->around(p.x, all ? -1e30f : at.lo, all ? 1e30f : at.hi)), (uint64_t)p.mode | (uint64_t)p.mini << 4 | (uint64_t)p.flipped << 5 | (uint64_t)p.grounded << 6 | (uint64_t)button << 7 | (uint64_t)p.speed << 8 | (uint64_t)(p.vy > 0) << 16 | (uint64_t)(p.vy < 0) << 17 | (uint64_t)slow(p) << 18);
+        return mix(mix(mix(sceneOf(m.state, m.stance), m.origin->course(tick)), m.origin->around(p.x, all ? -1e30f : at.lo, all ? 1e30f : at.hi)), (uint64_t)p.mode | (uint64_t)p.mini << 4 | (uint64_t)p.flipped << 5 | (uint64_t)p.grounded << 6 | (uint64_t)button << 7 | (uint64_t)p.speed << 8 | (uint64_t)(p.vy > 0) << 16 | (uint64_t)(p.vy < 0) << 17 | (uint64_t)slow(p) << 18);
     }
     uint64_t shapeOf(Job const& j) const { return mix(j.shape, bits(m_now[j.from].state.p1.x)); }
     // May turn around within the step. Whether one comes up or down decides what it meets, so these are never taken to be like others.
@@ -820,7 +824,7 @@ class Search {
     bool ask(std::vector<Job>& jobs, int tick) {
         std::unordered_map<uint64_t, Edges> found;
         for (auto& j : jobs) if (j.touch == 2 && !j.more.empty() && !j.point() && !m_now[j.from].lined) {
-            j.shape = shape(m_now[j.from], j.button, j.at);
+            j.shape = shape(m_now[j.from], j.button, j.at, tick);
             found[shapeOf(j)].all.push_back(&j);
         }
         std::vector<std::pair<Job*, std::vector<Sample>>> held; std::unordered_map<uint64_t, Group> groups;

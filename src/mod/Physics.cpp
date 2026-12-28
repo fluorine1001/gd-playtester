@@ -801,8 +801,8 @@ void Recording::settle(std::shared_ptr<Recording const> const& plain) {
         auto const& was = *b.places; auto const& now = *t.places;
         size_t a = was.empty() ? 0 : placeAt(was, from), z = a;
         while (z < was.size() && was.tick(z) < stop) ++z;
-        // Of what is far away, nobody has kept track.
-        bool same = t.met < 0 && b.met < from;
+        // What has been far away all the time cannot have been touched, and nobody has kept track of it.
+        bool same = t.met < 0;
         if (!same) {
             same = z - a == now.size();
             for (size_t k = 0; same && k < now.size(); ++k) same = (k == 0 || was.tick(a + k) == now.tick(k)) && was.place(a + k) == now.place(k);

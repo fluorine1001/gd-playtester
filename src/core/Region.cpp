@@ -732,6 +732,7 @@ class Search {
                         if (t.kind == 3) right &= a.to == kDead;
                         else if (t.kind == 4) right &= a.to != kDead && a.to == freely(free, m, tick) && std::fabs(a.at - a.y - free.part->piece.by) < 1e-3f;
                         else right &= a.to != kDead && a.info == t.info && (!one || (a.to == one->to && std::fabs(t.kind == 2 ? a.at - one->at : a.at - a.y - (one->at - one->y)) < 1e-3f));
+                        if (t.kind == 2 && a.to == freely(free, m, tick) && std::fabs(a.at - a.y - free.part->piece.by) < 1e-3f) right = false; // it went by
                         one = &a;
                     }
                     of.push_back(one);
@@ -798,9 +799,11 @@ class Search {
     std::unordered_map<uint64_t, Edges> m_last;
     static uint64_t shape(Manner const& m, bool button, Range at) { // what has been used already has no edges any more
         Player const& p = m.state.p1; const bool all = m.state.dual || p.mode == Mode::Spider;
-        return mix(mix(m.stance, m.origin->around(p.x, all ? -1e30f : at.lo, all ? 1e30f : at.hi)), (uint64_t)p.mode | (uint64_t)p.mini << 4 | (uint64_t)p.flipped << 5 | (uint64_t)p.grounded << 6 | (uint64_t)button << 7 | (uint64_t)p.speed << 8 | (uint64_t)(p.vy > 0) << 16 | (uint64_t)(p.vy < 0) << 17);
+        return mix(mix(m.stance, m.origin->around(p.x, all ? -1e30f : at.lo, all ? 1e30f : at.hi)), (uint64_t)p.mode | (uint64_t)p.mini << 4 | (uint64_t)p.flipped << 5 | (uint64_t)p.grounded << 6 | (uint64_t)button << 7 | (uint64_t)p.speed << 8 | (uint64_t)(p.vy > 0) << 16 | (uint64_t)(p.vy < 0) << 17 | (uint64_t)slow(p) << 18);
     }
     uint64_t shapeOf(Job const& j) const { return mix(j.shape, bits(m_now[j.from].state.p1.x)); }
+    // May turn around within the step. Whether one comes up or down decides what it meets, so these are never taken to be like others.
+    static bool slow(Player const& p) { return std::fabs(p.vy) < .3f; }
     static float moves(Player const& p) { return (float)(p.vy * 0.9 * p.dir() / 4); } // only where to look
     // What the whole range does if it moves by `by`, as far as others have told; 0 if there may be an edge in it.
     // `about`: how far it goes is only estimated.
@@ -869,7 +872,7 @@ class Search {
         if (!held.empty()) {
             for (auto& [j, more] : held) {
                 j->more = std::move(more);
-                if (const int kind = whole(found.at(shapeOf(*j)), *j, moves(m_now[j->from].state.p1) * found.at(shapeOf(*j)).turns, true)) {
+                if (const int kind = slow(m_now[j->from].state.p1) ? 0 : whole(found.at(shapeOf(*j)), *j, moves(m_now[j->from].state.p1) * found.at(shapeOf(*j)).turns, true)) {
                     ++r.tried; j->quick = kind; j->more = {{(j->at.lo + j->at.hi) / 2, 0, 0}}; }
             }
             good = ask(jobs, tick, &found);
@@ -968,7 +971,7 @@ class Search {
                     Sample const& s = j.samples[0]; const Edges& f = found->at(shapeOf(j));
                     const float about = moves(m_now[j.from].state.p1) * f.turns, by = s.next >= 0 && std::fabs(s.to - s.y - about) < .5f ? s.to - s.y : about;
                     // One that lands or dies does not tell how far it would have gone.
-                    bool right = (s.next == kDead) == (j.quick == 3) && whole(f, j, by, j.quick != 1) == j.quick && (j.quick != 1 || by == s.to - s.y);
+                    bool right = (s.next == kDead) == (j.quick == 3) && (j.quick != 2 || by != s.to - s.y || std::fabs(by - about) > .01f) && whole(f, j, by, j.quick != 1) == j.quick && (j.quick != 1 || by == s.to - s.y);
                     // Beyond where others have been no object may begin or end either.
                     if (right && j.quick == 1 && !whole(f, j, by, false, kFine)) {
                         Manner const& m = m_now[j.from]; const float move = std::fabs(m.state.p1.vy) / 4 + 2;

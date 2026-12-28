@@ -629,8 +629,8 @@ class Search {
     // it dies or meets nothing, and one step is enough where it lands.
     struct Told {
         Range at; int kind, info; bool start = false, stop = false; // `start` and `stop`: its ends have to be asked
-        // Which heights are asked: none where nothing is left to know.
-        std::array<std::pair<float, bool>, 3> asks() const { return {{{at.lo, start}, {(at.lo + at.hi) / 2, kind < 3 && !start && !stop}, {at.hi, stop}}}; }
+        // Which heights are asked. Only the middle surely lies in it, so what the ends say is compared with that.
+        std::array<std::pair<float, bool>, 3> asks() const { return {{{at.lo, start}, {(at.lo + at.hi) / 2, kind < 3}, {at.hi, stop}}}; }
     }; // in heights after the step; `kind` as in Job::quick, or 4: meets nothing
     struct Witness { float by; std::vector<Told> parts; };
     struct Group { std::vector<Witness> all; std::vector<std::pair<Job*, std::vector<Sample>>> waits; };

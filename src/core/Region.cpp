@@ -262,7 +262,7 @@ class Search {
         h = mix(h, bits(s.p1.floor) | (uint64_t)bits(s.p1.ceil) << 32);
         return mix(mix(mix(h, loose), behind), course);
     }
-    static uint64_t keyOf(State const& s, int tick) { return keyOf(s, s.shot->loose(), s.shot->behind(), s.shot->course(tick)); }
+    static uint64_t keyOf(State const& s, int tick) { return keyOf(s, s.shot->loose(), s.shot->behind(s.p1.x), s.shot->course(tick)); }
     static uint64_t along(State const& s, bool button) {
         uint64_t h = mix(bits(s.p1.x), (uint64_t)s.p1.speed | (uint64_t)s.turns << 8 | (uint64_t)(button != s.p1.button) << 16);
         for (int k = 0; k < s.acts.count; ++k) h = mix(h, (uint64_t)s.acts.change[k] << 32 | (uint32_t)s.acts.tick[k]);
@@ -272,7 +272,7 @@ class Search {
     static uint64_t kindOf(State const& s, int tick) {
         State t = s; t.p1.x = 0;
         if (s.dual) t.p1.floor += 3 * s.p2.floor, t.p1.ceil += 3 * s.p2.ceil;
-        return keyOf(t, s.shot->loose(), s.shot->behind(), s.shot->course(tick));
+        return keyOf(t, s.shot->loose(), s.shot->behind(s.p1.x), s.shot->course(tick));
     }
     int settle(State const& s, uint8_t moves, int tick) {
         Line l{moves, placesOf(s)};
@@ -288,7 +288,7 @@ class Search {
         return {it->second, fresh};
     }
     int settle(State&& s, int tick) {
-        const uint64_t loose = s.shot->loose(), behind = s.shot->behind();
+        const uint64_t loose = s.shot->loose(), behind = s.shot->behind(s.p1.x);
         const uint64_t key = keyOf(s, loose, behind, s.shot->course(tick));
         return settle(std::move(s), loose, behind, key, tick);
     }
@@ -302,10 +302,11 @@ class Search {
         State s = from.state;
         s.p1 = part.after.p1; s.p1.x = first.after->p1.x; s.p1.y = part.piece.fixed ? part.piece.by : from.state.p1.y + part.piece.by;
         s.p1.used = from.state.p1.used; s.p1.usedPos = from.state.p1.usedPos; s.p1.strain = s.p1.wait = 0; s.acts = first.after->acts;
-        const auto [at, fresh] = place(keyOf(s, part.loose, from.behind, from.origin->course(tick + 1)), tick + 1);
+        const uint64_t behind = from.origin->behind(s.p1.x);
+        const auto [at, fresh] = place(keyOf(s, part.loose, behind, from.origin->course(tick + 1)), tick + 1);
         if (fresh) {
             auto& m = m_next[at];
-            m.clicks = !s.p1.button; m.loose = part.loose; m.behind = from.behind; m.origin = from.origin; m.example = &part.after; m.now = first.after;
+            m.clicks = !s.p1.button; m.loose = part.loose; m.behind = behind; m.origin = from.origin; m.example = &part.after; m.now = first.after;
             m.since = button == from.state.p1.button ? from.since : std::make_shared<Game::Trail const>(Game::Trail{tick, button, from.since});
             s.shot.reset(); m.state = std::move(s);
         }
@@ -346,7 +347,7 @@ class Search {
                 Answer& w = m_answers[which[k]]; State const& s = w.state;
                 w.asked = true;
                 if (s.dead()) continue;
-                w.loose = s.shot->loose(); w.behind = s.shot->behind();
+                w.loose = s.shot->loose(); w.behind = s.shot->behind(s.p1.x);
                 w.key = m_now[m_asks[first + which[k]].from].lined || !plain(s) ? kindOf(s, tick + 1) : keyOf(s, w.loose, w.behind, s.shot->course(tick + 1));
             }
         }
@@ -592,12 +593,12 @@ class Search {
     static float moves(Player const& p) { return (float)(p.vy * 0.9 * p.dir() / 4); } // only where to look
     // What the whole range does if it moves by `by`, as far as others have told; 0 if there may be an edge in it.
     // `about`: how far it goes is only estimated.
-    static int whole(Edges const& f, Job const& j, float by, bool about) {
+    static int whole(Edges const& f, Job const& j, float by, bool about, float beyond = .15f) {
         for (float e : f.before) if (e > j.at.lo - .01f && e < j.at.hi + .01f) return 0;
         // A little beyond where others have been is fine as long as no edge is known there.
         for (float e : f.after) if (e > j.at.lo + by - .01f && e < j.at.hi + by + .01f) return 0;
         for (auto const& g : f.same) {
-            const float apart = about && g.kind != 1 ? .5f : -.15f;
+            const float apart = about && g.kind != 1 ? .5f : -beyond;
             if (g.at.lo + apart <= j.at.lo + by && j.at.hi + by <= g.at.hi - apart) return g.kind;
         }
         return 0;
@@ -745,7 +746,14 @@ class Search {
                     Sample const& s = j.samples[0]; const Edges& f = found->at(shapeOf(j));
                     const float about = moves(m_now[j.from].state.p1) * f.turns, by = s.next >= 0 && std::fabs(s.to - s.y - about) < .5f ? s.to - s.y : about;
                     // One that lands or dies does not tell how far it would have gone.
-                    const bool right = (s.next == kDead) == (j.quick == 3) && whole(f, j, by, j.quick != 1) == j.quick && (j.quick != 1 || by == s.to - s.y);
+                    bool right = (s.next == kDead) == (j.quick == 3) && whole(f, j, by, j.quick != 1) == j.quick && (j.quick != 1 || by == s.to - s.y);
+                    // Beyond where others have been no object may begin or end either.
+                    if (right && j.quick == 1 && !whole(f, j, by, false, kFine)) {
+                        Manner const& m = m_now[j.from]; const float move = std::fabs(m.state.p1.vy) / 4 + 2;
+                        edges(world, m.state.p1, tick, m.state.acts, j.at.lo - move, j.at.hi + move, cuts, tilted); seen = -1;
+                        auto close = [&](float y) { return y > j.at.lo - .3f && y < j.at.hi + .3f; };
+                        right = tilted.empty() && std::none_of(cuts.begin(), cuts.end(), [&](float c) { return close(c) || close(c - by); });
+                    }
                     r.held += right;
                     if (right) { j.trusted = j.begun = true; continue; }
                     j.quick = 0; j.more = {{j.at.lo, 0, 0}, {j.at.hi, 0, 0}};

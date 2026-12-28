@@ -201,7 +201,8 @@ std::array<uint64_t, 2> play::cores(std::vector<uint64_t> const& block) {
         std::vector<Part> out;
         for (auto const& f : fields) if (wanted(f.name)) for (int k = 0; k < f.size; k += 8) {
             const uint64_t mask = ~0ull >> (64 - 8 * std::min(8, f.size - k));
-            out.push_back({f.at + k, mask, std::string_view(f.name) == "m_position" || std::string_view(f.name) == "m_objectSnappedTo" ? 0 : mask, counter(f.name)});
+            if (std::string_view(f.name) == "m_objectSnappedTo") continue; // see Flight::open
+            out.push_back({f.at + k, mask, std::string_view(f.name) == "m_position" ? 0 : mask, counter(f.name)});
         }
         return out;
     };
@@ -320,6 +321,16 @@ gdp::ShotPtr pack(std::vector<uint64_t> const& block, std::vector<uint64_t> cons
     const auto cores = play::cores(block);
     f->core = cores[0]; f->free = cores[1];
     for (int k = 0; k < 2; ++k) std::memcpy(&f->snapped[k], (char const*)(block.data() + k * kPlayerWords) + kSnapped, 8);
+    // What has been left behind for good no longer tells players apart.
+    Nodes at; std::memcpy(&at, block.data(), sizeof at);
+    auto used = [&](GameObject* o, uint64_t how) {
+        auto const it = Physics::reaches.find(o); const float until = it == Physics::reaches.end() ? 1e30f : it->second;
+        if (until <= at.x) return;
+        uint64_t h = (uint64_t)(uintptr_t)o ^ how << 56;
+        h = (h ^ h >> 32) * 0xff51afd7ed558ccdull; h = (h ^ h >> 29) * 0x9E3779B97F4A7C15ull; f->open.push_back({until, h ^ h >> 32});
+    };
+    if (extra) { for (auto const& [o, who] : extra->spent) used(o, (uint64_t)who); for (auto o : extra->broken) used(o, 4); }
+    for (int k = 0; k < 2; ++k) if (f->snapped[k]) used((GameObject*)f->snapped[k], 5 + k);
     f->extra = std::move(extra);
     return f;
 }
@@ -392,10 +403,9 @@ uint64_t Flight::exact() const {
 }
 
 uint64_t Flight::loose() const { return hash(free, false); }
-uint64_t Flight::behind() const {
-    uint64_t h = led ^ snapped[0] * 0x9E3779B97F4A7C15ull ^ snapped[1] * 0xff51afd7ed558ccdull;
-    auto add = [&](uint64_t v) { h ^= v + 0x9E3779B97F4A7C15ull + (h << 6) + (h >> 2); h = (h ^ h >> 32) * 0xff51afd7ed558ccdull; h ^= h >> 29; };
-    if (extra) { for (auto const& [o, who] : extra->spent) add((uint64_t)(uintptr_t)o ^ (uint64_t)who << 56); for (auto o : extra->broken) add((uint64_t)(uintptr_t)o + 1); }
+uint64_t Flight::behind(float x) const {
+    uint64_t h = led;
+    for (auto const& [until, what] : open) if (until > x) h ^= what;
     return h;
 }
 
@@ -494,6 +504,7 @@ gdp::ShotPtr Physics::moved(gdp::State const& s, std::array<float, 4> const& to)
 uint64_t Flight::alike() const { return hash(core, true); }
 uint64_t Flight::hash(uint64_t h, bool used) const {
     h ^= led;
+    if (used) for (auto const& [until, what] : open) h ^= what;
     if (!extra) return h;
     auto add = [&](uint64_t v) { h ^= v + 0x9E3779B97F4A7C15ull + (h << 6) + (h >> 2); h = (h ^ h >> 32) * 0xff51afd7ed558ccdull; h ^= h >> 29; };
     for (int k = 0; k < 2; ++k) {
@@ -501,8 +512,6 @@ uint64_t Flight::hash(uint64_t h, bool used) const {
         add(extra->touching[k].size()); for (auto o : extra->touching[k]) add((uint64_t)(uintptr_t)o);
         for (auto const& [id, on] : extra->forces[k]) add((uint64_t)(uint32_t)id << 1 | on);
     }
-    if (used) for (auto const& [o, who] : extra->spent) add((uint64_t)(uintptr_t)o ^ (uint64_t)who << 56);
-    if (used) for (auto o : extra->broken) add((uint64_t)(uintptr_t)o);
     for (double v : extra->led) add(std::bit_cast<uint64_t>(v));
     return h;
 }
@@ -957,6 +966,7 @@ Physics::Physics(PlayLayer* layer, gdp::Simulator const& like, gdp::World const&
     : Game(like), m_layer(layer), m_world(world), m_plain(std::move(plain)), m_level(m_plain) {
     std::set<int> uids;
     std::set<GameObject*> own;
+    reaches.clear();
     for (auto const& t : m_plain->things) own.insert(t.object);
     for (auto const& o : world.objects) { uids.insert(o.uid); m_kinds.emplace(o.uid, o.kind); }
     auto const& gone = m_plain->shared->gone;
@@ -964,9 +974,20 @@ Physics::Physics(PlayLayer* layer, gdp::Simulator const& like, gdp::World const&
         if (!obj) continue;
         m_all.push_back(obj);
         if (!own.contains(obj)) m_still.push_back({obj, std::binary_search(gone.begin(), gone.end(), obj)});
-        if (auto e = typeinfo_cast<EnhancedGameObject*>(obj)) m_usable.push_back(e);
+        if (auto e = typeinfo_cast<EnhancedGameObject*>(obj)) {
+            m_usable.push_back(e);
+            auto const kind = m_kinds.find(obj->m_uniqueID); const auto type = obj->m_objectType;
+            if (kind != m_kinds.end() ? kind->second == Kind::Decoration : type == GameObjectType::SecretCoin || type == GameObjectType::UserCoin
+                || type == GameObjectType::InverseMirrorPortal || type == GameObjectType::NormalMirrorPortal) reaches[obj] = -1e9f;
+        }
         if (!uids.contains(obj->m_uniqueID) || (obj->m_objectID != 1917 && obj->m_objectID != 2900)) continue;
         if (auto e = typeinfo_cast<EffectGameObject*>(obj); e && !e->m_isTouchTriggered && !e->m_isSpawnTriggered) m_gates.push_back({e, (float)e->m_positionX});
+    }
+    const bool back = std::any_of(world.objects.begin(), world.objects.end(), [](auto const& o) { return o.kind == Kind::Reverse || o.kind == Kind::Rotate || (o.hasExit && o.exitX < o.x + 1); });
+    if (!back) {
+        std::unordered_map<int, float> ends;
+        for (auto const& o : world.objects) { auto& end = ends[o.uid]; end = std::max(end, o.x + gdp::World::extent(o) + 40); }
+        for (auto const& [obj, gone] : m_still) if (auto const it = ends.find(obj->m_uniqueID); it != ends.end()) reaches.try_emplace(obj, it->second);
     }
     m_spots.resize(m_plain->things.size()); m_cursor.assign(m_plain->things.size(), 0);
     m_moving = std::count_if(m_plain->things.begin(), m_plain->things.end(), [](auto const& t) { return t.places->size() > 1; }) > 24;

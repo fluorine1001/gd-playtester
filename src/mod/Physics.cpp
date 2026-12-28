@@ -196,14 +196,17 @@ std::array<uint64_t, 3> play::cores(std::vector<uint64_t> const& block) {
     static const std::set<std::string_view> slopes = {"m_yVelocityBeforeSlope", "m_slopeStartTime", "m_slopeAngle", "m_slopeAngleRadians", "m_currentSlope", "m_currentSlope2", "m_slopeVelocity",
         "m_currentSlopeYVelocity", "m_maybeUpsideDownSlope", "m_isCurrentSlopeTop", "m_slopeFlipGravityRelated"};
     static const std::set<std::string_view> dashes = {"m_dashX", "m_dashY", "m_dashAngle", "m_dashStartTime", "m_dashRing"};
-    struct Part { int at; uint64_t mask, loose, still; bool counts; }; // `loose`: what counts of it without the place; `still`: nor the speed upwards
+    // Left over from other modes: with each of them changed, more than 200 plays of a wave went on as before in the game. Later on, in
+    // another mode, they may count again, so they are only left out of `still`.
+    static const std::set<std::string_view> idle = {"m_isOnGround2", "m_padRingRelated", "m_stateOnGround", "m_maybeIsBoosted"};
+    struct Part { int at; uint64_t mask, loose, still; bool counts, idle; }; // `loose`: what counts of it without the place; `still`: nor the speed upwards
     static const auto chosen = [](std::vector<Field> const& fields, auto const& wanted) {
         std::vector<Part> out;
         for (auto const& f : fields) if (wanted(f.name)) for (int k = 0; k < f.size; k += 8) {
             const uint64_t mask = ~0ull >> (64 - 8 * std::min(8, f.size - k));
             if (std::string_view(f.name) == "m_objectSnappedTo") continue; // see Flight::open
             const uint64_t loose = std::string_view(f.name) == "m_position" ? 0 : mask;
-            out.push_back({f.at + k, mask, loose, std::string_view(f.name) == "m_yVelocity" ? 0 : loose, counter(f.name)});
+            out.push_back({f.at + k, mask, loose, std::string_view(f.name) == "m_yVelocity" ? 0 : loose, counter(f.name), idle.contains(f.name)});
         }
         return out;
     };
@@ -211,13 +214,13 @@ std::array<uint64_t, 3> play::cores(std::vector<uint64_t> const& block) {
     static const auto among = [](auto const& names) { return [&names](std::string_view n) { return names.contains(n); }; };
     static const auto some = chosen(l.player, deciding), slope = chosen(l.player, among(slopes)), dash = chosen(l.player, among(dashes)), own = chosen(l.own, deciding);
     static const auto flag = [&](std::string_view name) { for (auto const& f : l.player) if (f.name == name) return f.at; return -1; };
-    static const int onSlope = flag("m_isOnSlope"), wasOnSlope = flag("m_wasOnSlope"), dashing = flag("m_isDashing");
+    static const int onSlope = flag("m_isOnSlope"), wasOnSlope = flag("m_wasOnSlope"), dashing = flag("m_isDashing"), dart = flag("m_isDart");
     static const int dual = [&] { for (auto const& f : l.own) if (std::string_view(f.name) == "m_isDualMode") return f.at; return -1; }();
     // All at once: with the place, without it, and also without the speed.
     uint64_t h = 0, e = 0, q = 0;
     auto mix = [](uint64_t& h, uint64_t v) { h ^= v + 0x9E3779B97F4A7C15ull + (h << 6) + (h >> 2); h = (h ^ h >> 32) * 0xff51afd7ed558ccdull; h ^= h >> 29; };
-    auto add = [&](char const* from, std::vector<Part> const& parts) {
-        for (auto const& p : parts) { uint64_t v; std::memcpy(&v, from + p.at, 8); v &= p.mask; const bool over = p.counts && (int32_t)v <= 0; mix(h, v); mix(e, over ? 0 : v & p.loose); mix(q, over ? 0 : v & p.still); } // the players come first, so there is always something behind
+    auto add = [&](char const* from, std::vector<Part> const& parts, bool wave = false) {
+        for (auto const& p : parts) { uint64_t v; std::memcpy(&v, from + p.at, 8); v &= p.mask; const bool over = p.counts && (int32_t)v <= 0; mix(h, v); mix(e, over ? 0 : v & p.loose); mix(q, over || (wave && p.idle) ? 0 : v & p.still); } // the players come first, so there is always something behind
     };
     auto const base = (char const*)(block.data() + 2 * l.playerWords);
     add(base, own);
@@ -226,7 +229,7 @@ std::array<uint64_t, 3> play::cores(std::vector<uint64_t> const& block) {
         Nodes n; std::memcpy(&n, from, sizeof n);
         auto place = [&](uint64_t& h, float along, float up) { const float x[2] = {along, up}; uint64_t v; std::memcpy(&v, x, 8); h = (h ^ v) * 0xff51afd7ed558ccdull; h ^= h >> 31; h += n.held; };
         place(h, n.x, n.y); place(e, 0, 0); place(q, 0, 0);
-        add(from, some);
+        add(from, some, dart >= 0 && from[dart]);
         if ((onSlope >= 0 && from[onSlope]) || (wasOnSlope >= 0 && from[wasOnSlope])) add(from, slope);
         if (dashing >= 0 && from[dashing]) add(from, dash);
     }

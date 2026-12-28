@@ -86,10 +86,29 @@ void edges(World const& world, Player const& p, float x, int tick, Activations c
         last[n++ % 64] = o.uid;
         if (o.kind == Kind::Slope || o.radius > 0 || o.oriented) { const float h = World::tall(o) + half + 1; tilted.push_back({o.y - h, o.y + h}); }
         for (float r : sizes(p)) { out.push_back(o.y + o.h / 2 + r); out.push_back(o.y - o.h / 2 - r); }
-        // Where its surface is at the corners of the player. At its tip that leaves only a thin strip.
-        if (o.kind == Kind::Slope) for (auto const& [along, up] : {std::pair{half, half}, {-half, half}, {core, core}, {-core, core}, {0.f, half}}) {
-            const float at = std::clamp((x + along - o.x) / o.w, -.5f, .5f) * o.h;
-            for (float y : {o.y + at, o.y - at}) { out.push_back(y + up); out.push_back(y - up); }
+        // Only touched by a corner, the tip of a slope or the side of a circle leaves no more than a thin strip, so its borders are worked out.
+        auto strip = [&](float from, float to) { for (float r : {half, core}) { out.push_back(from - r); out.push_back(to + r); } };
+        if (o.kind == Kind::Slope) {
+            const float rise = o.h / o.w;
+            for (float along : {half, -half, core, -core, 0.f}) { const float at = std::clamp((x + along - o.x) / o.w, -.5f, .5f) * o.h; strip(o.y - at, o.y + at); strip(o.y + at, o.y - at); }
+            // How far the middle is from the surface, also where that would go on, and where the middle leaves the box.
+            for (float r : {half, core}) { const float away = r * std::sqrt(1 + rise * rise); for (float y : {o.y + (x - o.x) * rise, o.y - (x - o.x) * rise}) { out.push_back(y + away); out.push_back(y - away); } }
+            out.push_back(o.y + o.h / 2); out.push_back(o.y - o.h / 2);
+        } else if (o.radius > 0) {
+            for (float r : {half, core}) if (const float off = std::max(0.f, std::fabs(x - o.x) - r); off < o.radius) { const float up = std::sqrt(o.radius * o.radius - off * off); out.push_back(o.y + up + r); out.push_back(o.y - up - r); }
+            for (float r : {o.radius, o.radius + half, o.radius + core}) if (const float off = x - o.x; std::fabs(off) < r) { const float up = std::sqrt(r * r - off * off); out.push_back(o.y + up); out.push_back(o.y - up); }
+        } else if (o.oriented) {
+            const float c = std::cos(o.angle), s = std::sin(o.angle); std::array<std::pair<float, float>, 4> at;
+            for (int k = 0; k < 4; ++k) { const float u = (k == 0 || k == 3 ? -.5f : .5f) * o.w, v = (k < 2 ? -.5f : .5f) * o.h; at[k] = {u * c - v * s, u * s + v * c}; }
+            for (float r : {half, core}) {
+                float low = 1e9f, high = -1e9f; const float left = x - o.x - r, right = x - o.x + r;
+                for (int k = 0; k < 4; ++k) {
+                    auto const [a, b] = at[k]; auto const [d, e] = at[(k + 1) % 4];
+                    if (a >= left && a <= right) { low = std::min(low, b); high = std::max(high, b); }
+                    for (float side : {left, right}) if ((a - side) * (d - side) < 0) { const float y = b + (e - b) * (side - a) / (d - a); low = std::min(low, y); high = std::max(high, y); }
+                }
+                if (low <= high) for (float y : {low - r, high + r}) { out.push_back(o.y + y); out.push_back(o.y - y); } // whichever way it is turned
+            }
         }
     };
     for (float y = lo; ; y += 15) { world.around(p.x, std::min(y, hi), tick, acts, p.sideways, see); if (y >= hi) break; }
@@ -598,19 +617,27 @@ class Search {
         return {&k->second.parts[0], &f->second};
     }
 
+    // Where that leads, if anyone has been there yet.
+    int freely(Free const& free, Manner const& m, int tick) const {
+        const State s = carried(*free.part, m, *free.first);
+        const auto it = m_known.find(keyOf(s, free.part->loose, m.origin->behind(s.p1.x), m.origin->course(tick + 1)));
+        return it == m_known.end() ? kDead : it->second;
+    }
+
     // Where the outcome changes depends on where a step ends, not on how fast it came there. That is not taken for granted: if one that
     // moves less and one that moves more have met the same in the same place, so does one in between. Then nothing is left to ask where
     // it dies or meets nothing, and one step is enough where it lands.
-    struct Told { Range at; int kind, info; }; // in heights after the step; `kind` as in Job::quick, or 4: meets nothing
+    struct Told {
+        Range at; int kind, info; bool start = false, stop = false; // `start` and `stop`: its ends have to be asked
+        // Which heights are asked: none where nothing is left to know.
+        std::array<std::pair<float, bool>, 3> asks() const { return {{{at.lo, start}, {(at.lo + at.hi) / 2, kind < 3 && !start && !stop}, {at.hi, stop}}}; }
+    }; // in heights after the step; `kind` as in Job::quick, or 4: meets nothing
     struct Witness { float by; std::vector<Told> parts; };
     struct Group { std::vector<Witness> all; std::vector<std::pair<Job*, std::vector<Sample>>> waits; };
     void hear(Group& g, Job const& j, int tick) {
         const Free free = freeOf(j, tick);
         if (!free.part || j.quick || j.samples.size() < 2) return;
-        Manner const& m = m_now[j.from];
-        const State s = carried(*free.part, m, *free.first);
-        const auto same = m_known.find(keyOf(s, free.part->loose, m.origin->behind(s.p1.x), m.origin->course(tick + 1)));
-        const int next = same == m_known.end() ? kDead : same->second;
+        const int next = freely(free, m_now[j.from], tick);
         Witness w{free.part->piece.by, {}};
         for (Piece const& p : piecesOf(j, tick)) {
             const bool none = p.to != kDead && p.to == next && !p.fixed && !p.info && std::fabs(p.by - w.by) < 1e-3f;
@@ -635,14 +662,20 @@ class Search {
             for (auto it = more; it != g.all.end() && !b; ++it) if (b = part(*it, from); b) over = it->by * by > 0 ? it->by - by : kClose;
             // The slowest and the fastest at a height have no other beyond them. One that is almost like them will do,
             // unless it goes the other way: only who comes down lands.
-            if (!a && b && over < kClose) a = b;
-            if (!b && a && under < kClose) b = a;
+            const float apart = a ? under : over;
+            const bool alone = !a != !b && (a ? under : over) < kClose;
+            if (alone && !a) a = b;
+            if (alone && !b) b = a;
             if (!a || !b || a->kind != b->kind || (a->kind != 3 && a->info != b->info)) return false;
             const float lo = std::max({from, a->at.lo, b->at.lo}), hi = std::min({end, a->at.hi, b->at.hi});
             if (hi <= lo) return false;
             // To where the range itself ends exactly, otherwise a little less.
             const Range r{lo <= at.lo + by ? at.lo : lo - by + kNoise, hi >= end ? at.hi : hi - by - kNoise};
-            if (r.lo <= r.hi) out.push_back({r, a->kind, a->info});
+            if (r.lo <= r.hi) {
+                out.push_back({r, a->kind, a->info});
+                // Where something begins or ends may lie a little elsewhere for it, so that is asked, on both sides.
+                out.back().start = alone && a->at.lo > lo - apart - kGap; out.back().stop = alone && a->at.hi < hi + apart + kGap;
+            }
             if (hi >= end - kGap) return !out.empty();
             from = hi;
         }
@@ -666,7 +699,7 @@ class Search {
                     if (!tell(g, j.at, by, parts)) { lost.push_back({i, by, {j.at.lo + by, j.at.hi + by}}); continue; }
                     j.told = true;
                     open.push_back({&g, i, parts, m_asks.size()});
-                    for (Told const& t : parts) if (t.kind < 3) m_asks.push_back({j.from, j.button, (t.at.lo + t.at.hi) / 2, kDead, 0, &j});
+                    for (Told const& t : parts) for (auto const& [y, wanted] : t.asks()) if (wanted) m_asks.push_back({j.from, j.button, y, kDead, 0, &j});
                 }
                 if (lost.size() < 4) continue;
                 // At each height the slowest and the fastest first.
@@ -690,16 +723,26 @@ class Search {
             std::unordered_set<Job*> gone(chosen.begin(), chosen.end());
             for (auto const& o : open) {
                 Job& j = *o.group->waits[o.wait].first;
-                size_t k = o.first; bool right = true;
-                for (Told const& t : o.parts) if (t.kind < 3) { Ask const& a = m_asks[k++]; right &= a.to != kDead && a.info == t.info; }
-                if (!right) { ++r.untold; continue; }
                 Manner const& m = m_now[j.from]; const Free free = freeOf(j, tick);
-                auto& out = m_now[j.from].pieces[j.button];
-                k = o.first;
+                size_t k = o.first; bool right = true; std::vector<Ask const*> of;
                 for (Told const& t : o.parts) {
+                    Ask const* one = nullptr;
+                    for (auto const& [y, wanted] : t.asks()) if (wanted) {
+                        Ask const& a = m_asks[k++];
+                        if (t.kind == 3) right &= a.to == kDead;
+                        else if (t.kind == 4) right &= a.to != kDead && a.to == freely(free, m, tick) && std::fabs(a.at - a.y - free.part->piece.by) < 1e-3f;
+                        else right &= a.to != kDead && a.info == t.info && (!one || (a.to == one->to && std::fabs(t.kind == 2 ? a.at - one->at : a.at - a.y - (one->at - one->y)) < 1e-3f));
+                        one = &a;
+                    }
+                    of.push_back(one);
+                }
+                if (!right) { ++r.untold; continue; }
+                auto& out = m_now[j.from].pieces[j.button];
+                for (size_t i = 0; i < of.size(); ++i) {
+                    Told const& t = o.parts[i];
                     if (t.kind == 3) add(out, {t.at.lo, t.at.hi, 0, kDead, t.info, false});
                     else if (t.kind == 4) { const int to = carry(*free.part, m, j.button, tick, *free.first); add(out, {t.at.lo, t.at.hi, free.part->piece.by, to, 0, false}); }
-                    else { Ask const& a = m_asks[k++]; add(out, {t.at.lo, t.at.hi, t.kind == 2 ? a.at : a.at - a.y, a.to, a.info, t.kind == 2}); }
+                    else { Ask const& a = *of[i]; add(out, {t.at.lo, t.at.hi, t.kind == 2 ? a.at : a.at - a.y, a.to, a.info, t.kind == 2}); }
                 }
                 j.done = true; ++r.told; r.toldAsked += (long long)(k - o.first);
                 if (Game::study) for (Told const& t : o.parts) m_told.push_back({j.from, j.button, t.at});

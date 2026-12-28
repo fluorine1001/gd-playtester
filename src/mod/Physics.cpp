@@ -1015,6 +1015,16 @@ void Physics::open() {
         b.gone.push_back({o, (o->m_isDisabled ? 1 : 0) | (o->m_isDisabled2 ? 2 : 0)});
         o->m_isDisabled = o->m_isDisabled2 = gone;
     }
+    // Effects push objects around while they come into view or leave it. Nothing is drawn here, so what the last picture has left
+    // like that would stay so. Next to the player they are always where they belong.
+    b.pushed.clear();
+    for (size_t i = 0; i < m_still.size(); ++i) {
+        soon(m_still, i, [](auto const& s) { return &s.first->m_positionX; });
+        auto o = m_still[i].first; const float x = (float)o->m_positionX, y = (float)o->m_positionY;
+        if (o->getPositionX() == x && o->getPositionY() == y) continue;
+        b.pushed.push_back({o, o->getPosition()});
+        moveNode(o, x, y); o->m_isObjectRectDirty = o->m_isOrientedBoxDirty = true;
+    }
     m_now = {}; m_loaded.reset(); m_noted.clear();
     m_influences.clear(); m_second = false; m_presses.reset(); m_level = m_plain;
     m_touched.clear();
@@ -1030,6 +1040,7 @@ void Physics::shut() {
     auto l = m_layer; auto& b = m_before;
     for (auto o : m_now.broken) o->m_isDisabled = o->m_isDisabled2 = false;
     for (int i : m_touched) put(i, m_spots[i].before);
+    for (auto const& [o, at] : b.pushed) { moveNode(o, at.x, at.y); o->m_isObjectRectDirty = o->m_isOrientedBoxDirty = true; }
     for (auto [o, was] : b.gone) { o->m_isDisabled = was & 1; o->m_isDisabled2 = was & 2; }
     for (int k = 0; k < 2; ++k) showMode(playerOf(l, k), b.mode[k], b.mini[k]);
     writeBlock(l, b.block);

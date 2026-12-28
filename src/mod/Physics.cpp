@@ -407,8 +407,9 @@ bool Physics::usual(gdp::State const& before, gdp::State const& after, int) cons
     // What the level itself does to the player at this moment is left to the game.
     static thread_local std::vector<uint64_t> a, b;
     unpack(f, common(), a); unpack(g, common(), b);
-    const size_t own = 2 * layout().playerWords;
-    return std::equal(a.begin() + own, a.end(), b.begin() + own);
+    static const std::vector<Field> own = [] { std::vector<Field> out; for (auto const& f : layout().own) if (deciding(f.name)) out.push_back(f); return out; }(); // the others are taken from whoever is as far along
+    auto const p = (char const*)(a.data() + 2 * layout().playerWords), q = (char const*)(b.data() + 2 * layout().playerWords);
+    return std::all_of(own.begin(), own.end(), [&](Field const& f) { return !std::memcmp(p + f.at, q + f.at, f.size); });
 }
 
 gdp::ShotPtr Physics::made(gdp::Shot const& origin, gdp::State const& example, gdp::State const& now, float y, Trail const* since) const {

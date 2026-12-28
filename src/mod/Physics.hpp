@@ -54,7 +54,8 @@ struct Flight : gdp::Shot {
     std::array<uint64_t, 2> snapped{};                               // the block each player has snapped to last: only counts where there are blocks
     struct Reach { float since = -1e30f, until = 1e30f, lo = -1e30f, hi = 1e30f, last = 1e30f; }; // where a player has to be to touch an object; `last`: from where on it can't get back there
     struct Used { Reach at; uint64_t what; };
-    std::vector<Used> open;                                          // what has been used and can be touched again
+    std::shared_ptr<std::vector<Used> const> open;                   // what has been used and can be touched again, if there is something
+    std::span<Used const> used() const { return open ? std::span<Used const>(*open) : std::span<Used const>(); }
     uint64_t free = 0;                                               // the same without the place
     uint64_t still = 0;                                              // also without how fast it goes up or down, see `stance`
     std::shared_ptr<Recording const> level;                          // how the level goes on from here
@@ -257,6 +258,9 @@ public:
     bool amend() override;
     void measure();                                                  // works out `reaches` and `leaps`
     size_t m_memory = 0;                                             // and before the search
+    std::set<int> m_sources;                                         // what a play can set off, by unique id
+    std::set<GameObject*> m_astray;                                  // and what may be somewhere else because of that
+    bool sources(GJBaseGameLayer* layer);                            // finds them; false if that is not clear
     bool m_follows = false; std::atomic<bool> m_varies{false};       // things that move are where the recording has them in every play; not so any more
     static inline std::unordered_map<GameObject*, Flight::Reach> reaches;
     static inline std::vector<std::pair<float, float>> leaps; // between which x something can take a player to another place at once

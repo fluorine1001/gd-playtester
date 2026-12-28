@@ -363,16 +363,23 @@ gdp::ShotPtr pack(std::vector<uint64_t> const& block, std::vector<uint64_t> cons
     for (int k = 0; k < 2; ++k) std::memcpy(&f->snapped[k], (char const*)(block.data() + k * kPlayerWords) + kSnapped, 8);
     // What has been left behind for good no longer tells players apart.
     Nodes at; std::memcpy(&at, block.data(), sizeof at);
+    static thread_local std::vector<Flight::Used> open; open.clear();
     auto used = [&](GameObject* o, uint64_t how) {
         auto const it = Physics::reaches.find(o); Flight::Reach reach = it == Physics::reaches.end() ? Flight::Reach{} : it->second;
         // Where a cube snaps to on the next block depends on how far that is from the last one, up to a long jump.
         if (how >= 5) reach.last += 300;
         if (reach.last <= at.x) return;
         uint64_t h = (uint64_t)(uintptr_t)o ^ how << 56;
-        h = (h ^ h >> 32) * 0xff51afd7ed558ccdull; h = (h ^ h >> 29) * 0x9E3779B97F4A7C15ull; f->open.push_back({reach, h ^ h >> 32});
+        h = (h ^ h >> 32) * 0xff51afd7ed558ccdull; h = (h ^ h >> 29) * 0x9E3779B97F4A7C15ull; open.push_back({reach, h ^ h >> 32});
     };
     if (extra) { for (auto const& [o, who] : extra->spent) used(o, (uint64_t)who); for (auto o : extra->broken) used(o, 4); }
     for (int k = 0; k < 2; ++k) if (f->snapped[k]) used((GameObject*)f->snapped[k], 5 + k);
+    if (!open.empty()) { // most have the same as others before
+        static thread_local std::array<std::shared_ptr<std::vector<Flight::Used> const>, 8> last; static thread_local size_t next = 0;
+        auto same = [&](std::shared_ptr<std::vector<Flight::Used> const> const& l) { return l && std::equal(l->begin(), l->end(), open.begin(), open.end(), [](Flight::Used const& a, Flight::Used const& b) { return a.what == b.what && a.at.last == b.at.last; }); };
+        const auto it = std::find_if(last.begin(), last.end(), same);
+        f->open = it != last.end() ? *it : last[next++ % last.size()] = std::make_shared<std::vector<Flight::Used> const>(open);
+    }
     f->extra = std::move(extra);
     return f;
 }
@@ -470,14 +477,14 @@ uint64_t Flight::loose() const { return hash(free, false); }
 uint64_t Flight::stance() const { return hash(still, false); }
 uint64_t Flight::behind(float x) const {
     uint64_t h = led;
-    for (auto const& u : open) if (u.at.last > x) h ^= u.what;
+    for (auto const& u : used()) if (u.at.last > x) h ^= u.what;
     return h;
 }
 uint64_t Flight::around(float x, float lo, float hi) const {
     uint64_t h = 0;
-    if (open.empty()) return h;
+    if (!open) return h;
     for (auto const& [a, b] : Physics::leaps) if (a <= x && x < b) return behind(x);
-    for (auto const& u : open) if (u.at.since <= x && x < u.at.until && u.at.lo <= hi && lo <= u.at.hi) h ^= u.what;
+    for (auto const& u : used()) if (u.at.since <= x && x < u.at.until && u.at.lo <= hi && lo <= u.at.hi) h ^= u.what;
     return h;
 }
 
@@ -586,7 +593,7 @@ gdp::ShotPtr Physics::moved(gdp::State const& s, std::array<float, 4> const& to)
 uint64_t Flight::alike() const { return hash(core, true); }
 uint64_t Flight::hash(uint64_t h, bool used) const {
     h ^= led;
-    if (used) for (auto const& u : open) h ^= u.what;
+    if (used) for (auto const& u : this->used()) h ^= u.what;
     if (!extra) return h;
     auto add = [&](uint64_t v) { h ^= v + 0x9E3779B97F4A7C15ull + (h << 6) + (h >> 2); h = (h ^ h >> 32) * 0xff51afd7ed558ccdull; h ^= h >> 29; };
     for (int k = 0; k < 2; ++k) {
@@ -1092,12 +1099,41 @@ Physics::Physics(PlayLayer* layer, gdp::Simulator const& like, gdp::World const&
     }
     // As long as no play makes the level go on otherwise, everything that moves is where the recording has it.
     auto const& shared = *m_plain->shared;
-    m_follows = shared.led.empty() && shared.clicks.empty() && !shared.events
-        && std::none_of(world.objects.begin(), world.objects.end(), [](auto const& o) { return o.kind == Kind::TriggerOrb || o.kind == Kind::TouchTrigger; });
+    m_follows = shared.led.empty() && shared.clicks.empty() && !shared.events && sources(layer);
     m_memory = Mark::memory();
     measure();
     m_spots.resize(m_plain->things.size()); m_cursor.assign(m_plain->things.size(), 0);
     m_moving = std::count_if(m_plain->things.begin(), m_plain->things.end(), [](auto const& t) { return t.places->size() > 1; }) > 24;
+}
+
+// What the player sets off may toggle things and start other triggers, and those move something. Only that can be somewhere else than in
+// the recording of the level by itself.
+bool Physics::sources(GJBaseGameLayer* layer) {
+    static const std::set<int> toggles = {1049, 1594, 1268, 1616, 1595}, moves = {901, 1346, 1347, 1585, 2067}; // those that start or stop others; those that move
+    std::set<int> seen; std::vector<int> groups;
+    for (auto obj : m_all) {
+        auto const kind = m_kinds.find(obj->m_uniqueID);
+        if (kind == m_kinds.end() || (kind->second != Kind::TriggerOrb && kind->second != Kind::TouchTrigger)) continue;
+        m_sources.insert(obj->m_uniqueID);
+        auto e = typeinfo_cast<EffectGameObject*>(obj);
+        if (!e || onlyLooks(obj->m_objectID)) continue;
+        if (!toggles.contains(obj->m_objectID)) return false;
+        groups.push_back(e->m_targetGroupID);
+    }
+    while (!groups.empty()) {
+        const int group = groups.back(); groups.pop_back();
+        if (group <= 0 || !seen.insert(group).second) continue;
+        auto all = layer->getGroup(group);
+        if (!all) continue;
+        for (auto obj : CCArrayExt<GameObject*>(all)) {
+            auto e = obj && obj->m_objectType == GameObjectType::Modifier ? typeinfo_cast<EffectGameObject*>(obj) : nullptr;
+            if (!e || onlyLooks(obj->m_objectID)) continue;
+            if (toggles.contains(obj->m_objectID)) { groups.push_back(e->m_targetGroupID); continue; }
+            if (!moves.contains(obj->m_objectID)) return false;
+            if (auto moved = layer->getGroup(e->m_targetGroupID)) for (auto o : CCArrayExt<GameObject*>(moved)) m_astray.insert(o);
+        }
+    }
+    return true;
 }
 
 void Physics::measure() {
@@ -1112,7 +1148,7 @@ void Physics::measure() {
     for (auto const& t : m_plain->things) {
         const int uid = t.object->m_uniqueID;
         moving.insert(uid);
-        if (!m_follows || !t.places || t.places->empty()) continue;
+        if (!m_follows || !t.places || t.places->empty() || m_astray.contains(t.object)) continue;
         Flight::Reach w{1e30f, -1e30f, 1e30f, -1e30f, -1e30f}; const Place first = t.places->front().second;
         for (auto const& [from, p] : *t.places) {
             const float x = (float)p.x, y = (float)p.y;
@@ -1139,6 +1175,14 @@ void Physics::measure() {
                 for (auto& [uid, r] : ends) if (r.until > exit && r.last < last) { r.last = last; more = true; }
             }
         }
+        // Whatever else can be used: once it is behind for good, it does not matter either.
+        std::vector<std::pair<float, float>> returns; for (auto const& o : world.objects) if (o.hasExit && !o.keepX) returns.push_back({std::min(o.exitX, o.x) - 40, ends.at(o.uid).last});
+        for (auto e : m_usable) if (!ends.contains(e->m_uniqueID) && !moving.contains(e->m_uniqueID)) {
+            float last = (float)e->m_positionX + std::max(std::fabs(e->m_width * e->getScaleX()), std::fabs(e->m_height * e->getScaleY())) * 1.5f + 60;
+            const float at = last;
+            for (auto const& [exit, until] : returns) if (at > exit) last = std::max(last, until);
+            reaches.try_emplace(e, Flight::Reach{-1e30f, 1e30f, -1e30f, 1e30f, last});
+        }
         for (auto const& [obj, gone] : m_still) if (auto const it = ends.find(obj->m_uniqueID); it != ends.end()) reaches.try_emplace(obj, it->second);
         for (auto const& t : m_plain->things) if (auto const it = ends.find(t.object->m_uniqueID); it != ends.end()) reaches.try_emplace(t.object, it->second);
     }
@@ -1157,7 +1201,7 @@ bool Physics::amend() {
 
 bool Physics::onlyLooks(int id) {
     static const std::set<int> ids = {22, 23, 24, 25, 26, 27, 28, 29, 30, 32, 33, 55, 56, 57, 58, 59, 104, 105, 221, 717, 718, 743, 744, 899, 900, 915, // colours, ways of appearing
-        1006, 1007, 1520, 1612, 1613, 1818, 1819, 1915, 1934, 3602, 3603, 3605, 3608, 3029, 3030, 3031, 3606, 3612, // pulse, alpha, shake, background, sound
+        1006, 1007, 1520, 1612, 1613, 1818, 1819, 1915, 1934, 3602, 3603, 3605, 3608, 3029, 3030, 3031, 3606, 3612, 3009, 3010, 3014, 3015, // pulse, alpha, shake, background, sound
         2903, 2904, 2905, 2907, 2909, 2910, 2911, 2912, 2913, 2914, 2915, 2916, 2917, 2919, 2920, 2921, 2922, 2923, 2924}; // gradient, shaders
     return ids.contains(id);
 }
@@ -1664,7 +1708,10 @@ std::shared_ptr<Recording> Physics::branch(std::shared_ptr<Recording const> cons
     if (aim) { set = true; h ^= aim; }
     // Passing a trigger a little earlier or later moves things at another time, but to the same places.
     for (int w : what) if (w >= -1 && w < (1 << 30)) { set = true; h = (h ^ (uint64_t)(uint32_t)w) * 0x100000001B3ull; }
-    if (set) m_varies = true;
+    // What is known to be set off by the player has been thought of.
+    const bool click = !what.empty() && what[0] == -1;
+    if (aim) m_varies = true;
+    for (int w : what) if (w >= 0 && !m_sources.contains(click ? w / 4 : w)) m_varies = true;
     found->kind = set ? (h ^ (uint64_t)(tick / 2)) * 0x9E3779B97F4A7C15ull : level->kind.load();
     auto made = found;
     if (m_branches.size() > m_room) {

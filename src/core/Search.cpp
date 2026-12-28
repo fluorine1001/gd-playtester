@@ -2350,12 +2350,12 @@ class Alongside {
     }
 
 public:
-    Alongside(Simulator const& sim, Section const& section, SearchOptions const& options, std::atomic<bool> const* cancel, std::vector<char> way)
-        : m_sim(sim), m_sec(section), m_opt(options), m_cancel(cancel), m_way(std::move(way)) {}
+    Alongside(Simulator const& sim, Section const& section, SearchOptions const& options, std::atomic<bool> const* cancel, std::vector<char> way, std::vector<State> states)
+        : m_sim(sim), m_sec(section), m_opt(options), m_cancel(cancel), m_way(std::move(way)), m_states(std::move(states)) {}
 
     SearchResult run(Progress const& progress) {
         const auto begin = std::chrono::steady_clock::now();
-        replay(m_sec.start, 0, m_way, m_states);
+        if (m_states.size() != m_way.size() + 1) replay(m_sec.start, 0, m_way, m_states);
         m_result.reachable = true;
         for (int at = 0; !stopped(); at += kStride) {
             const float share = 1.f / m_way.size();
@@ -2527,7 +2527,7 @@ static SearchResult findIn(Simulator const& sim, Section const& section, SearchO
     if (options.regions) {
         const Regions all = regions(sim, section, 0, cancel, progress, options.narrow);
         SearchResult r; r.course = all.text(); r.reachable = all.through; r.attempt = plainly(all.buttons.empty() ? std::vector<char>{0} : all.buttons, sim, section);
-        if (!all.buttons.empty()) { r.groups.push_back(plainly(all.buttons, sim, section)); r.groups[0].exact = true; }
+        if (!all.buttons.empty()) { r.groups.push_back(r.attempt); r.groups[0].exact = true; }
         return r;
     }
     float shown = 0, from = 0, share = 1;
@@ -2535,14 +2535,14 @@ static SearchResult findIn(Simulator const& sim, Section const& section, SearchO
     // First of all one way, by a search that misses none (Reach.hpp). It alone decides whether there is a way.
     share = 0.5f;
     ReachOptions one; one.further = options.beyondEnd; one.live = options.live.get(); one.look = options.look;
-    ReachResult way;
+    ReachResult way; std::vector<State> path; // the states of the way: as long as they are there, the game does not have to fly it again
     if (known && known->through && !known->buttons.empty()) { way.verdict = ReachResult::Verdict::Found; way.buttons = known->buttons; way.further = known->further; }
     else {
         // In the real game, whole ranges at once; without it, or where that cannot be put into ranges, play by play.
         Regions all;
         if (sim.game && options.look <= 0) all = regions(sim, section, options.beyondEnd, cancel, tell, kTogether, options.live.get());
         way.seconds = all.forward + all.backward + all.flight; way.states = all.manners; way.course = all.why.empty() ? all.text() : "";
-        if (all.through && !all.buttons.empty()) { way.verdict = ReachResult::Verdict::Found; way.buttons = all.buttons; way.further = all.further; }
+        if (all.through && !all.buttons.empty()) { way.verdict = ReachResult::Verdict::Found; way.buttons = all.buttons; way.further = all.further; path = std::move(all.path); }
         else if (all.complete && !all.through) {
             way.verdict = ReachResult::Verdict::Impossible; way.buttons = all.nearly; way.furthestTick = (int)all.nearly.size();
             State at = section.start; int tick = section.startTick;
@@ -2585,7 +2585,7 @@ static SearchResult findIn(Simulator const& sim, Section const& section, SearchO
     if (sim.game) all.maxNodes = std::min(all.maxNodes, 2'000'000); // a step of the game takes some 20 us, and there is only one game
     if (all.maxSeconds <= 0) all.maxSeconds = std::numeric_limits<double>::infinity();
     if ((int)way.buttons.size() > all.whole) {
-        SearchResult result = Alongside(sim, s, all, cancel, way.buttons).run(tell);
+        SearchResult result = Alongside(sim, s, all, cancel, way.buttons, std::move(path)).run(tell);
         result.seconds += way.seconds;
         char text[80]; std::snprintf(text, sizeof text, "first way %.1f s, ", way.seconds);
         result.course = text + result.course;

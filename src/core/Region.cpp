@@ -1267,7 +1267,11 @@ class Search {
             m_sim.step(s, b, tick);
             if (s.dead() || lost.contains(here(s))) { ++r.retries; continue; }
             buttons.push_back((char)b);
-            if (m_sec.reached(s, r.further ? m_further : 0)) { r.buttons = buttons; return; }
+            if (m_sec.reached(s, r.further ? m_further : 0)) {
+                r.buttons = buttons; r.path.clear(); r.pathButtons.clear();
+                if (most) { for (auto& g : stages) r.path.push_back(std::move(g.s)); r.path.push_back(std::move(s)); }
+                return;
+            }
             stages.push_back({std::move(s)});
         }
     }
@@ -1509,7 +1513,8 @@ Regions regions(Simulator const& sim, Section const& section, float further, std
         auto r = std::make_unique<Search>(sim, part, further, cancel, progress)->begin(most, live, (int)buttons.size());
         r.resumed = resumed;
         if (most && r.through && !r.buttons.empty()) { // flown step by step, so nothing that was assumed matters any more
-            r.buttons.insert(r.buttons.begin(), buttons.begin(), buttons.end()); r.path.clear();
+            r.buttons.insert(r.buttons.begin(), buttons.begin(), buttons.end());
+            if (!path.empty()) r.path.insert(r.path.begin(), path.begin(), path.end() - 1);
             return r;
         }
         if (cancel && *cancel) return r;

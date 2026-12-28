@@ -206,7 +206,7 @@ public:
 
     // From the hooks: what may not happen while a play is only tried.
     static Physics* active;
-// Between which x a player can touch an object again after having used it. Never again if it changes nothing about how a play goes
+    // Between which x a player can touch an object again after having used it. Never again if it changes nothing about how a play goes
     // on; always if it is not in here, as it moves, or the level can lead back.
     static inline std::unordered_map<GameObject*, std::pair<float, float>> reaches;
     void died(GameObject* killer) { if (!m_dead) { m_dead = true; m_killer = killer ? killer->m_uniqueID : 0; } }

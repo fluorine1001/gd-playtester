@@ -43,8 +43,8 @@ struct Shot {
     // place; and what it has used, which only counts where that can be touched again by a player who is at `x` along the level or further.
     virtual uint64_t loose() const { return alike(); }
     virtual uint64_t behind(float x) const { (void)x; return 0; }
-    // Only those of them that a player at `x` may touch in the next step.
-    virtual uint64_t around(float x) const { return behind(x); }
+    // Only those of them that a player at `x`, somewhere between the heights `lo` and `hi`, may touch in the next step.
+    virtual uint64_t around(float x, float lo, float hi) const { (void)lo; (void)hi; return behind(x); }
     virtual Atlas const* atlas() const { return nullptr; }
     struct Ahead;
     mutable std::unique_ptr<Ahead> ahead[2];

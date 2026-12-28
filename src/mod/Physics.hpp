@@ -29,7 +29,7 @@ struct Flight : gdp::Shot {
     uint64_t alike() const override;
     uint64_t loose() const override;
     uint64_t behind(float x) const override;
-    uint64_t around(float x) const override;
+    uint64_t around(float x, float lo, float hi) const override;
     uint64_t hash(uint64_t h, bool used) const;                      // `h` with what does not have a fixed size
     Flight() = default;
     Flight(Flight const& o) : gdp::Shot(), bits(o.bits), words(o.words), extra(o.extra), led(o.led), core(o.core), open(o.open), free(o.free), level(o.level), presses(o.presses) {}
@@ -49,8 +49,9 @@ struct Flight : gdp::Shot {
     std::shared_ptr<Extra const> extra; uint64_t led = 0;            // and roughly where the things are that it takes along
     uint64_t core = 0;                                               // of what decides how the play goes on, see `alike`
     std::array<uint64_t, 2> snapped{};                               // the block each player has snapped to last: only counts where there are blocks
-    struct Used { float since, until; uint64_t what; };
-    std::vector<Used> open;                                          // what has been used and can be touched again, and between which x
+    struct Reach { float since = -1e30f, until = 1e30f, lo = -1e30f, hi = 1e30f; }; // where a player has to be to touch an object
+    struct Used { Reach at; uint64_t what; };
+    std::vector<Used> open;                                          // what has been used and can be touched again
     uint64_t free = 0;                                               // the same without the place
     std::shared_ptr<Recording const> level;                          // how the level goes on from here
     std::shared_ptr<Press const> presses;                            // since the start
@@ -206,9 +207,10 @@ public:
 
     // From the hooks: what may not happen while a play is only tried.
     static Physics* active;
-    // Between which x a player can touch an object again after having used it. Never again if it changes nothing about how a play goes
+    // Where a player can touch an object again after having used it. Never again if it changes nothing about how a play goes
     // on; always if it is not in here, as it moves, or the level can lead back.
-    static inline std::unordered_map<GameObject*, std::pair<float, float>> reaches;
+    static inline std::unordered_map<GameObject*, Flight::Reach> reaches;
+    static inline std::vector<std::pair<float, float>> leaps; // between which x something can take a player to another place at once
     void died(GameObject* killer) { if (!m_dead) { m_dead = true; m_killer = killer ? killer->m_uniqueID : 0; } }
     void used(EnhancedGameObject* object, PlayerObject* player);
     void broke(GameObject* object);

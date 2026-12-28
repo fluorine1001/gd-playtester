@@ -64,7 +64,7 @@ struct Manner {
     bool lined = false; Line line;   // more than a height
     State state;                     // one of them; without a shot if it has not been needed yet, then it is put together from these
     ShotPtr origin; std::shared_ptr<Game::Trail const> since; State const* example = nullptr; std::shared_ptr<State const> now;
-    uint64_t loose = 0, behind = 0, around = 0;
+    uint64_t loose = 0, behind = 0;
     std::vector<Range> at;
     std::vector<Piece> pieces[2];
     bool clicks = false;             // the button is not down yet
@@ -243,7 +243,7 @@ class Search {
 
     struct End { float y; State state; int to; };
     std::vector<State> m_held; std::unordered_map<uint64_t, int> m_kinds; // of this step, for lines
-    struct Job { int from; bool button; Range at; std::vector<Sample> samples, more; int touch = 2; uint64_t key = 0; bool done = false; std::vector<End> ends; float by = 0;
+    struct Job { int from; bool button; Range at; std::vector<Sample> samples, more; int touch = 2; uint64_t key = 0, shape = 0; bool done = false; std::vector<End> ends; float by = 0;
         bool begun = false;   // it is known where to look for edges
         int quick = 0;        // one step was enough, as another one has told what the whole range does: 1 moves along, 2 all to one height, 3 dies
         std::vector<std::pair<float, float>> hints; // where an edge may be, and how exactly that is known
@@ -294,7 +294,7 @@ class Search {
     }
     int settle(State&& s, uint64_t loose, uint64_t behind, uint64_t key, int tick) {
         const auto [at, fresh] = place(key, tick);
-        if (fresh) { auto& m = m_next[at]; m.clicks = !s.p1.button; m.loose = loose; m.behind = behind; m.around = s.shot->around(s.p1.x); m.origin = s.shot; m.state = std::move(s); }
+        if (fresh) { auto& m = m_next[at]; m.clicks = !s.p1.button; m.loose = loose; m.behind = behind; m.origin = s.shot; m.state = std::move(s); }
         return at;
     }
     // The end of another player's step as this one's.
@@ -306,7 +306,7 @@ class Search {
         const auto [at, fresh] = place(keyOf(s, part.loose, behind, from.origin->course(tick + 1)), tick + 1);
         if (fresh) {
             auto& m = m_next[at];
-            m.clicks = !s.p1.button; m.loose = part.loose; m.behind = behind; m.around = from.origin->around(s.p1.x); m.origin = from.origin; m.example = &part.after; m.now = first.after;
+            m.clicks = !s.p1.button; m.loose = part.loose; m.behind = behind; m.origin = from.origin; m.example = &part.after; m.now = first.after;
             m.since = button == from.state.p1.button ? from.since : std::make_shared<Game::Trail const>(Game::Trail{tick, button, from.since});
             s.shot.reset(); m.state = std::move(s);
         }
@@ -586,11 +586,11 @@ class Search {
     struct Same { Range at; int kind; }; // between two edges, in heights after the step; `kind` as in Job::quick
     struct Edges { std::vector<Job*> all; std::vector<Range> seen; std::vector<Same> same; std::vector<float> before, after, next; float turns = 1; }; // in heights before and after the step; `next`: where they may be a step later; `turns`: -1 if the button turns the movement around
     std::unordered_map<uint64_t, Edges> m_last;
-    static uint64_t shape(Manner const& m, bool button) { // what has been used already has no edges any more
-        Player const& p = m.state.p1;
-        return mix(m.around, (uint64_t)p.mode | (uint64_t)p.mini << 4 | (uint64_t)p.flipped << 5 | (uint64_t)p.grounded << 6 | (uint64_t)button << 7 | (uint64_t)p.speed << 8 | (uint64_t)(p.vy > 0) << 16 | (uint64_t)(p.vy < 0) << 17);
+    static uint64_t shape(Manner const& m, bool button, Range at) { // what has been used already has no edges any more
+        Player const& p = m.state.p1; const bool all = m.state.dual || p.mode == Mode::Spider;
+        return mix(m.origin->around(p.x, all ? -1e30f : at.lo, all ? 1e30f : at.hi), (uint64_t)p.mode | (uint64_t)p.mini << 4 | (uint64_t)p.flipped << 5 | (uint64_t)p.grounded << 6 | (uint64_t)button << 7 | (uint64_t)p.speed << 8 | (uint64_t)(p.vy > 0) << 16 | (uint64_t)(p.vy < 0) << 17);
     }
-    uint64_t shapeOf(Job const& j) const { Manner const& m = m_now[j.from]; return mix(shape(m, j.button), bits(m.state.p1.x)); }
+    uint64_t shapeOf(Job const& j) const { return mix(j.shape, bits(m_now[j.from].state.p1.x)); }
     static float moves(Player const& p) { return (float)(p.vy * 0.9 * p.dir() / 4); } // only where to look
     // What the whole range does if it moves by `by`, as far as others have told; 0 if there may be an edge in it.
     // `about`: how far it goes is only estimated.
@@ -606,7 +606,10 @@ class Search {
     }
     bool ask(std::vector<Job>& jobs, int tick) {
         std::unordered_map<uint64_t, Edges> found;
-        for (auto& j : jobs) if (j.touch == 2 && !j.more.empty() && !j.point() && !m_now[j.from].lined) found[shapeOf(j)].all.push_back(&j);
+        for (auto& j : jobs) if (j.touch == 2 && !j.more.empty() && !j.point() && !m_now[j.from].lined) {
+            j.shape = shape(m_now[j.from], j.button, j.at);
+            found[shapeOf(j)].all.push_back(&j);
+        }
         std::vector<std::pair<Job*, std::vector<Sample>>> held;
         for (auto& [k, f] : found) {
             auto from = [&](Job const* j) { return j->at.lo + moves(m_now[j->from].state.p1); };
@@ -655,7 +658,7 @@ class Search {
             good = ask(jobs, tick, &found);
         }
         for (auto& [k, f] : found) if (f.before.size() < 40) {
-            auto& l = m_last[shape(m_now[f.all[0]->from], f.all[0]->button)];
+            auto& l = m_last[f.all[0]->shape];
             l.next.clear();
             for (float e : f.after) {
                 const auto it = std::lower_bound(l.after.begin(), l.after.end(), e); float by = 9;
@@ -777,7 +780,7 @@ class Search {
                     std::vector<float> ys;
                     auto hint = [&](float at, float side) { if (at > j.at.lo && at < j.at.hi) { ys.push_back(at); j.hints.push_back({at, side}); } };
                     for (float c : cuts) for (float at : {c, c - by}) if (!within(at + by)) hint(at, 3e-3f);
-                    Edges const* guess = known; if (!known && j.touch == 2) if (const auto last = m_last.find(shape(m, j.button)); last != m_last.end()) guess = &last->second;
+                    Edges const* guess = known; if (!known && j.touch == 2) if (const auto last = m_last.find(j.shape); last != m_last.end()) guess = &last->second;
                     if (guess) {
                         for (float e : guess->before) hint(e, kFine);
                         for (float e : guess->after) hint(e - by, kFine);

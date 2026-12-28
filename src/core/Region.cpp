@@ -36,11 +36,12 @@ struct Range { float lo, hi; };
 bool even(Range at, float by) { return grid(at.lo) == grid(at.hi) && grid(at.lo + by) == grid(at.hi + by); }
 // The same is added to all of them, and can be taken away again.
 bool clean(Range at, float by) { return even(at, by) && grid(at.lo + by) == grid(at.lo) && (at.lo + by) - at.lo == by; }
-bool nearGrid(Range at) { // a step may lead across a power of two
-    constexpr float kStep = 15;
-    for (float edge = 4; edge < 1e6f; edge *= 2) for (float y : {edge, -edge}) if (y > at.lo - kStep && y < at.hi + kStep) return true;
-    return at.lo - kStep < 4 && at.hi + kStep > -4;
+// The powers of two that a step of up to `reach` from somewhere in there may lead across. Close to 0 they are too many to be told apart.
+template <class F> void edgesOfGrid(Range at, float reach, F const& f) {
+    for (float edge = 4; edge < 1e6f; edge *= 2) for (float y : {edge, -edge}) if (y >= at.lo - reach && y <= at.hi + reach) f(y);
+    if (at.lo - reach < 4 && at.hi + reach > -4) f(0.f);
 }
+bool nearGrid(Range at, float reach) { bool any = false; edgesOfGrid(at, reach, [&](float) { any = true; }); return any; }
 // Heights that a finger can bring a player to, and how tired it is there at least, as in Player.
 struct Tired { float lo, hi; int strain, wait; };
 // A range of heights that goes on alike: to manner `to`, `by` further up, or all of it to the height `by`. `info`: what happens in the step.
@@ -151,11 +152,11 @@ void edges(World const& world, Player const& p, float x, int tick, Activations c
 struct Zone { Range at; int touch; };
 void zones(World const& world, Player const& p, int tick, Activations const& acts, Range range, std::vector<Zone>& out) {
     out.clear();
-    const float half = p.half(), apart = 5, high = std::fabs(p.vy) / 4 + 3;
+    const float half = p.half(), apart = 5, high = std::fabs(p.vy) / 4 + 6; // the fastest step, a jump, and a little more
     static thread_local std::vector<Range> met; met.clear();
     auto see = [&](Object const& o) {
         if (o.kind == Kind::Decoration) return;
-        const float w = World::extent(o) + half + apart, h = World::tall(o) + half + high;
+        const float size = o.oriented ? half * 1.42f : half, w = World::extent(o) + size + apart, h = World::tall(o) + size + high; // what is turned meets a turned player
         if (std::fabs(o.x - p.x) < w && o.y + h > range.lo && o.y - h < range.hi) met.push_back({o.y - h, o.y + h});
     };
     for (float y = range.lo; ; y += 15) { world.around(p.x, std::min(y, range.hi), tick, acts, p.sideways, see); if (y >= range.hi) break; }
@@ -164,7 +165,8 @@ void zones(World const& world, Player const& p, int tick, Activations const& act
     const float room = std::max(half, 15.f) + high, low = p.floor + room, top = p.ceil - room;
     auto free = [&](float lo, float hi) { // no object between these
         if (lo < low) { const float to = std::min(hi, low); out.push_back({{lo, to}, 1}); if (to >= hi) return; lo = to; }
-        const float to = std::max(lo, std::min(hi, top));
+        if (lo > top) { out.push_back({{lo, hi}, 1}); return; }
+        const float to = std::min(hi, top);
         if (to > lo || (to >= hi && lo == hi)) out.push_back({{lo, to}, 0});
         if (hi > to) out.push_back({{to, hi}, 1});
     };
@@ -546,9 +548,10 @@ class Search {
                 if (!kinds(s[i], s[end], now)) break;
                 bool same = true;
                 for (int c = 0; c < 4; ++c) same &= (now[c] &= kind[c]) != 0;
+                Went both = gone;
+                if (same && s[i].held < 0 && now[0] & 1) if (both = gone.both(went(s[end])); !both.any()) same = now[0] &= 2; // pairs may go alike, but not all of them
                 if (!same) break;
-                if (s[i].held < 0 && now[0] == 1) { const Went both = gone.both(went(s[end])); if (!both.any()) break; gone = both; }
-                kind = now;
+                kind = now; if (kind[0] & 1) gone = both;
             }
             Sample const &a = s[i], &b = s[end - 1];
             if (a.held >= 0) out.push_back(lined(a, b, kind, tick));
@@ -596,11 +599,23 @@ class Search {
                 continue;
             }
             const uint64_t loose = mix(m.loose, bits(m.state.p1.floor) | (uint64_t)bits(m.state.p1.ceil) << 32);
-            for (Range all : m.at) { zones(world, m.state.p1, tick, m.state.acts, all, parts); for (auto const& [range, touch] : parts) {
+            const float reach = std::fabs(m.state.p1.vy) / 4 + 6;   // no step goes further
+            for (Range all : m.at) { zones(world, m.state.p1, tick, m.state.acts, all, parts);
+                // Where nothing is met, only the heights around a power of two are looked at more closely.
+                for (size_t n = parts.size(), i = 0; i < n; ++i) if (parts[i].touch == 0 && nearGrid(parts[i].at, reach)) {
+                    std::vector<Range> close; const Range r = parts[i].at;
+                    edgesOfGrid(r, reach, [&](float y) { const float wide = y == 0 ? reach + 4 : reach; close.push_back({std::max(r.lo, y - wide), std::min(r.hi, y + wide)}); });
+                    std::sort(close.begin(), close.end(), [](Range a, Range b) { return a.lo < b.lo; });
+                    float at = r.lo; bool begun = false;
+                    auto put = [&](Range g, int touch) { if (!begun) parts[i] = {g, touch}; else parts.push_back({g, touch}); begun = true; };
+                    for (Range g : close) { if (g.lo > at) put({at, g.lo}, 0); if (g.hi > at || !begun) put({std::max(at, g.lo), g.hi}, 1); at = std::max(at, g.hi); }
+                    if (at < r.hi) put({at, r.hi}, 0);
+                }
+                for (auto const& [range, touch] : parts) {
                 for (int b = 0; b < 2; ++b) {
                     if (b && m.clicks && !m.tired.empty() && std::none_of(m.tired.begin(), m.tired.end(), [&](Tired const& t) { return t.hi >= range.lo && t.lo <= range.hi && rested(t); })) continue;
                     Job j; j.from = i; j.button = b; j.at = range;
-                    j.touch = touch ? touch : nearGrid(range) ? 1 : 0;
+                    j.touch = touch;
                     if (j.touch == 2) { if (plain(m.state) && !j.point()) j.key = mix(mix(loose, (uint64_t)b << 1), (uint64_t)grid(range.lo)); }
                     else {
                         j.key = mix(loose, (uint64_t)b << 1 | (uint64_t)j.touch);
@@ -612,7 +627,7 @@ class Search {
                 }
             } }
         }
-        for (int stage = 0; stage < 2; ++stage) {
+        for (int stage = 0, last = 1; stage <= last; ++stage) {
             // First what has to be asked anyway, and one for each group that has nothing of that; the rest is looked up, or asked.
             std::unordered_map<uint64_t, bool> covered;
             for (auto& j : jobs) {
@@ -620,7 +635,7 @@ class Search {
                 Manner const& m = m_now[j.from];
                 const uint64_t group = j.touch < 2 ? along(m.state, j.button) : 0;
                 const auto known = j.touch < 2 ? m_table.find(j.key) : m_table.end();
-                if (known != m_table.end() && stage == 1) {
+                if (known != m_table.end() && stage > 0) {
                     auto const& first = m_first[group];
                     if (first.after && look(j, known->second, first, tick)) continue;
                 } else if (known != m_table.end() && stage == 0) {
@@ -631,13 +646,16 @@ class Search {
                 else if (j.point()) j.more = {{j.at.lo, 0, 0}};
                 else j.more = {{j.at.lo, 0, 0}, {j.at.hi, 0, 0}};
                 if (j.touch && j.more.size() == 2 && !m.lined && !((bits(j.at.lo) ^ bits(j.at.hi)) & 1)) settle(j, {above(j.at.lo)});
-                if (j.touch && j.more.size() > 1 && !m.lined && nearGrid(j.at)) { // which way it is rounded beyond a power of two is shown by two next to each other
+                if (j.touch && j.more.size() > 1 && !m.lined && nearGrid(j.at, std::fabs(m.state.p1.vy) / 4 + 6)) { // which way it is rounded beyond a power of two is shown by two next to each other
                     std::vector<float> ys{above(j.at.lo), below(j.at.hi)};
-                    for (float edge = 4; edge < 1e6f; edge *= 2) for (float y : {edge, -edge}) for (float at : {y, below(y), below(below(y)), above(y), above(above(y))}) ys.push_back(at);
+                    edgesOfGrid(j.at, 0, [&](float y) { for (float at : {y, below(y), below(below(y)), above(y)}) ys.push_back(at); });
                     settle(j, std::move(ys));
                 }
             }
             if (!ask(jobs, tick)) return false;
+            // Nobody dies where there is nothing. If one did, there is something after all, and it is looked for like anywhere else.
+            for (auto& j : jobs) if (j.touch == 0 && std::any_of(j.samples.begin(), j.samples.end(), [](Sample const& s) { return s.next == kDead; })) { j.touch = 2; j.key = 0; j.samples.clear(); j.ends.clear(); ++r.unseen; last = stage + 1; }
+            if (last < 1) last = 1;
             if (stage == 0) for (auto& j : jobs) if (!j.samples.empty()) learn(j, tick);
         }
         for (auto& j : jobs) {
@@ -741,13 +759,13 @@ class Search {
             Sample const& a = j.samples[i];
             if (a.next == kDead || a.info || grid(a.y) != grid(j.at.lo) || grid(a.to) != grid(a.y)) continue;
             if (j.quick ? j.quick != 1 : i + 1 >= j.samples.size() || !alike(a, j.samples[i + 1]) || !shifts(a, j.samples[i + 1])) continue;
-            Went gone = went(a); bool twice = false;              // both ways it may be rounded have been seen
+            Went gone = went(a); bool twice = false, moves = j.quick == 1; // both ways it may be rounded have been seen; all have moved, not come to one height
             for (size_t k = i + 1; k < j.samples.size() && alike(j.samples[k - 1], j.samples[k]) && grid(j.samples[k].y) == grid(a.y) && grid(j.samples[k].to) == grid(a.to); ++k) {
                 const Went both = gone.both(went(j.samples[k]));
                 if (!both.any()) break;
-                gone = both; twice |= (bits(j.samples[k].y) ^ bits(a.y)) & 1;
+                gone = both; twice |= (bits(j.samples[k].y) ^ bits(a.y)) & 1; moves |= j.samples[k].y - a.y >= .01f;
             }
-            if (!twice) continue;
+            if (!twice || !moves) continue;
             const auto end = std::find_if(j.ends.begin(), j.ends.end(), [&](auto const& e) { return e.to == a.next && e.y == a.y; });
             if (end == j.ends.end()) continue;
             State before = m_now[j.from].state;
@@ -973,13 +991,12 @@ class Search {
     }
     // What the whole range does if it moves by `by`, as far as others have told; 0 if there may be an edge in it.
     // `about`: how far it goes is only estimated.
-    static int whole(Edges const& f, Job const& j, float by, bool about, float beyond = .15f) {
+    static int whole(Edges const& f, Job const& j, float by, bool about) {
         if (!even(j.at, by)) return 0;
         for (float e : f.before) if (e > j.at.lo - .01f && e < j.at.hi + .01f) return 0;
-        // A little beyond where others have been is fine as long as no edge is known there.
         for (float e : f.after) if (e > j.at.lo + by - .01f && e < j.at.hi + by + .01f) return 0;
         for (auto const& g : f.same) {
-            const float apart = about && g.kind != 1 ? .5f : -beyond;
+            const float apart = about && g.kind != 1 ? .5f : 0;
             if (g.at.lo + apart <= j.at.lo + by && j.at.hi + by <= g.at.hi - apart) return g.kind;
         }
         return 0;
@@ -992,6 +1009,7 @@ class Search {
             // What is turned meets the player's box as that is turned, too, so another angle may have other edges.
             if (Player const& p = m_now[j.from].state.p1; tilted(p, j.at, m_now[j.from].state.acts, tick))
                 j.shape = mix(j.shape, (uint64_t)std::llround(std::fmod(std::fmod(p.turn, 1.5707963f) + 1.5707963f, 1.5707963f) * 1e4f));
+            if (Player const& p = m_now[j.from].state.p1; slow(p)) j.shape = mix(j.shape, (uint64_t)bits(p.vy) << 1 | 1);
             found[shapeOf(j)].all.push_back(&j);
         }
         std::vector<std::pair<Job*, std::vector<Sample>>> held; std::unordered_map<uint64_t, Group> groups;
@@ -1071,6 +1089,20 @@ class Search {
         }
         settle(j, std::move(ys));
     }
+    // Exactly in the middle between two heights it depends on the last bit which one it is rounded to. So of all that move alike there have to be
+    // some with each of the last bits that count, or half of them could be one height off.
+    void rounds(Job& j) const {
+        for (size_t i = 0, end; i < j.samples.size(); i = end) {
+            Sample const& a = j.samples[i]; bool still = true;
+            for (end = i + 1; end < j.samples.size() && alike(j.samples[end - 1], j.samples[end]); ++end) still &= j.samples[end].to == a.to;
+            if (a.next == kDead || end - i < 2 || still) continue;
+            const double fine = std::fabs((double)above(a.y) - a.y), coarse = std::fabs((double)above(a.to) - a.to);
+            const int all = (int)std::clamp(2 * coarse / fine, 1., 16.);
+            uint32_t seen = 0; for (size_t k = i; k < end; ++k) seen |= 1u << (bits(j.samples[k].y) & (uint32_t)(all - 1));
+            float y = a.y;
+            for (int k = 1; k < all && std::popcount(seen) < all; ++k) { y = above(y); if (y >= j.samples[end - 1].y) break; if (!(seen >> (bits(y) & (uint32_t)(all - 1)) & 1)) { seen |= 1u << (bits(y) & (uint32_t)(all - 1)); j.more.push_back({y, 0, 0}); } }
+        }
+    }
     static void settle(Job& j, std::vector<float> ys) {
         std::sort(ys.begin(), ys.end());
         float before = j.at.lo;
@@ -1143,13 +1175,6 @@ class Search {
                     const float about = j.sure ? j.moves : j.moves * f.turns, by = s.next >= 0 && std::fabs(s.to - s.y - about) < .5f ? s.to - s.y : about;
                     // One that lands or dies does not tell how far it would have gone.
                     bool right = (s.next == kDead) == (j.quick == 3) && (j.quick != 2 || by != s.to - s.y || std::fabs(by - about) > .01f) && whole(f, j, by, j.quick != 1) == j.quick && (j.quick != 1 || by == s.to - s.y) && alike(s, j.samples.back());
-                    // Beyond where others have been no object may begin or end either.
-                    if (right && j.quick == 1 && !whole(f, j, by, false, kFine)) {
-                        Manner const& m = m_now[j.from]; const float move = std::fabs(m.state.p1.vy) / 4 + 2;
-                        edges(world, m.state.p1, goes(m, j.button), tick, m.state.acts, j.at.lo - move, j.at.hi + move, cuts, tilted); seen = -1;
-                        auto close = [&](float y) { return y > j.at.lo - .3f && y < j.at.hi + .3f; };
-                        right = tilted.empty() && std::none_of(cuts.begin(), cuts.end(), [&](float c) { return close(c) || close(c - by); });
-                    }
                     r.held += right;
                     if (right) { j.trusted = j.begun = true; continue; }
                     j.quick = 0; j.more = {{j.at.lo, 0, 0}, {j.at.hi, 0, 0}};
@@ -1204,6 +1229,7 @@ class Search {
                     const float middle = (a.y + b.y) / 2;
                     if (middle > a.y && middle < b.y) j.more.push_back({middle, 0, 0});
                 }
+                if (!lined && j.more.empty()) rounds(j);
             }
         }
         return true;
@@ -1677,7 +1703,7 @@ std::string Regions::text() const {
     static const char* const kinds[] = {"free", "one height", "first at edges", "with known edges", "partly known edges", "lines"};
     std::string where;
     for (size_t i = 0; i < spent.size(); ++i) if (spent[i].first) { std::snprintf(part, sizeof part, "%s %lld/%lld", kinds[i], spent[i].second, spent[i].first); where += (where.empty() ? " (" : ", ") + std::string(part); }
-    if (!where.empty()) out.insert(out.rfind("; manners"), "; steps/ranges" + where + "), one step enough for " + std::to_string(held) + " of " + std::to_string(tried) + "; told by two others " + std::to_string(told) + " with " + std::to_string(toldAsked) + " steps, " + std::to_string(untold) + " not so");
+    if (!where.empty()) out.insert(out.rfind("; manners"), "; steps/ranges" + where + "), one step enough for " + std::to_string(held) + " of " + std::to_string(tried) + "; told by two others " + std::to_string(told) + " with " + std::to_string(toldAsked) + " steps, " + std::to_string(untold) + " not so" + (unseen ? "; died in the open " + std::to_string(unseen) : ""));
     if (broken) out.insert(out.rfind("; manners"), "; the end did not lead back to the start " + std::to_string(broken) + " times, last at step " + std::to_string(brokeAt));
     if (resumed) out.insert(out.rfind("; manners"), "; went on from the real play " + std::to_string(resumed) + " times");
     out.insert(out.rfind("; manners"), "; at most " + std::to_string(table) + " known and " + std::to_string(waited) + " waiting");

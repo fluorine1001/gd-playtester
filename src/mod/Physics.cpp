@@ -105,7 +105,8 @@ constexpr auto kOwn = arrange(std::to_array<Field>({
 #undef NONE
 #undef OF
 constexpr int kSnapped = [] { for (auto const& f : kPlayer.all) if (std::string_view(f.name) == "m_objectSnappedTo") return f.at; return -1; }();
-static_assert(kSnapped >= 0);
+constexpr int kApart = [] { for (auto const& f : kPlayer.all) if (std::string_view(f.name) == "m_snapDistance" && f.size == 8) return f.at; return -1; }();
+static_assert(kSnapped >= 0 && kApart >= 0);
 constexpr int kPlayerWords = kPlayer.bytes / 8, kWords = 2 * kPlayerWords + kOwn.bytes / 8;
 static_assert((kWords + 63) / 64 <= (int)std::tuple_size_v<decltype(Flight::bits)>);
 
@@ -360,16 +361,20 @@ gdp::ShotPtr pack(std::vector<uint64_t> const& block, std::vector<uint64_t> cons
     if (extra) for (size_t i = 1; i < extra->led.size(); i += 2) f->led = (f->led ^ (uint64_t)(int64_t)std::floor(extra->led[i] / 2)) * 0x9E3779B97F4A7C15ull + 1;
     const auto cores = play::cores(block);
     f->core = cores[0]; f->free = cores[1]; f->still = cores[2];
-    for (int k = 0; k < 2; ++k) std::memcpy(&f->snapped[k], (char const*)(block.data() + k * kPlayerWords) + kSnapped, 8);
+    for (int k = 0; k < 2; ++k) {
+        auto const from = (char const*)(block.data() + k * kPlayerWords);
+        std::memcpy(&f->snapped[k], from + kSnapped, 8); std::memcpy(&f->apart[k], from + kApart, 8);
+    }
     // What has been left behind for good no longer tells players apart.
     Nodes at; std::memcpy(&at, block.data(), sizeof at);
     static thread_local std::vector<Flight::Used> open; open.clear();
     auto used = [&](GameObject* o, uint64_t how) {
         auto const it = Physics::reaches.find(o); Flight::Reach reach = it == Physics::reaches.end() ? Flight::Reach{} : it->second;
-        // Where a cube snaps to on the next block depends on how far that is from the last one, up to a long jump.
-        if (how >= 5) reach.last += 300;
+        // Where a cube snaps to on the next block depends on where that is from the last one, up to a long jump, and on how far it was from the middle there.
+        if (how >= 5) { if (auto const j = Physics::joins.find(o); j != Physics::joins.end()) reach.last = std::min(reach.last + 300, j->second); else reach.last += 300; }
         if (reach.last <= at.x) return;
         uint64_t h = (uint64_t)(uintptr_t)o ^ how << 56;
+        if (how >= 5) h ^= std::bit_cast<uint64_t>(f->apart[how - 5]) * 0x9E3779B97F4A7C15ull;
         h = (h ^ h >> 32) * 0xff51afd7ed558ccdull; h = (h ^ h >> 29) * 0x9E3779B97F4A7C15ull; open.push_back({reach, h ^ h >> 32});
     };
     if (extra) { for (auto const& [o, who] : extra->spent) used(o, (uint64_t)who); for (auto o : extra->broken) used(o, 4); }
@@ -490,7 +495,7 @@ uint64_t Flight::around(float x, float lo, float hi) const {
 
 bool Physics::usual(gdp::State const& before, gdp::State const& after, int) const {
     auto const& f = static_cast<Flight const&>(*before.shot); auto const& g = static_cast<Flight const&>(*after.shot);
-    if (f.snapped != g.snapped || f.level != g.level || !(f.extra == g.extra || (f.extra && g.extra && *f.extra == *g.extra))) return false;
+    if (f.snapped != g.snapped || f.apart != g.apart || f.level != g.level || !(f.extra == g.extra || (f.extra && g.extra && *f.extra == *g.extra))) return false;
     if (f.extra && (!f.extra->led.empty() || !f.extra->past[0].empty())) return false;
     if (f.presses != g.presses && waits(before.p1.x)) return false;
     // What the level itself does to the player at this moment is left to the game.
@@ -535,7 +540,7 @@ gdp::ShotPtr Physics::made(gdp::Shot const& origin, gdp::State const& example, g
     for (auto const& p : lists.now) std::memcpy(at + p.at, other + p.at, p.size);
     const size_t second = 8 * l.playerWords; // it only waits
     std::memcpy(at + second, other + second, second);
-    for (int k = 0; k < 2; ++k) std::memcpy(at + k * second + kSnapped, &from.snapped[k], 8);
+    for (int k = 0; k < 2; ++k) { std::memcpy(at + k * second + kSnapped, &from.snapped[k], 8); std::memcpy(at + k * second + kApart, &from.apart[k], 8); }
     for (auto const& p : lists.own) std::memcpy(at + 2 * second + p.at, other + 2 * second + p.at, p.size);
     auto shot = std::const_pointer_cast<gdp::Shot>(pack(block, common(), from.extra));
     auto& out = static_cast<Flight&>(*shot);
@@ -1101,7 +1106,7 @@ Physics::Physics(PlayLayer* layer, gdp::Simulator const& like, gdp::World const&
     auto const& shared = *m_plain->shared;
     m_follows = shared.led.empty() && shared.clicks.empty() && !shared.events && sources(layer);
     m_memory = Mark::memory();
-    measure();
+    measure(); snaps();
     m_spots.resize(m_plain->things.size()); m_cursor.assign(m_plain->things.size(), 0);
     m_moving = std::count_if(m_plain->things.begin(), m_plain->things.end(), [](auto const& t) { return t.places->size() > 1; }) > 24;
 }
@@ -1191,6 +1196,53 @@ void Physics::measure() {
         const float w = moving.contains(o.uid) ? 1e30f : gdp::World::extent(o) + 40;
         leaps.push_back({o.x - w, o.x + w});
     }
+}
+
+// Which block a player has snapped to last only counts if the game moves it to the same place on one of those that it can land on next.
+// The game is asked for every two blocks that are close enough; what it says depends on how one lies from the other.
+void Physics::snaps() {
+    joins.clear();
+    struct Block { float x, y; GameObject* object; };
+    std::vector<Block> blocks; std::unordered_set<int> moving;
+    for (auto const& t : m_plain->things) moving.insert(t.object->m_uniqueID);
+    float shifts = 1e30f, until = -1e30f; // between these there is one that moves
+    for (auto o : CCArrayExt<GameObject*>(m_layer->m_objects)) {
+        if (!o || (o->m_objectType != GameObjectType::Solid && o->m_objectType != GameObjectType::Breakable && o->m_objectType != GameObjectType::Slope)) continue;
+        if (!moving.contains(o->m_uniqueID)) { blocks.push_back({(float)o->m_positionX, (float)o->m_positionY, o}); continue; }
+        auto const it = reaches.find(o); if (it == reaches.end()) return;
+        shifts = std::min(shifts, it->second.since); until = std::max(until, it->second.until);
+    }
+    std::sort(blocks.begin(), blocks.end(), [](Block const& a, Block const& b) { return a.x < b.x; });
+    auto p = m_layer->m_player1;
+    struct { CCPoint at, node; double x, y, apart; float speed, size; bool turned, sideways, left; GameObject* last; } const was{p->m_position, p->getPosition(), p->m_positionX, p->m_positionY, p->m_snapDistance, p->m_playerSpeed, p->m_vehicleSize, p->m_isUpsideDown, p->m_isSideways, p->m_isGoingLeft, p->m_objectSnappedTo};
+    auto place = [&](float x, float y) { p->m_position = CCPoint{x, y}; p->m_positionX = x; p->m_positionY = y; moveNode(p, x, y); };
+    p->m_isSideways = p->m_isGoingLeft = false;
+    std::map<std::array<uint32_t, 3>, bool> known;
+    auto joined = [&](Block const& a, Block const& b) {
+        const std::array<uint32_t, 3> key{std::bit_cast<uint32_t>(b.x - a.x), std::bit_cast<uint32_t>(b.y - a.y), (uint32_t)a.object->m_objectType << 16 | (uint32_t)b.object->m_objectType};
+        auto const [it, fresh] = known.try_emplace(key, false);
+        if (!fresh) return it->second;
+        for (float speed : {.7f, .9f, 1.1f, 1.3f, 1.6f}) for (float size : {1.f, .6f}) for (bool turned : {false, true}) {
+            p->m_playerSpeed = speed; p->m_vehicleSize = size; p->m_isUpsideDown = turned; p->m_objectSnappedTo = a.object; p->m_snapDistance = 1;
+            place(b.x, b.y + (turned ? -30 : 30) * size);
+            p->checkSnapJumpToObject(b.object);
+            if (p->m_position.x != b.x || p->getPositionX() != b.x || p->m_positionX != b.x) return it->second = true;
+        }
+        return false;
+    };
+    size_t some = 0;
+    for (size_t i = 0; i < blocks.size(); ++i) {
+        auto const& a = blocks[i]; float last = -1e30f;
+        auto const reach = reaches.find(a.object);
+        if (reach == reaches.end() || reach->second.last > reach->second.until + 1) continue; // the level leads back there
+        if (a.x - 60 < until && a.x + 400 > shifts) continue; // that may be anywhere
+        for (size_t k = i; k-- > 0 && blocks[k].x > a.x - 60;) if (joined(a, blocks[k])) last = std::max(last, blocks[k].x);
+        for (size_t k = i + 1; k < blocks.size() && blocks[k].x < a.x + 330; ++k) if (joined(a, blocks[k])) last = std::max(last, blocks[k].x);
+        joins[a.object] = last > -1e30f ? last + 60 : last; some += last > -1e30f;
+    }
+    p->m_playerSpeed = was.speed; p->m_vehicleSize = was.size; p->m_isUpsideDown = was.turned; p->m_isSideways = was.sideways; p->m_isGoingLeft = was.left; p->m_objectSnappedTo = was.last; p->m_snapDistance = was.apart;
+    p->m_position = was.at; p->m_positionX = was.x; p->m_positionY = was.y; moveNode(p, was.node.x, was.node.y);
+    m_snapsText = fmt::format("{} of {} blocks count for the next one ({} pairs asked)", some, joins.size(), known.size());
 }
 
 bool Physics::amend() {
@@ -1961,6 +2013,7 @@ std::string Physics::summary() const {
     }
     out += fmt::format("; memory: {} MB before the scan, {} before the search, {} now; {} marks of {:.1f} MB, {} levels with {} steps and {:.1f} MB of places", m_plain->shared->memory >> 20, m_memory >> 20, Mark::memory() >> 20,
         m_plain->marks.size(), Mark::each / 1048576., m_branches.size(), held, places / 1048576.);
+    if (!m_snapsText.empty()) out += "; " + m_snapsText;
     out += m_report;
     if (!m_others.empty()) { out += "; also different:"; for (auto const& [name, n] : m_others) out += fmt::format(" {} {}x", name, n); }
     return out;

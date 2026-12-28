@@ -49,6 +49,19 @@ int main() {
             CHECK(one.complete && one.through == all.through && one.buttons.empty() != one.through, "%d together: %s", most, one.why.c_str());
         }
     }
+    // Objects that reach further than expected, for a UFO: nobody may be taken to be in the open, or to land like others, who is not.
+    {
+        Section section; World world = layout(Mode::Ufo, section);
+        Simulator plan(world); Other other{world, {}, 0};
+        for (auto& o : other.world.objects) if (o.kind == Kind::Hazard) { o.w += 4; o.h += 4; }
+        other.world.build();
+        Fake game(plan, other); plan.game = &game; section.start.shot = Fake::keep(section.start);
+        Game::study = true;
+        const auto one = regions(plan, section, 60, nullptr, {}, 50);
+        Game::study = false;
+        printf("larger: %s\n", one.text().substr(0, 230).c_str());
+        CHECK(one.through && !one.buttons.empty() && one.checked && !one.wrong, "%lld of %lld looked up are wrong", one.wrong, one.checked);
+    }
     // Two players, and gameplay that is turned on the way: more than a height.
     for (int kind = 0; kind < 2; ++kind) {
         Section section; World world;

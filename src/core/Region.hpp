@@ -41,6 +41,7 @@ struct Regions {
     long long checked = 0, wrong = 0; std::string odd; // with Game::study: ranges looked up that the game was asked about, too
     std::array<std::pair<long long, long long>, 6> spent{}; // what the steps went to: ranges and steps, by what was known before
     long long told = 0, toldAsked = 0, untold = 0; // ranges two others had met the same in, the steps still needed there, and those that went on differently
+    long long unseen = 0;            // plays that died where no object was expected
     long long tried = 0, held = 0;   // ranges for which one step was to be enough, as others had found no edge there; and was
     int sweeps = 0;                  // with `most`: how often it had to go back for others
     bool dropped = false;            // with `most`: some that waited were given up, so nothing is proven

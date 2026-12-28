@@ -52,6 +52,7 @@ struct Flight : gdp::Shot {
     std::shared_ptr<Extra const> extra; uint64_t led = 0;            // and roughly where the things are that it takes along
     uint64_t core = 0;                                               // of what decides how the play goes on, see `alike`
     std::array<uint64_t, 2> snapped{};                               // the block each player has snapped to last: only counts where there are blocks
+    std::array<double, 2> apart{};                                   // and how far from its middle: on the next block the game keeps to that
     struct Reach { float since = -1e30f, until = 1e30f, lo = -1e30f, hi = 1e30f, last = 1e30f; }; // where a player has to be to touch an object; `last`: from where on it can't get back there
     struct Used { Reach at; uint64_t what; };
     std::shared_ptr<std::vector<Used> const> open;                   // what has been used and can be touched again, if there is something
@@ -263,6 +264,9 @@ public:
     bool sources(GJBaseGameLayer* layer);                            // finds them; false if that is not clear
     bool m_follows = false; std::atomic<bool> m_varies{false};       // things that move are where the recording has them in every play; not so any more
     static inline std::unordered_map<GameObject*, Flight::Reach> reaches;
+    std::string m_snapsText;                                         // for the report
+    void snaps();                                                    // works out `joins`
+    static inline std::unordered_map<GameObject*, float> joins;      // up to where a block that a player has snapped to still counts for the next one
     static inline std::vector<std::pair<float, float>> leaps; // between which x something can take a player to another place at once
     void died(GameObject* killer) { if (!m_dead) { m_dead = true; m_killer = killer ? killer->m_uniqueID : 0; } }
     void used(EnhancedGameObject* object, PlayerObject* player);

@@ -200,7 +200,7 @@ bool World::beside(int uid, float x, int tick, Activations const& acts, bool sid
     Object o = objects[it->second];
     if ((!tracks[it->second].keys.empty() || !effects[it->second].empty()) && !place(it->second, tick, acts, o)) return false;
     if (sideways) o = turned(o);
-    return std::fabs(o.x - x) <= extent(o) + kReach;
+    return std::fabs(o.x - x) <= extent(o) + 17;
 }
 
 bool World::past(int uid, float x, int tick, Activations const& acts, bool sideways) const {

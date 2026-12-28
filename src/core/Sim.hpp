@@ -156,9 +156,9 @@ public:
         visit(moving[sideways], true);
     }
     // The same for what a player at (x, y) may touch in this step, much faster: most objects are sorted out by
-    // where they are, and moving ones are placed once for all players of a step. `kRoom` is how far the player
-    // may still be moved up or down meanwhile. What `f` gets stays where it is until the next step.
-    static constexpr float kReach = 17, kRoom = 25;
+    // where they are, and moving ones are placed once for all players of a step. `kReach` is what a player that is turned
+    // takes up to the side, and the fastest step on top; `kRoom` is how far the player may still be moved up or down meanwhile. What `f` gets stays where it is until the next step.
+    static constexpr float kReach = 27, kRoom = 25;
     template <class F> void around(float x, float y, int tick, Activations const& acts, bool sideways, F&& f) const {
         Near const& grid = touch[sideways];
         if (!grid.start.empty()) {

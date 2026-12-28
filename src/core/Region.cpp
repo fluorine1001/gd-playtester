@@ -1293,7 +1293,7 @@ class Search {
     struct Done { float lo, hi; int id; uint16_t strain, wait; };
     std::vector<std::vector<Done>> m_done;                         // by step: at which heights which manner has gone on already
     struct Loose { std::vector<Piece> pieces; std::vector<uint32_t> of; }; // `of`: 2 * manner + button
-    std::vector<Loose> m_loose; int m_goal = -1; SearchLive* m_live = nullptr; int m_before = 0; size_t m_waits = 0; bool m_lined = false;              // some may be lines
+    std::vector<Loose> m_loose; int m_goal = -1; bool m_bounded = false; SearchLive* m_live = nullptr; int m_before = 0; size_t m_waits = 0; bool m_lined = false;              // some may be lines
 
     void describe(Map::Layer& layer, std::vector<Manner> const& all, int tick) {
         const size_t n = layer.keys.size(), before = layer.clicks.size();
@@ -1350,6 +1350,15 @@ class Search {
             }
             if (n <= most || w > 1e6f) return out;
         }
+    }
+    // Whether everything at once is more than what a search for one way and then along it would cost: by what has to be kept, and
+    // by how many flights of the level go on side by side.
+    bool tooMuch() const {
+        constexpr size_t kMostKept = size_t(600) << 20, kMostWide = 30'000, kMostTimes = 12;
+        if (m_now.size() > kMostWide || (size_t)r.manners * (sizeof(Player) + 32) + (size_t)r.pieces * sizeof(Piece) > kMostKept) return true;
+        std::unordered_set<uint64_t> times;
+        for (auto const& m : m_now) if (m.origin) times.insert(m.origin->track());
+        return times.size() > kMostTimes;
     }
     bool narrow(int most) {
         constexpr size_t kMostWaiting = 150'000, kLately = 1500, kOften = 10;             // for how many steps all of the others are kept, and how many before that
@@ -1461,7 +1470,7 @@ class Search {
     }
 
 public:
-    Regions begin(int together, SearchLive* live, int before) { most = together; m_live = live; m_before = before; return run(); }
+    Regions begin(int together, bool bounded, SearchLive* live, int before) { most = together; m_bounded = bounded; m_live = live; m_before = before; return run(); }
     int most = 0; // how many manners go on together at first; 0: all
     Search(Simulator const& sim, Section const& section, float further, std::atomic<bool> const* cancel, std::function<void(float)> const& progress)
         : m_sim(sim), m_sec(section), m_cancel(cancel), m_progress(progress), m_further(further) {}
@@ -1490,6 +1499,8 @@ public:
             m_layers.emplace_back(); m_next.clear(); m_known.clear();
             const bool good = (int)m_now.size() <= kMostManners && step(m_sec.startTick + t);
             if ((int)m_now.size() > kMostManners) r.why = "too many manners";
+            if (m_bounded && tooMuch()) { r.why = "too much at once"; r.forward = took(); return r; }
+            if (m_live) { m_live->states = r.manners; if (m_live->farthest < m_before + t) m_live->farthest = m_before + t; }
             auto& layer = m_layers[t];
             for (auto& m : m_now) {
                 if (m.lined) { layer.lineOf.resize(layer.players.size(), -1); layer.lineOf.push_back((int)layer.lined.size()); layer.lined.push_back({m.line, m.state.dual, m.state.p2, kindOf(m.state, m_sec.startTick + t)}); }
@@ -1511,6 +1522,7 @@ public:
             r.through = inside(m_layers[0].winsOf(0), m_sec.start.p1.y, m_sec.start.p1).first;
         }
         if (r.through) traps();
+        else if (m_goal = (int)m_layers.size() - 1; m_goal > 0) { backward(); fly(); return r; }
         r.atlas = m_map; r.start = m_sec.start; r.start.shot = std::make_shared<Map::At>(m_map, 0, 0, m_sec.start.p1.y);
         r.backward = took();
         if (r.through) fly();
@@ -1525,10 +1537,11 @@ Regions regions(Simulator const& sim, Section const& section, float further, std
     // Ranges are put together from plays that are alike, not the same, so over thousands of steps a way may come to where the real play is not
     // what was expected. Then the search goes on from the real one: from where that happened, or earlier if there is no way from there.
     std::vector<State> path; std::vector<char> buttons; int back = 0, last = 0, resumed = 0;
+    const bool bounded = most < 0; most = std::max(most, 0);
     for (;;) {
         Section part = section;
         if (!path.empty()) { part.start = path.back(); part.startTick += (int)buttons.size(); }
-        auto r = std::make_unique<Search>(sim, part, further, cancel, progress)->begin(most, live, (int)buttons.size());
+        auto r = std::make_unique<Search>(sim, part, further, cancel, progress)->begin(most, bounded, live, (int)buttons.size());
         r.resumed = resumed;
         if (most && r.through && !r.buttons.empty()) { // flown step by step, so nothing that was assumed matters any more
             r.buttons.insert(r.buttons.begin(), buttons.begin(), buttons.end());

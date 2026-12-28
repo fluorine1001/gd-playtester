@@ -54,7 +54,7 @@ struct SearchOptions {
     int every = 0;              // for tests: only count every play that gets through, with at most so many states per step (Reach.hpp)
     int narrow = 0;            // with `regions`: one way only, and so many manners together at first
     bool regions = false;      // for tests: only the regions that get through, see Region.hpp
-    bool atlas = false;        // work every step out first, see Region.hpp, and search in what is known then
+    bool atlas = true;         // in the game: work every step out first if that is not too much, see Region.hpp, and search in what is known then
     double look = 0;           // for tests: how many seconds to look for one way only, and then to tell what is in it (`course`)
     int whole = 1500;           // steps up to which all types of the section are told apart; in longer ones those along the way, see `along`
     float beyondEnd = 60;       // a play must also survive this distance after the end

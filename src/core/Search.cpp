@@ -2482,16 +2482,19 @@ static SearchResult findIn(Simulator const& sim, Section const& section, SearchO
 
 SearchResult findPlays(Simulator const& sim, Section const& section, SearchOptions const& options,
                        Progress const& progress, std::atomic<bool> const* cancel) {
-    if (!options.atlas || !sim.game || options.every > 0 || options.regions) return findIn(sim, section, options, progress, cancel, nullptr);
+    if (!options.atlas || !sim.game || options.every > 0 || options.regions || options.look > 0) return findIn(sim, section, options, progress, cancel, nullptr);
     // Everything the game would say first, and then the search in that.
     float shown = 0;
-    const Regions all = regions(sim, section, options.beyondEnd, cancel, [&](float f) { if (progress) progress(shown = std::max(shown, 0.7f * f)); });
-    if (!all.complete) {
+    const Regions all = regions(sim, section, options.beyondEnd, cancel, [&](float f) { if (progress) progress(shown = std::max(shown, 0.7f * f)); }, -1, options.live.get());
+    if (options.live) options.live->farthest = 0;
+    if (!all.complete || (all.through && all.buttons.empty())) { // or it is not exact enough here to fly a way by it
         if (cancel && *cancel) { SearchResult none; none.cancelled = true; none.attempt = plainly({0}, sim, section); return none; }
         SearchResult r = findIn(sim, section, options, [&](float f) { if (progress && f > shown) progress(shown = f); }, cancel, nullptr);
+        r.seconds += all.forward + all.backward + all.flight;
         r.course = "without an atlas (" + all.text() + "); " + r.course;
         return r;
     }
+    if (!all.through) return findIn(sim, section, options, [&](float f) { if (progress && f > shown) progress(shown = f); }, cancel, &all);
     Section mapped = section; mapped.start = all.start;
     const long long asked = sim.game->steps(), looked = sim.game->looked();
     SearchResult r = findIn(sim, mapped, options, [&](float f) { f = 0.7f + 0.3f * f; if (progress && f > shown) progress(shown = f); }, cancel, &all);
@@ -2540,7 +2543,8 @@ static SearchResult findIn(Simulator const& sim, Section const& section, SearchO
     else {
         // In the real game, whole ranges at once; without it, or where that cannot be put into ranges, play by play.
         Regions all;
-        if (sim.game && options.look <= 0) all = regions(sim, section, options.beyondEnd, cancel, tell, kTogether, options.live.get());
+        if (known) all = *known;
+        else if (sim.game && options.look <= 0) all = regions(sim, section, options.beyondEnd, cancel, tell, kTogether, options.live.get());
         way.seconds = all.forward + all.backward + all.flight; way.states = all.manners; way.course = all.why.empty() ? all.text() : "";
         if (all.through && !all.buttons.empty()) { way.verdict = ReachResult::Verdict::Found; way.buttons = all.buttons; way.further = all.further; path = std::move(all.path); }
         else if (all.complete && !all.through) {

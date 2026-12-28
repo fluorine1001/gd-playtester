@@ -993,7 +993,7 @@ Physics::Physics(PlayLayer* layer, gdp::Simulator const& like, gdp::World const&
         if (auto e = typeinfo_cast<EffectGameObject*>(obj); e && !e->m_isTouchTriggered && !e->m_isSpawnTriggered) m_gates.push_back({e, (float)e->m_positionX});
     }
     std::set<int> moving; for (auto obj : own) moving.insert(obj->m_uniqueID);
-    const bool back = std::any_of(world.objects.begin(), world.objects.end(), [&](auto const& o) { return o.kind == Kind::Reverse || o.kind == Kind::Rotate || (o.hasExit && moving.contains(o.uid)); });
+    const bool back = std::any_of(world.objects.begin(), world.objects.end(), [&](auto const& o) { return o.kind == Kind::Reverse || o.kind == Kind::Rotate || (o.hasExit && !o.keepX && moving.contains(o.uid)); });
     if (!back) {
         std::unordered_map<int, Flight::Reach> ends;
         for (auto const& o : world.objects) {
@@ -1004,7 +1004,7 @@ Physics::Physics(PlayLayer* layer, gdp::Simulator const& like, gdp::World const&
         // A teleport that leads back brings within reach again what lies between its exit and itself, maybe another such teleport.
         for (bool more = true; more;) {
             more = false;
-            for (auto const& o : world.objects) if (o.hasExit) {
+            for (auto const& o : world.objects) if (o.hasExit && !o.keepX) {
                 const float exit = std::min(o.exitX, o.x) - 40, last = ends.at(o.uid).last;
                 for (auto& [uid, r] : ends) if (r.until > exit && r.last < last) { r.last = last; more = true; }
             }

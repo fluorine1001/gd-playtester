@@ -727,6 +727,49 @@ class Search {
         }
     }
 
+    // Share of the ways of playing that still look fine for the next third of a second but are already lost.
+    void traps() {
+        static constexpr int kHorizon = 80;
+        r.trap.assign(m_layers.size(), 0);
+        // For how long a player can still live from here, `most` being the steps.
+        std::vector<std::vector<Region>> now, next; std::vector<std::pair<double, double>> shares;
+        auto lives = [](int steps) { Finger f; f.most.fill((uint8_t)std::min(steps, kHorizon)); return f; };
+        for (size_t t = m_layers.size(); t-- > 0 && !stopped();) {
+            auto const& layer = m_layers[t]; const int count = (int)layer.players.size();
+            if (now.size() < (size_t)count) now.resize(count);
+            shares.assign(count, {0, 0});
+            m_crew.run(count, 256, [&](int from, int to) { for (int i = from; i < to; ++i) {
+                auto& out = now[i]; out.clear();
+                const auto wins = layer.winsOf(i);
+                for (auto const& w : wins) if (w.lo < -1e8f || w.hi > 1e8f) out.push_back({w.lo, w.hi, lives(kHorizon)});
+                for (int b = 0; b < 2; ++b) for (Piece const& p : layer.of(i, b)) if (p.to != kDead) {
+                    out.push_back({p.lo, p.hi, lives(1)});
+                    for (auto const& l : next[p.to]) {
+                        const Finger f = lives(l.finger.most[0] + 1);
+                        if (p.fixed) { if (l.lo - 1e-3f <= p.by && p.by <= l.hi + 1e-3f) out.push_back({p.lo, p.hi, f}); }
+                        else if (const float lo = std::max(p.lo, l.lo - p.by), hi = std::min(p.hi, l.hi - p.by); hi >= lo) out.push_back({lo, hi, f});
+                    }
+                }
+                best(out);
+                // Every range counts, and more so the longer it is.
+                auto part = [](std::span<Region const> all, Range g, auto const& counts) { double sum = 0; for (auto const& l : all) if (counts(l)) sum += std::max(0.f, std::min(g.hi, l.hi) - std::max(g.lo, l.lo)); return sum; };
+                auto const pieces = layer.of(i, 0);
+                for (size_t k = 0; k < pieces.size();) {
+                    Range g{pieces[k].lo, pieces[k].hi};
+                    while (++k < pieces.size() && pieces[k].lo <= g.hi + kPad) g.hi = std::max(g.hi, pieces[k].hi);
+                    if (g.hi <= g.lo) continue;
+                    const double all = g.hi - g.lo, weight = (1 + all / 2) / all;
+                    const double good = part(wins, g, [](Region const&) { return true; }), alive = part(out, g, [](Region const& l) { return l.finger.most[0] >= kHorizon; });
+                    shares[i].first += weight * good; shares[i].second += weight * std::max(0., alive - good);
+                }
+            } });
+            double good = 0, lost = 0;
+            for (auto const& [a, b] : shares) { good += a; lost += b; }
+            if (good + lost > 0) r.trap[t] = (float)(lost / (good + lost));
+            now.swap(next);
+        }
+    }
+
     // A way with real steps: held or let go for as long as that leads into a region, and away from its edges.
     void fly() {
         struct Stage { State s; char tried = 0; };
@@ -787,7 +830,6 @@ public:
         if (plain(begins)) settle(State(begins), m_sec.startTick); else settle(begins, begins.dual ? 5 : 1, m_sec.startTick);
         m_now.swap(m_next); m_now[0].at = {{begins.p1.y, begins.p1.y}};
         infoOf({}); m_map->startTick = m_sec.startTick; m_map->clickCost = m_sim.clickCost;
-        std::vector<double> lengths; double reachable = 0;
         const float whole = std::max(1.f, std::fabs(m_sec.endX - m_sec.start.p1.x));
         for (int t = 0; !m_now.empty(); ++t) {
             r.width.push_back((int)m_now.size()); r.manners += (long long)m_now.size();
@@ -800,10 +842,7 @@ public:
                 r.ranges += (long long)m.at.size(); layer.clicks.push_back(m.clicks);
                 layer.players.push_back(m.state.p1); layer.turns.push_back(m.state.turns); layer.acts.push_back(actsOf(m.state.acts)); layer.x = m.state.p1.x;
                 for (int b = 0; b < 2; ++b) { layer.pieces.insert(layer.pieces.end(), m.pieces[b].begin(), m.pieces[b].end()); layer.first.push_back((uint32_t)layer.pieces.size()); }
-                double length = 0; for (Range range : m.at) length += range.hi - range.lo;
-                reachable += length;
             }
-            lengths.push_back(reachable); reachable = 0;
             if (!good) { r.forward = took(); return r; }
             if (m_progress && !m_next.empty()) m_progress(std::min(0.9f, 0.9f * std::fabs(m_next[0].state.p1.x - m_sec.start.p1.x) / whole));
             m_now.swap(m_next);
@@ -814,10 +853,9 @@ public:
         for (bool more : {true, false}) {
             if (!more && (r.through || m_further <= 0)) break;
             r.further = more && m_further > 0;
-            r.trap.assign(m_layers.size(), 0);
             std::vector<std::vector<Region>> outs;
             for (size_t t = m_layers.size(); t-- > 0;) {
-                auto& layer = m_layers[t]; layer.wins.clear(); layer.firstWin.assign(1, 0); double left = 0;
+                auto& layer = m_layers[t]; layer.wins.clear(); layer.firstWin.assign(1, 0);
                 if (outs.size() < layer.players.size()) outs.resize(layer.players.size());
                 m_crew.run((int)layer.players.size(), 256, [&](int from, int to) { for (size_t i = from; i < (size_t)to; ++i) {
                     auto& out = outs[i]; out.clear();
@@ -835,13 +873,12 @@ public:
                 } });
                 for (size_t i = 0; i < layer.players.size(); ++i) {
                     auto const& out = outs[i];
-                    if (out.empty() || out[0].lo > -1e8f) for (auto const& w : out) if (w.lo > -1e8f && w.hi < 1e8f) left += w.hi - w.lo;
                     layer.wins.insert(layer.wins.end(), out.begin(), out.end()); layer.firstWin.push_back((uint32_t)layer.wins.size());
                 }
-                if (t < lengths.size() && lengths[t] > 0) r.trap[t] = (float)std::clamp(1 - left / lengths[t], 0., 1.);
             }
             r.through = inside(m_layers[0].winsOf(0), m_sec.start.p1.y, m_sec.start.p1).first;
         }
+        if (r.through) traps();
         r.atlas = m_map; r.start = m_sec.start; r.start.shot = std::make_shared<Map::At>(m_map, 0, 0, m_sec.start.p1.y);
         r.backward = took();
         if (r.through) fly();

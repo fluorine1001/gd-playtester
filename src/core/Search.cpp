@@ -2192,7 +2192,7 @@ static Group plainly(std::vector<char> const& buttons, Simulator const& sim, Sec
             g.events.push_back(info.events[e]); g.eventTicks.push_back((int)t);
             if (definesType(info.events[e].kind)) g.type.push_back(info.events[e]);
         }
-        transitions += info.transitions;
+        transitions = info.transitions;
         put();
     }
     g.steps = (int)g.path.size() - 1;
@@ -2496,7 +2496,11 @@ SearchResult findPlays(Simulator const& sim, Section const& section, SearchOptio
     SearchResult r = findIn(sim, mapped, options, [&](float f) { f = 0.7f + 0.3f * f; if (progress && f > shown) progress(shown = f); }, cancel, &all);
     r.seconds += all.forward + all.backward + all.flight; r.known = all.start; r.trap = all.trap;
     // An atlas is exact except for rounding. What is shown is what the game makes of the inputs.
-    auto kinds = [](Group const& g) { std::vector<Event> all = g.events; for (auto& e : all) if (!definesType(e.kind)) e.id = 0; return all; };
+    auto kinds = [](Group const& g) { // up to the end
+        std::vector<Event> all;
+        for (size_t i = 0; i < g.events.size() && g.eventTicks[i] < g.steps; ++i) { all.push_back(g.events[i]); if (!definesType(all.back().kind)) all.back().id = 0; }
+        return all;
+    };
     int lost = 0; const size_t count = r.groups.size();
     for (size_t i = 0; i < r.groups.size() && !(cancel && *cancel);) {
         Group& g = r.groups[i]; std::vector<char> buttons;
@@ -2504,7 +2508,7 @@ SearchResult findPlays(Simulator const& sim, Section const& section, SearchOptio
         Group real = plainly(buttons, sim, section);
         if (real.steps == g.steps && kinds(real) == kinds(g)) {
             std::copy(real.path.begin(), real.path.end(), g.path.begin());
-            std::copy(real.events.begin(), real.events.end(), g.events.begin()); // which block a jump begins on is not kept in an atlas
+            std::copy_n(real.events.begin(), kinds(real).size(), g.events.begin()); // which block a jump begins on is not kept in an atlas
             ++i;
         }
         else { ++lost; r.groups.erase(r.groups.begin() + i); }

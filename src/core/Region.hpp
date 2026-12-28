@@ -34,6 +34,7 @@ struct Regions {
     std::vector<int> width;          // manners at each step
     long long manners = 0, asked = 0, pieces = 0, ranges = 0, taken = 0, rough = 0; // steps of the game; edges left open
     long long checked = 0, wrong = 0; std::string odd; // with Game::study: ranges looked up that the game was asked about, too
+    std::array<std::pair<long long, long long>, 6> spent{}; // what the steps went to: ranges and steps, by what was known before
     int furthest = 0;
     double forward = 0, backward = 0, flight = 0; // seconds
     std::string text() const;

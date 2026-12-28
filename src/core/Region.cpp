@@ -243,6 +243,7 @@ class Search {
     struct End { float y; State state; int to; };
     std::vector<State> m_held; std::unordered_map<uint64_t, int> m_kinds; // of this step, for lines
     struct Job { int from; bool button; Range at; std::vector<Sample> samples, more; int touch = 2; uint64_t key = 0; bool done = false; std::vector<End> ends; float by = 0;
+        bool leads = false;   // finds the edges for others
         bool trusted = false; // that nothing changes in between other than where it did for another one
         // All that is in it is one height, as well as heights are told apart, and the rest is only there for rounding: one step is enough.
         bool point() const { return at.hi - at.lo <= 2 * kPad + kFine; }
@@ -492,6 +493,7 @@ class Search {
         }
         for (auto& j : jobs) {
             if (j.samples.empty()) continue;
+            auto& where = r.spent[m_now[j.from].lined ? 5 : j.touch < 2 ? 0 : j.point() ? 1 : j.trusted ? 3 : j.leads ? 2 : 4]; ++where.first; where.second += (long long)j.samples.size();
             auto& to = m_now[j.from].pieces[j.button];
             for (Piece const& p : piecesOf(j, tick)) add(to, p);
         }
@@ -596,6 +598,7 @@ class Search {
                 if (i < f.all.size() && to(f.all[i]) > covered && (!next || to(f.all[i]) > to(next))) { next = f.all[i]; if (from(next) > covered) covered = from(next); }
             }
             for (Job* j : f.all) if (std::find(first.begin(), first.end(), j) == first.end()) held.push_back({j, std::exchange(j->more, {})});
+            for (Job* j : first) j->leads = true;
             f.all = std::move(first);
         }
         if (!ask(jobs, tick, nullptr)) return false;
@@ -898,6 +901,10 @@ std::string Regions::text() const {
     std::string out = part;
     const size_t every = std::max<size_t>(1, width.size() / 40);
     if (checked) { std::snprintf(part, sizeof part, "; %lld of %lld looked up are wrong", wrong, checked); out += part + odd + "; manners"; }
+    static const char* const kinds[] = {"free", "one height", "first at edges", "with known edges", "partly known edges", "lines"};
+    std::string where;
+    for (size_t i = 0; i < spent.size(); ++i) if (spent[i].first) { std::snprintf(part, sizeof part, "%s %lld/%lld", kinds[i], spent[i].second, spent[i].first); where += (where.empty() ? " (" : ", ") + std::string(part); }
+    if (!where.empty()) out.insert(out.rfind("; manners"), "; steps/ranges" + where + ")");
     for (size_t i = 0; i < width.size(); i += every) out += " " + std::to_string(i) + ":" + std::to_string(width[i]);
     return out;
 }

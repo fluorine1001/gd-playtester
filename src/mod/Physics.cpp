@@ -1711,7 +1711,7 @@ std::shared_ptr<Recording> Physics::branch(std::shared_ptr<Recording const> cons
     // What is known to be set off by the player has been thought of.
     const bool click = !what.empty() && what[0] == -1;
     if (aim) m_varies = true;
-    for (int w : what) if (w >= 0 && !m_sources.contains(click ? w / 4 : w)) m_varies = true;
+    for (int w : what) if (w >= 0 && !m_sources.contains(click ? w / 4 : w / 2)) m_varies = true;
     found->kind = set ? (h ^ (uint64_t)(tick / 2)) * 0x9E3779B97F4A7C15ull : level->kind.load();
     auto made = found;
     if (m_branches.size() > m_room) {

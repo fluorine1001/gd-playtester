@@ -9,7 +9,6 @@
 #pragma once
 #include "../core/Game.hpp"
 #include "Mark.hpp"
-#include <unordered_set>
 #include <Geode/Geode.hpp>
 #include <array>
 #include <atomic>
@@ -29,10 +28,10 @@ struct Flight : gdp::Shot {
     uint64_t exact() const override;
     uint64_t alike() const override;
     uint64_t loose() const override;
-    uint64_t behind() const override;
+    uint64_t behind(float x) const override;
     uint64_t hash(uint64_t h, bool used) const;                      // `h` with what does not have a fixed size
     Flight() = default;
-    Flight(Flight const& o) : gdp::Shot(), bits(o.bits), words(o.words), extra(o.extra), led(o.led), core(o.core), free(o.free), level(o.level), presses(o.presses) {}
+    Flight(Flight const& o) : gdp::Shot(), bits(o.bits), words(o.words), extra(o.extra), led(o.led), core(o.core), open(o.open), free(o.free), level(o.level), presses(o.presses) {}
     struct Extra {
         std::vector<int> touched[2], used[2];                        // orbs, by unique id
         std::vector<std::pair<int, bool>> forces[2];
@@ -49,6 +48,7 @@ struct Flight : gdp::Shot {
     std::shared_ptr<Extra const> extra; uint64_t led = 0;            // and roughly where the things are that it takes along
     uint64_t core = 0;                                               // of what decides how the play goes on, see `alike`
     std::array<uint64_t, 2> snapped{};                               // the block each player has snapped to last: only counts where there are blocks
+    std::vector<std::pair<float, uint64_t>> open;                    // what has been used and can be touched again, up to which x
     uint64_t free = 0;                                               // the same without the place
     std::shared_ptr<Recording const> level;                          // how the level goes on from here
     std::shared_ptr<Press const> presses;                            // since the start
@@ -204,7 +204,9 @@ public:
 
     // From the hooks: what may not happen while a play is only tried.
     static Physics* active;
-    static inline std::unordered_set<GameObject*> harmless;           // what can be used up but changes nothing about how a play goes on
+// Up to which x a player can touch an object again after having used it. Never again if it changes nothing about how a play goes
+    // on; always if it is not in here, as it moves, or the level can lead back.
+    static inline std::unordered_map<GameObject*, float> reaches;
     void died(GameObject* killer) { if (!m_dead) { m_dead = true; m_killer = killer ? killer->m_uniqueID : 0; } }
     void used(EnhancedGameObject* object, PlayerObject* player);
     void broke(GameObject* object);

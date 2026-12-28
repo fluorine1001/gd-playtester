@@ -40,9 +40,9 @@ struct Shot {
     // is. Two plays alike in this hardly ever go on differently; whether they can is never taken for granted, they are only tried last.
     virtual uint64_t alike() const { return exact(); }
     // For plays that only differ in where they are (Region.hpp): what decides how it goes on where nothing can be touched, without the
-    // place; and what lies behind it, which only counts where something can be touched again: what has been used.
+    // place; and what it has used, which only counts where that can be touched again by a player who is at `x` along the level or further.
     virtual uint64_t loose() const { return alike(); }
-    virtual uint64_t behind() const { return 0; }
+    virtual uint64_t behind(float x) const { (void)x; return 0; }
     virtual Atlas const* atlas() const { return nullptr; }
     struct Ahead;
     mutable std::unique_ptr<Ahead> ahead[2];

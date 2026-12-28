@@ -357,6 +357,7 @@ class Search {
     struct First { std::shared_ptr<State const> after; uint64_t course = 0; };
     std::unordered_map<uint64_t, First> m_first;
 
+    std::unordered_map<uint64_t, float> m_moved; // how far those that move alike have gone in a step of the game that met nothing
     std::unordered_map<uint64_t, float> m_goes; float m_ahead = 0; // where they are after this step; how far the last one went
     float goes(Manner const& m, bool button) const { const auto it = m_goes.find(along(m.state, button)); return it != m_goes.end() ? it->second : m.state.p1.x + m_ahead; }
     struct End { float y; State state; int to; };
@@ -611,6 +612,7 @@ class Search {
         World const& world = *m_sim.world;
         std::vector<Job> jobs; std::vector<Zone> parts;
         forget();
+        if (m_moved.size() > 200'000) m_moved.clear();
         m_first.clear(); m_goes.clear(); m_held.clear(); m_kinds.clear();
         // Of each group that moves on alike, one is asked first; it answers for the time and the way along the level.
         for (int i = 0; i < (int)m_now.size(); ++i) {
@@ -654,7 +656,7 @@ class Search {
             // First what has to be asked anyway, and one for each group that has nothing of that; the rest is looked up, or asked.
             std::unordered_map<uint64_t, bool> covered;
             for (auto& j : jobs) {
-                if (j.done || !j.samples.empty()) continue;
+                if (j.done || !j.samples.empty() || (stage == 0 && j.touch == 2)) continue; // how far one goes in the open tells where to look for edges
                 Manner const& m = m_now[j.from];
                 const uint64_t group = j.touch < 2 ? along(m.state, j.button) : 0;
                 const auto known = j.touch < 2 ? m_table.find(j.key) : m_table.end();
@@ -680,6 +682,10 @@ class Search {
             for (auto& j : jobs) if (j.touch == 0 && std::any_of(j.samples.begin(), j.samples.end(), [](Sample const& s) { return s.next == kDead; })) { j.touch = 2; j.key = 0; j.samples.clear(); j.ends.clear(); ++r.unseen; last = stage + 1; }
             if (last < 1) last = 1;
             if (stage == 0) for (auto& j : jobs) if (!j.samples.empty()) learn(j, tick);
+            if (stage == 0) for (auto& j : jobs) if (j.touch == 0 && !m_now[j.from].lined && (j.done || !j.samples.empty())) {
+                auto const& all = j.done ? m_now[j.from].pieces[j.button] : piecesOf(j, tick);
+                for (Piece const& p : all) if (p.to != kDead && !p.fixed && p.lo <= j.at.lo && j.at.lo <= p.hi) m_moved[movesOf(m_now[j.from], j.button)] = (float)p.by;
+            }
         }
         for (auto& j : jobs) {
             if (j.samples.empty()) continue;
@@ -773,7 +779,7 @@ class Search {
         return true;
     }
     struct Same { Range at; int kind; }; // between two edges, in heights after the step; `kind` as in Job::quick
-    struct Edges { std::vector<Job*> all; std::vector<Range> seen; std::vector<Same> same; std::vector<float> before, after, next; float turns = 1; int used = 0; }; // in heights before and after the step; `next`: where they may be a step later; `turns`: -1 if the button turns the movement around
+    struct Edges { std::vector<Job*> all; std::vector<Range> seen; std::vector<Same> same; std::vector<float> before, after, next; int used = 0; }; // in heights before and after the step; `next`: where they may be a step later
 
     // A step among objects that did nothing but move the player along, over a whole range, is one that holds where there are none.
     void learnFree(Job const& j, int tick) {
@@ -1005,13 +1011,14 @@ class Search {
     uint64_t shapeOf(Job const& j) const { return mix(j.shape, bits(m_now[j.from].state.p1.x)); }
     // May turn around within the step. Whether one comes up or down decides what it meets, so these are never taken to be like others.
     static bool slow(Player const& p) { return std::fabs(p.vy) < .3f; }
-    // How far it goes in this step: as it is known from elsewhere, or roughly, to know where to look.
+    // How far it goes in this step where nothing is met, if the game has shown that for one that moves alike. It is never worked out.
     void aim(Job& j, int tick) const {
-        Manner const& m = m_now[j.from]; Player const& p = m.state.p1;
-        const Free free = freeOf(j, tick);
-        j.sure = free.part || p.mode == Mode::Wave;
-        j.moves = free.part ? (float)free.part->piece.by : p.mode == Mode::Wave ? (goes(m, j.button) - p.x) * (j.button != p.flipped ? 1.f : -1.f) * (p.mini ? 2.f : 1.f) : (float)(p.vy * 0.9 / 4);
+        Manner const& m = m_now[j.from];
+        const Free free = freeOf(j, tick); const auto seen = m_moved.find(movesOf(m, j.button));
+        j.sure = free.part || seen != m_moved.end();
+        j.moves = free.part ? (float)free.part->piece.by : j.sure ? seen->second : 0;
     }
+    uint64_t movesOf(Manner const& m, bool button) const { return mix(m.loose, (uint64_t)button); }
     // What the whole range does if it moves by `by`, as far as others have told; 0 if there may be an edge in it.
     // `about`: how far it goes is only estimated.
     static int whole(Edges const& f, Job const& j, float by, bool about) {
@@ -1033,6 +1040,7 @@ class Search {
             if (Player const& p = m_now[j.from].state.p1; tilted(p, j.at, m_now[j.from].state.acts, tick))
                 j.shape = mix(j.shape, (uint64_t)std::llround(std::fmod(std::fmod(p.turn, 1.5707963f) + 1.5707963f, 1.5707963f) * 1e4f));
             if (Player const& p = m_now[j.from].state.p1; slow(p)) j.shape = mix(j.shape, (uint64_t)bits(p.vy) << 1 | 1);
+            if (!j.sure) j.shape = mix(j.shape, (uint64_t)j.from << 2 | (uint64_t)j.button << 1 | 1); // nothing to compare it by, so it is on its own
             found[shapeOf(j)].all.push_back(&j);
         }
         std::vector<std::pair<Job*, std::vector<Sample>>> held; std::unordered_map<uint64_t, Group> groups;
@@ -1054,7 +1062,6 @@ class Search {
         for (auto& [k, f] : found) {
             for (Job* p : f.all) {
                 Job const& j = *p;
-                if (!j.sure && std::fabs(j.by - j.moves) >= .5f) f.turns = -1;
                 f.seen.push_back({j.at.lo + j.by, j.at.hi + j.by});
                 for (size_t i = 0; i + 1 < j.samples.size(); ++i) {
                     Sample const &a = j.samples[i], &b = j.samples[i + 1];
@@ -1084,13 +1091,13 @@ class Search {
         if (!held.empty()) {
             for (auto& [j, more] : held) {
                 j->more = std::move(more); aim(*j, tick);
-                if (const int kind = slow(m_now[j->from].state.p1) ? 0 : whole(found.at(shapeOf(*j)), *j, j->sure ? j->moves : j->moves * found.at(shapeOf(*j)).turns, true)) {
+                if (const int kind = slow(m_now[j->from].state.p1) ? 0 : whole(found.at(shapeOf(*j)), *j, j->moves, true)) {
                     ++r.tried; j->quick = kind; const float m = (j->at.lo + j->at.hi) / 2; j->more = {{m, 0, 0}}; if (kind == 1 && m < j->at.hi) j->more.push_back({above(m), 0, 0}); }
             }
             good = ask(jobs, tick, &found);
             for (auto const& w : held) learnFree(*w.first, tick);
         }
-        for (auto& [k, f] : found) if (f.before.size() < 40) {
+        for (auto& [k, f] : found) if (f.before.size() < 40 && f.all[0]->sure) {
             auto& l = m_last[f.all[0]->shape];
             l.next.clear(); l.used = m_turn;
             for (float e : f.after) {
@@ -1195,7 +1202,7 @@ class Search {
                 if (j.touch == 0 || j.point()) continue;
                 if (j.quick) {
                     Sample const& s = j.samples[0]; const Edges& f = found->at(shapeOf(j));
-                    const float about = j.sure ? j.moves : j.moves * f.turns, by = s.next >= 0 && std::fabs(s.to - s.y - about) < .5f ? s.to - s.y : about;
+                    const float about = j.moves, by = s.next >= 0 && std::fabs(s.to - s.y - about) < .5f ? s.to - s.y : about;
                     // One that lands or dies does not tell how far it would have gone.
                     bool right = (s.next == kDead) == (j.quick == 3) && (j.quick != 2 || by != s.to - s.y || std::fabs(by - about) > .01f) && whole(f, j, by, j.quick != 1) == j.quick && (j.quick != 1 || by == s.to - s.y) && alike(s, j.samples.back());
                     r.held += right;
@@ -1213,8 +1220,10 @@ class Search {
                     // How far it goes, by one that has neither landed nor died.
                     const Edges* known = found && j.touch == 2 ? &found->at(shapeOf(j)) : nullptr;
                     if (!known) aim(j, tick); // by now somebody may have told
-                    const float about = known && !j.sure ? j.moves * known->turns : j.moves; float by = about; bool seenIt = j.sure;
-                    for (auto const& s : j.samples) if (s.next >= 0 && (std::fabs(s.to - s.y - about) < .5f || (!known && std::fabs(s.to - s.y + about) < .5f))) { by = s.to - s.y; seenIt = true; break; }
+                    const float about = j.moves; float by = about; bool seenIt = j.sure;
+                    if (j.sure) { for (auto const& s : j.samples) if (s.next >= 0 && std::fabs(s.to - s.y - about) < .5f) { by = s.to - s.y; break; } }
+                    else for (size_t i = 0; i + 1 < j.samples.size() && !seenIt; ++i) // two that have gone as far as each other, not to one height
+                        if (Sample const &a = j.samples[i], &b = j.samples.back(); a.next >= 0 && b.next >= 0 && b.y - a.y >= .01f && shifts(a, b)) { by = a.to - a.y; seenIt = true; }
                     j.by = by;
                     auto within = [&](float y) { return known && std::any_of(known->seen.begin(), known->seen.end(), [&](Range g) { return y > g.lo && y < g.hi; }); };
                     // One step in between any two places where something may change. Only if that shows that something does, the places themselves.

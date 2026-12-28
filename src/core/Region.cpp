@@ -73,16 +73,24 @@ struct Manner {
 
 struct Sample { float y, to; int next, info = 0, held = -1; }; // `held`: the state after it, if a height is not enough
 
-// Heights at which something may change for this player. `tilted`: where that is not at the top or the bottom of an object.
-void edges(World const& world, Player const& p, int tick, Activations const& acts, float lo, float hi, std::vector<float>& out, std::vector<Range>& tilted) {
+// How far from the middle of a player objects are met: all of it, the parts that die in a block, and how deep it may be in one to land.
+std::array<float, 4> sizes(Player const& p) { const float half = p.half(); return {half, p.mini ? 2.7f : 4.5f, half * .3f, half - 10}; }
+
+// Heights at which something may change for this player, who will be at `x` along the level. `tilted`: where that is not at the top or the bottom of an object.
+void edges(World const& world, Player const& p, float x, int tick, Activations const& acts, float lo, float hi, std::vector<float>& out, std::vector<Range>& tilted) {
     out.clear(); tilted.clear();
-    const float half = p.half(), inner = p.mini ? 2.7f : 4.5f;
+    const float half = p.half(), core = half * .3f;
     int last[64]; size_t n = 0;
     auto see = [&](Object const& o) {
         for (size_t i = 0; i < std::min<size_t>(n, 64); ++i) if (last[i] == o.uid) return;
         last[n++ % 64] = o.uid;
         if (o.kind == Kind::Slope || o.radius > 0 || o.oriented) { const float h = World::tall(o) + half + 1; tilted.push_back({o.y - h, o.y + h}); }
-        for (float r : {half, inner, half - 10}) { out.push_back(o.y + o.h / 2 + r); out.push_back(o.y - o.h / 2 - r); }
+        for (float r : sizes(p)) { out.push_back(o.y + o.h / 2 + r); out.push_back(o.y - o.h / 2 - r); }
+        // Where its surface is at the corners of the player. At its tip that leaves only a thin strip.
+        if (o.kind == Kind::Slope) for (auto const& [along, up] : {std::pair{half, half}, {-half, half}, {core, core}, {-core, core}, {0.f, half}}) {
+            const float at = std::clamp((x + along - o.x) / o.w, -.5f, .5f) * o.h;
+            for (float y : {o.y + at, o.y - at}) { out.push_back(y + up); out.push_back(y - up); }
+        }
     };
     for (float y = lo; ; y += 15) { world.around(p.x, std::min(y, hi), tick, acts, p.sideways, see); if (y >= hi) break; }
     for (float r : {half, half * 2, 15.f}) { out.push_back(p.floor + r); out.push_back(p.ceil - r); }
@@ -242,6 +250,8 @@ class Search {
     struct First { std::shared_ptr<State const> after; uint64_t course = 0; };
     std::unordered_map<uint64_t, First> m_first;
 
+    std::unordered_map<uint64_t, float> m_goes; float m_ahead = 0; // where they are after this step; how far the last one went
+    float goes(Manner const& m, bool button) const { const auto it = m_goes.find(along(m.state, button)); return it != m_goes.end() ? it->second : m.state.p1.x + m_ahead; }
     struct End { float y; State state; int to; };
     std::vector<State> m_held; std::unordered_map<uint64_t, int> m_kinds; // of this step, for lines
     struct Job { int from; bool button; Range at; std::vector<Sample> samples, more; int touch = 2; uint64_t key = 0, shape = 0; bool done = false; std::vector<End> ends; float by = 0;
@@ -373,6 +383,7 @@ class Search {
                 Ask& a = m_asks[first + k]; State& s = w.state;
                 a.info = infoOf(w.info); a.at = s.p1.y;
                 if (s.dead()) continue;
+                m_goes[along(m_now[a.from].state, a.button)] = s.p1.x; m_ahead = s.p1.x - m_now[a.from].state.p1.x;
                 s.p1.strain = s.p1.wait = 0;
                 if (m_now[a.from].lined || !plain(s)) {
                     a.to = kLoose + m_kinds.try_emplace(w.key, (int)m_kinds.size()).first->second;
@@ -457,7 +468,7 @@ class Search {
     bool step(int tick) {
         World const& world = *m_sim.world;
         std::vector<Job> jobs; std::vector<Zone> parts;
-        m_first.clear(); m_held.clear(); m_kinds.clear();
+        m_first.clear(); m_goes.clear(); m_held.clear(); m_kinds.clear();
         // Of each group that moves on alike, one is asked first; it answers for the time and the way along the level.
         for (int i = 0; i < (int)m_now.size(); ++i) {
             Manner& m = m_now[i];
@@ -876,14 +887,14 @@ class Search {
                 for (float at : {cut, cut - by[c]}) for (float side : {-.03f, .03f})
                     if (const float u = at - m.line.at[c] + m.line.at[m.line.lead()] + side; u > j.at.lo && u < j.at.hi) out.push_back(u);
             };
-            const float half = p.half(), inner = p.mini ? 2.7f : 4.5f, move = std::fabs((float)p.vy) / 4 + 6;
+            const float half = p.half(), move = std::fabs((float)p.vy) / 4 + 6;
             std::vector<int> seen;
             for (float u = j.at.lo; ; u += 15) {
                 const Places at = m.line.to(std::min(u, j.at.hi));
                 for (float off : {-move, 0.f, move}) m_sim.world->around(at[along], at[across] + off, tick, m.state.acts, p.sideways, [&](Object const& o) {
                     if (o.kind == Kind::Decoration || std::find(seen.begin(), seen.end(), o.uid) != seen.end()) return;
                     seen.push_back(o.uid);
-                    for (float r : {half, inner, half - 10}) {
+                    for (float r : sizes(p)) {
                         if (up) for (float s : {-1.f, 1.f}) add(across, o.y + s * (o.h / 2 + r));
                         if (on) for (float s : {-1.f, 1.f}) add(along, o.x + s * (o.w / 2 + r));
                     }
@@ -918,7 +929,7 @@ class Search {
                     // Beyond where others have been no object may begin or end either.
                     if (right && j.quick == 1 && !whole(f, j, by, false, kFine)) {
                         Manner const& m = m_now[j.from]; const float move = std::fabs(m.state.p1.vy) / 4 + 2;
-                        edges(world, m.state.p1, tick, m.state.acts, j.at.lo - move, j.at.hi + move, cuts, tilted); seen = -1;
+                        edges(world, m.state.p1, goes(m, j.button), tick, m.state.acts, j.at.lo - move, j.at.hi + move, cuts, tilted); seen = -1;
                         auto close = [&](float y) { return y > j.at.lo - .3f && y < j.at.hi + .3f; };
                         right = tilted.empty() && std::none_of(cuts.begin(), cuts.end(), [&](float c) { return close(c) || close(c - by); });
                     }
@@ -933,7 +944,7 @@ class Search {
                     if (m.lined) { seen = -1; between(j, lineEdges(j, tick)); if (!j.more.empty()) continue; }
                     else {
                     const float move = std::fabs(m.state.p1.vy) / 4 + 2;
-                    if (seen != j.from) { edges(world, m.state.p1, tick, m.state.acts, m.at.front().lo - move, m.at.back().hi + move, cuts, tilted); std::sort(cuts.begin(), cuts.end()); seen = j.from; }
+                    if (seen != 2 * j.from + j.button) { edges(world, m.state.p1, goes(m, j.button), tick, m.state.acts, m.at.front().lo - move, m.at.back().hi + move, cuts, tilted); std::sort(cuts.begin(), cuts.end()); seen = 2 * j.from + j.button; }
                     // How far it goes, by one that has neither landed nor died.
                     const Edges* known = found && j.touch == 2 ? &found->at(shapeOf(j)) : nullptr;
                     const float about = moves(m.state.p1) * (known ? known->turns : 1); float by = about;

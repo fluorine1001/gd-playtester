@@ -398,7 +398,7 @@ class Search {
         if (fresh) {
             auto& m = m_next[at];
             m.clicks = !s.p1.button; m.loose = part.loose; m.behind = behind; m.stance = part.stance; m.origin = from.origin; m.example = part.after; m.now = first.after;
-            m.since = button == from.state.p1.button ? from.since : std::make_shared<Game::Trail const>(Game::Trail{tick, button, from.since});
+            m.since = button == from.state.p1.button ? from.since : std::make_shared<Game::Trail const>(tick, button, from.since);
             s.shot.reset(); m.state = std::move(s);
         }
         return at;
@@ -1219,6 +1219,13 @@ class Search {
     void fly() {
         struct Stage { State s; char tried = 0; };
         std::vector<Stage> stages; stages.push_back({m_sec.start}); std::vector<char> buttons;
+        std::unordered_set<uint64_t> lost;                            // from here there is none
+        auto here = [&](State const& s) {
+            const int tick = m_sec.startTick + (int)stages.size(); Player const& p = s.p1;
+            uint64_t h = mix(plain(s) ? keyOf(s, tick) : kindOf(s, tick), (uint64_t)bits(p.y) << 32 | (uint64_t)p.strain << 8 | p.wait);
+            if (!plain(s)) h = mix(mix(h, bits(p.x)), (uint64_t)bits(s.p2.y) << 32 | bits(s.p2.x));
+            return mix(h, tick);
+        };
         for (long long steps = 0; !stages.empty() && !stopped() && steps < 40LL * (long long)m_layers.size() + 1000; ++steps) {
             const int t = (int)stages.size() - 1, tick = m_sec.startTick + t;
             r.furthest = std::max(r.furthest, t);
@@ -1252,11 +1259,11 @@ class Search {
             const int same = at.s.p1.button;
             int b = best[same] >= 0 && (best[same] >= 3 || best[same] >= best[!same]) ? same : best[!same] >= 0 ? !same : best[same] >= 0 ? same : -1;
             if (b < 0 && most && t >= (int)r.path.size()) { r.path.clear(); for (auto const& g : stages) r.path.push_back(g.s); r.pathButtons = buttons; }
-            if (b < 0) { stages.pop_back(); if (!buttons.empty()) buttons.pop_back(); ++r.retries; continue; }
+            if (b < 0) { State s = std::move(at.s); stages.pop_back(); lost.insert(here(s)); if (!buttons.empty()) buttons.pop_back(); ++r.retries; continue; }
             at.tried |= (char)(1 << b);
             State s = at.s;
             m_sim.step(s, b, tick);
-            if (s.dead()) { ++r.retries; continue; }
+            if (s.dead() || lost.contains(here(s))) { ++r.retries; continue; }
             buttons.push_back((char)b);
             if (m_sec.reached(s, r.further ? m_further : 0)) { r.buttons = buttons; return; }
             stages.push_back({std::move(s)});

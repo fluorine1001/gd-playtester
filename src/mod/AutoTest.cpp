@@ -102,7 +102,7 @@ public:
                 if (std::string what; words >> what && (what != "profile" || ((t.profile = true) && words >> what))) {
                     if (what == "atlas") t.every = -3;
                     else if (what == "regions") { t.every = -1; if (words >> what && what == "check") t.every = -2; }
-                    else if (what == "narrow") { t.every = -1; t.narrow = 200; words >> t.narrow; if (t.narrow <= 0) t.narrow = 200; }
+                    else if (what == "narrow") { t.every = -1; t.narrow = 50; words >> t.narrow; if (t.narrow <= 0) t.narrow = 50; }
                     else if (what == "every") { t.every = 50'000; words >> t.every; }
                     else if (what == "look") { t.look = 120; words >> t.look >> t.cps; if (t.look <= 0) t.look = 120; }
                     else t.limit = std::atof(what.c_str());

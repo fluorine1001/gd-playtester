@@ -90,7 +90,12 @@ public:
     virtual bool usual(State const& before, State const& after, int tick) const { (void)before; (void)after; (void)tick; return false; }
     // A play that has made such steps since `origin`, put together: as `example` at the height `y`, as far along and as late as `now`,
     // with what `origin` has behind it. `since`: when the button has changed on the way.
-    struct Trail { int tick; bool down; std::shared_ptr<Trail const> before; };
+    struct Trail {
+        int tick; bool down; std::shared_ptr<Trail const> before;
+        Trail(int tick, bool down, std::shared_ptr<Trail const> before) : tick(tick), down(down), before(std::move(before)) {}
+        // What the game has made of it, so that all plays with this trail share that.
+        mutable std::mutex busy; mutable std::shared_ptr<void const> own;
+    };
     virtual ShotPtr made(Shot const& origin, State const& example, State const& now, float y, Trail const* since) const {
         (void)origin; (void)example; (void)now; (void)y; (void)since; return nullptr;
     }

@@ -34,7 +34,7 @@ struct Flight : gdp::Shot {
     uint64_t around(float x, float lo, float hi) const override;
     uint64_t hash(uint64_t h, bool used) const;                      // `h` with what does not have a fixed size
     Flight() = default;
-    Flight(Flight const& o) : gdp::Shot(), bits(o.bits), words(o.words), extra(o.extra), led(o.led), core(o.core), open(o.open), free(o.free), still(o.still), level(o.level), presses(o.presses) {}
+    Flight(Flight const& o) : gdp::Shot(), bits(o.bits), words(o.words), base(o.base), whole(o.whole), extra(o.extra), led(o.led), core(o.core), open(o.open), free(o.free), still(o.still), level(o.level), presses(o.presses) {}
     struct Extra {
         std::vector<int> touched[2], used[2];                        // orbs, by unique id
         std::vector<std::pair<int, bool>> forces[2];
@@ -48,6 +48,7 @@ struct Flight : gdp::Shot {
         bool empty() const { return *this == Extra{}; }
     };
     std::array<uint64_t, 12> bits{}; std::vector<uint64_t> words;     // which words differ, and what they are
+    std::shared_ptr<std::vector<uint64_t> const> base; uint64_t whole = 0; // to what they differ, if not to the start of the part; a hash of all of them
     std::shared_ptr<Extra const> extra; uint64_t led = 0;            // and roughly where the things are that it takes along
     uint64_t core = 0;                                               // of what decides how the play goes on, see `alike`
     std::array<uint64_t, 2> snapped{};                               // the block each player has snapped to last: only counts where there are blocks

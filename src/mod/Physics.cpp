@@ -1,5 +1,6 @@
 #include "Physics.hpp"
 #include "Profile.hpp"
+#include <mutex>
 #include <algorithm>
 #include <array>
 #include <bit>
@@ -332,6 +333,29 @@ gdp::ShotPtr pack(std::vector<uint64_t> const& block, std::vector<uint64_t> cons
         if (any) for (int k = 0; k < 8; ++k) one(i + k);
     }
     for (; i < kWords; ++i) one(i);
+    auto mixed = [](uint64_t h, uint64_t v) { h ^= v + 0x9E3779B97F4A7C15ull + (h << 6) + (h >> 2); h = (h ^ h >> 32) * 0xff51afd7ed558ccdull; return h ^ h >> 29; };
+    for (uint64_t b : f->bits) f->whole = mixed(f->whole, b);
+    for (size_t k = 0; k < n; ++k) f->whole = mixed(f->whole, words[k]);
+    // The further on, the more is different from the start. Then it is kept as the difference to a play from not long ago, which many share.
+    if (n > 48) {
+        static std::mutex busy; static std::weak_ptr<std::vector<uint64_t> const> last[2]; static std::shared_ptr<std::vector<uint64_t> const> held; static int turn = 0; static std::atomic<int> since{0};
+        std::shared_ptr<std::vector<uint64_t> const> bases[2];
+        { std::lock_guard lock(busy); for (int k = 0; k < 2; ++k) bases[k] = last[k].lock(); }
+        size_t least = n;
+        for (auto const& base : bases) {
+            if (!base || base->size() != block.size()) continue;
+            size_t others = 0; for (int k = 0; k < kWords; ++k) others += mine[k] != (*base)[k];
+            if (others < least) { least = others; f->base = base; }
+        }
+        if (++since > 64 && least > 48) { // a few of them are enough
+            since = 0; f->base = std::make_shared<std::vector<uint64_t> const>(block); least = 0;
+            std::lock_guard lock(busy); last[turn ^= 1] = held = f->base;
+        }
+        if (f->base) {
+            theirs = f->base->data(); f->bits = {}; n = 0;
+            for (int k = 0; k < kWords; ++k) one(k);
+        }
+    }
     f->words.assign(words.begin(), words.begin() + n);
     if (extra) for (size_t i = 1; i < extra->led.size(); i += 2) f->led = (f->led ^ (uint64_t)(int64_t)std::floor(extra->led[i] / 2)) * 0x9E3779B97F4A7C15ull + 1;
     const auto cores = play::cores(block);
@@ -354,7 +378,7 @@ gdp::ShotPtr pack(std::vector<uint64_t> const& block, std::vector<uint64_t> cons
 }
 
 void unpack(Flight const& f, std::vector<uint64_t> const& common, std::vector<uint64_t>& block) {
-    block = common;
+    block = f.base ? *f.base : common;
     size_t n = 0;
     for (size_t w = 0; w < f.bits.size(); ++w)
         for (uint64_t b = f.bits[w]; b; b &= b - 1) block[w * 64 + std::countr_zero(b)] = f.words[n++];
@@ -426,8 +450,7 @@ uint64_t Flight::course(int tick) const {
 uint64_t Flight::exact() const {
     uint64_t h = (uint64_t)(uintptr_t)level.get();
     auto add = [&](uint64_t v) { h ^= v + 0x9E3779B97F4A7C15ull + (h << 6) + (h >> 2); h = (h ^ h >> 32) * 0xff51afd7ed558ccdull; h ^= h >> 29; };
-    for (int i = 0; i < (kWords + 63) / 64; ++i) add(bits[i]);
-    for (uint64_t v : words) add(v);
+    add(whole);
     if (extra) {
         auto list = [&](auto const& all) { add(all.size()); for (auto const& v : all) add(std::bit_cast<uint64_t>((double)v)); };
         auto pointers = [&](auto const& all) { add(all.size()); for (auto v : all) add((uint64_t)(uintptr_t)v); };
@@ -510,8 +533,18 @@ gdp::ShotPtr Physics::made(gdp::Shot const& origin, gdp::State const& example, g
     auto shot = std::const_pointer_cast<gdp::Shot>(pack(block, common(), from.extra));
     auto& out = static_cast<Flight&>(*shot);
     out.level = from.level; out.presses = from.presses;
-    std::vector<Trail const*> all; for (; since; since = since->before.get()) all.push_back(since);
-    for (; !all.empty(); all.pop_back()) out.presses = std::make_shared<Press const>(Press{all.back()->tick - m_first, all.back()->down, out.presses});
+    // Those who share a trail share the presses, too.
+    std::vector<Trail const*> all;
+    for (; since; since = since->before.get()) {
+        std::lock_guard lock(since->busy);
+        if (since->own) { out.presses = std::static_pointer_cast<Press const>(since->own); break; }
+        all.push_back(since);
+    }
+    for (; !all.empty(); all.pop_back()) {
+        std::lock_guard lock(all.back()->busy);
+        if (!all.back()->own) all.back()->own = std::make_shared<Press const>(Press{all.back()->tick - m_first, all.back()->down, out.presses});
+        out.presses = std::static_pointer_cast<Press const>(all.back()->own);
+    }
     return shot;
 }
 

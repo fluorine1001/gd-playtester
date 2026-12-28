@@ -47,6 +47,7 @@ struct Flight : gdp::Shot {
     std::array<uint64_t, 12> bits{}; std::vector<uint64_t> words;     // which words differ, and what they are
     std::shared_ptr<Extra const> extra; uint64_t led = 0;            // and roughly where the things are that it takes along
     uint64_t core = 0;                                               // of what decides how the play goes on, see `alike`
+    std::array<uint64_t, 2> snapped{};                               // the block each player has snapped to last: only counts where there are blocks
     uint64_t free = 0;                                               // the same without the place
     std::shared_ptr<Recording const> level;                          // how the level goes on from here
     std::shared_ptr<Press const> presses;                            // since the start

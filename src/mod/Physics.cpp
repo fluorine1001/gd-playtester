@@ -103,6 +103,8 @@ constexpr auto kOwn = arrange(std::to_array<Field>({
 #undef OWN
 #undef NONE
 #undef OF
+constexpr int kSnapped = [] { for (auto const& f : kPlayer.all) if (std::string_view(f.name) == "m_objectSnappedTo") return f.at; return -1; }();
+static_assert(kSnapped >= 0);
 constexpr int kPlayerWords = kPlayer.bytes / 8, kWords = 2 * kPlayerWords + kOwn.bytes / 8;
 static_assert((kWords + 63) / 64 <= (int)std::tuple_size_v<decltype(Flight::bits)>);
 
@@ -199,7 +201,7 @@ std::array<uint64_t, 2> play::cores(std::vector<uint64_t> const& block) {
         std::vector<Part> out;
         for (auto const& f : fields) if (wanted(f.name)) for (int k = 0; k < f.size; k += 8) {
             const uint64_t mask = ~0ull >> (64 - 8 * std::min(8, f.size - k));
-            out.push_back({f.at + k, mask, std::string_view(f.name) == "m_position" ? 0 : mask, counter(f.name)});
+            out.push_back({f.at + k, mask, std::string_view(f.name) == "m_position" || std::string_view(f.name) == "m_objectSnappedTo" ? 0 : mask, counter(f.name)});
         }
         return out;
     };
@@ -317,6 +319,7 @@ gdp::ShotPtr pack(std::vector<uint64_t> const& block, std::vector<uint64_t> cons
     if (extra) for (size_t i = 1; i < extra->led.size(); i += 2) f->led = (f->led ^ (uint64_t)(int64_t)std::floor(extra->led[i] / 2)) * 0x9E3779B97F4A7C15ull + 1;
     const auto cores = play::cores(block);
     f->core = cores[0]; f->free = cores[1];
+    for (int k = 0; k < 2; ++k) std::memcpy(&f->snapped[k], (char const*)(block.data() + k * kPlayerWords) + kSnapped, 8);
     f->extra = std::move(extra);
     return f;
 }
@@ -390,7 +393,7 @@ uint64_t Flight::exact() const {
 
 uint64_t Flight::loose() const { return hash(free, false); }
 uint64_t Flight::behind() const {
-    uint64_t h = led;
+    uint64_t h = led ^ snapped[0] * 0x9E3779B97F4A7C15ull ^ snapped[1] * 0xff51afd7ed558ccdull;
     auto add = [&](uint64_t v) { h ^= v + 0x9E3779B97F4A7C15ull + (h << 6) + (h >> 2); h = (h ^ h >> 32) * 0xff51afd7ed558ccdull; h ^= h >> 29; };
     if (extra) { for (auto const& [o, who] : extra->spent) add((uint64_t)(uintptr_t)o ^ (uint64_t)who << 56); for (auto o : extra->broken) add((uint64_t)(uintptr_t)o + 1); }
     return h;
@@ -398,7 +401,7 @@ uint64_t Flight::behind() const {
 
 bool Physics::usual(gdp::State const& before, gdp::State const& after, int) const {
     auto const& f = static_cast<Flight const&>(*before.shot); auto const& g = static_cast<Flight const&>(*after.shot);
-    if (f.level != g.level || !(f.extra == g.extra || (f.extra && g.extra && *f.extra == *g.extra))) return false;
+    if (f.snapped != g.snapped || f.level != g.level || !(f.extra == g.extra || (f.extra && g.extra && *f.extra == *g.extra))) return false;
     if (f.extra && (!f.extra->led.empty() || !f.extra->past[0].empty())) return false;
     if (f.presses != g.presses && waits(before.p1.x)) return false;
     // What the level itself does to the player at this moment is left to the game.
@@ -442,6 +445,7 @@ gdp::ShotPtr Physics::made(gdp::Shot const& origin, gdp::State const& example, g
     for (auto const& p : lists.now) std::memcpy(at + p.at, other + p.at, p.size);
     const size_t second = 8 * l.playerWords; // it only waits
     std::memcpy(at + second, other + second, second);
+    for (int k = 0; k < 2; ++k) std::memcpy(at + k * second + kSnapped, &from.snapped[k], 8);
     for (auto const& p : lists.own) std::memcpy(at + 2 * second + p.at, other + 2 * second + p.at, p.size);
     auto shot = std::const_pointer_cast<gdp::Shot>(pack(block, common(), from.extra));
     auto& out = static_cast<Flight&>(*shot);

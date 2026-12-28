@@ -24,6 +24,30 @@ int main() {
         CHECK(way.verdict != ReachResult::Verdict::Found || all.through, "a way was missed");
         CHECK(way.verdict != ReachResult::Verdict::Impossible || !all.through, "there is none");
         CHECK(!all.through || !all.buttons.empty(), "the way does not work");
+        Game::study = false;
+        for (int most : {1, 8, 200}) {
+            const auto one = regions(plan, section, 0, nullptr, {}, most);
+            printf("  %d together: %s\n", most, one.text().substr(0, 330).c_str());
+            CHECK(one.complete && one.through == all.through && one.buttons.empty() != one.through, "%d together: %s", most, one.why.c_str());
+        }
+    }
+    // Little room, and at last none: ships through gaps that few speeds fit.
+    for (float gap : {60.f, 40.f, 34.f, 29.f}) {
+        Section section; World world; int uid = 1;
+        auto add = [&](float x, float y, float w, float h) { Object o; o.uid = uid++; o.kind = Kind::Hazard; o.x = x; o.y = y; o.w = w; o.h = h; world.objects.push_back(o); };
+        section.start.p1.mode = Mode::Ship; section.start.p1.y = 200; section.endX = 110;
+        for (int i = 0; i < 2; ++i) { const float at = 200 + (i % 2 ? 8.f : -6.f); add(40 + 40.f * i, at + gap / 2 + 400, 6, 800); add(40 + 40.f * i, at - gap / 2 - 400, 6, 800); }
+        world.build();
+        Simulator plan(world); Other other{world, {}, 0}; other.world.build();
+        Fake game(plan, other); plan.game = &game; section.start.shot = Fake::keep(section.start);
+        const auto all = regions(plan, section);
+        printf("ship, gap %.0f: %s\n", gap, all.text().substr(0, 200).c_str());
+        CHECK(all.complete, "not complete");
+        for (int most : {1, 20}) {
+            const auto one = regions(plan, section, 0, nullptr, {}, most);
+            printf("  %d together: %s\n", most, one.text().substr(0, 230).c_str());
+            CHECK(one.complete && one.through == all.through && one.buttons.empty() != one.through, "%d together: %s", most, one.why.c_str());
+        }
     }
     // Two players, and gameplay that is turned on the way: more than a height.
     for (int kind = 0; kind < 2; ++kind) {

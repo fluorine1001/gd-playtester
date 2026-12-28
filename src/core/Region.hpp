@@ -37,10 +37,13 @@ struct Regions {
     std::array<std::pair<long long, long long>, 6> spent{}; // what the steps went to: ranges and steps, by what was known before
     long long told = 0, toldAsked = 0, untold = 0; // ranges two others had met the same in, the steps still needed there, and those that went on differently
     long long tried = 0, held = 0;   // ranges for which one step was to be enough, as others had found no edge there; and was
+    int sweeps = 0;                  // with `most`: how often it had to go back for others
+    bool dropped = false;            // with `most`: some that waited were given up, so nothing is proven
     int furthest = 0;
     double forward = 0, backward = 0, flight = 0; // seconds
     std::string text() const;
 };
-Regions regions(Simulator const& sim, Section const& section, float further = 0, std::atomic<bool> const* cancel = nullptr, std::function<void(float)> const& progress = {});
+// `most`: only one way is wanted, and only so many manners go on together until that is not enough.
+Regions regions(Simulator const& sim, Section const& section, float further = 0, std::atomic<bool> const* cancel = nullptr, std::function<void(float)> const& progress = {}, int most = 0);
 
 } // namespace gdp

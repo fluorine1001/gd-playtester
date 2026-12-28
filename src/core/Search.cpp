@@ -2524,7 +2524,7 @@ static SearchResult findIn(Simulator const& sim, Section const& section, SearchO
                            Progress const& progress, std::atomic<bool> const* cancel, Regions const* known) {
     if (options.every > 0) { SearchResult counted; counted.course = every(sim, section, options.every, cancel).text(); counted.attempt = plainly({0}, sim, section); return counted; }
     if (options.regions) {
-        const Regions all = regions(sim, section, 0, cancel, progress);
+        const Regions all = regions(sim, section, 0, cancel, progress, options.narrow);
         SearchResult r; r.course = all.text(); r.reachable = all.through; r.attempt = plainly(all.buttons.empty() ? std::vector<char>{0} : all.buttons, sim, section);
         if (!all.buttons.empty()) { r.groups.push_back(plainly(all.buttons, sim, section)); r.groups[0].exact = true; }
         return r;

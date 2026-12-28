@@ -69,6 +69,7 @@ struct Manner {
     std::vector<Range> at;
     std::vector<Piece> pieces[2];
     bool clicks = false;             // the button is not down yet
+    int id = 0; bool ready = false;  // its place in the layer; `ready`: put together for this step
 };
 
 struct Sample { float y, to; int next, info = 0, held = -1; }; // `held`: the state after it, if a height is not enough
@@ -323,9 +324,10 @@ class Search {
         return at;
     }
     std::pair<int, bool> place(uint64_t key, int tick) {
-        auto [it, fresh] = m_known.try_emplace(key, (int)m_next.size());
-        if (fresh) { m_layers[tick - m_sec.startTick].keys.push_back(key); m_next.emplace_back(); }
-        return {it->second, fresh};
+        const auto it = m_known.try_emplace(key, (int)m_next.size());
+        const int at = it.first->second;
+        if (it.second) { m_layers[tick - m_sec.startTick].keys.push_back(key); m_next.emplace_back(); m_next.back().id = at; }
+        return {at, !std::exchange(m_next[at].ready, true)};
     }
     int settle(State&& s, int tick) {
         const uint64_t loose = s.shot->loose(), behind = s.shot->behind(s.p1.x);
@@ -798,7 +800,7 @@ class Search {
                 r.odd += text;
             }
         }
-        for (auto& m : m_next) if (m.at.empty()) m.at.push_back({m.state.p1.y, m.state.p1.y});
+        for (auto& m : m_next) if (m.ready && m.at.empty()) m.at.push_back({m.state.p1.y, m.state.p1.y});
         return true;
     }
 
@@ -1064,6 +1066,33 @@ class Search {
         }
     }
 
+    // From the end, which heights of each manner get through.
+    void backward() {
+        std::vector<std::vector<Region>> outs;
+        for (size_t t = m_layers.size(); t-- > 0;) {
+            auto& layer = m_layers[t]; layer.wins.clear(); layer.firstWin.assign(1, 0);
+            if (outs.size() < layer.players.size()) outs.resize(layer.players.size());
+            m_crew.run((int)layer.players.size(), 256, [&](int from, int to) { for (size_t i = from; i < (size_t)to; ++i) {
+                auto& out = outs[i]; out.clear();
+                State end; end.p1 = layer.players[i]; end.turns = layer.turns[i];
+                const float past = r.further ? m_further : 0;
+                auto const* on = layer.lines(i);
+                Finger free; free.most.fill(255);
+                if (on && on->line.moves & 2) { // further along with every bit further on the line, so only from some point on
+                    State beyond = end; beyond.p1.x = m_sec.endX + 2 * (past + 1) * end.p1.ahead();
+                    const float edge = m_sec.endX + past * end.p1.ahead() - on->line.at[1] + on->line.at[on->line.lead()];
+                    if (m_sec.reached(beyond, past)) out.push_back(end.p1.left ? Region{-1e9f, edge, free} : Region{edge, 1e9f, free});
+                } else if (m_sec.reached(end, past)) out.push_back({-1e9f, 1e9f, free});
+                if (out.empty() || out[0].lo > -1e8f || out[0].hi < 1e8f) for (int b = 0; b < 2; ++b) for (Piece const& p : layer.of(i, b)) back(p, b && layer.clicks[i], m_layers[t + 1], out);
+                best(out);
+            } });
+            for (size_t i = 0; i < layer.players.size(); ++i) {
+                auto const& out = outs[i];
+                layer.wins.insert(layer.wins.end(), out.begin(), out.end()); layer.firstWin.push_back((uint32_t)layer.wins.size());
+            }
+        }
+    }
+
     // Share of the ways of playing that still look fine for the next third of a second but are already lost.
     void traps() {
         static constexpr int kHorizon = 80;
@@ -1154,7 +1183,143 @@ class Search {
         }
     }
 
+    // ---- one way through something long --------------------------------------------------------------------
+    //
+    // Everything at once is too much for a long level with ships: at every step there are thousands of speeds. So only some manners go on
+    // at first, spread over speeds and heights, each still with all of its heights. The others are not given up. They wait at their
+    // step, and when nothing gets any further, those from a while before that point join in, and more may go on together: twice as many
+    // each time it fails, and from further back. In the end that is every manner, so what is found to be impossible is.
+    std::vector<std::vector<Manner>> m_waiting;                    // by step
+    std::vector<std::vector<std::vector<Range>>> m_done;           // by step and manner: at which heights it has gone on already
+    struct Loose { std::vector<Piece> pieces; std::vector<uint32_t> of; }; // `of`: 2 * manner + button
+    std::vector<Loose> m_loose;
+
+    void describe(Map::Layer& layer, std::vector<Manner> const& all, int tick) {
+        const size_t n = layer.keys.size(), before = layer.players.size();
+        layer.players.resize(n); layer.turns.resize(n); layer.acts.resize(n); layer.clicks.resize(n); if (!layer.lineOf.empty()) layer.lineOf.resize(n, -1);
+        for (Manner const& m : all) if (m.ready && (size_t)m.id >= before) {
+            layer.players[m.id] = m.state.p1; layer.turns[m.id] = m.state.turns; layer.acts[m.id] = actsOf(m.state.acts); layer.clicks[m.id] = m.clicks; layer.x = m.state.p1.x;
+            if (m.lined) { layer.lineOf.resize(n, -1); layer.lineOf[m.id] = (int)layer.lined.size(); layer.lined.push_back({m.line, m.state.dual, m.state.p2, kindOf(m.state, tick)}); }
+        }
+    }
+    // Puts the pieces of all manners of each step in order.
+    void seal(int from) {
+        for (size_t t = from; t < m_layers.size(); ++t) {
+            auto& layer = m_layers[t]; const size_t n = layer.keys.size();
+            layer.first.assign(2 * n + 1, 0); layer.pieces.clear();
+            if (t >= m_loose.size()) continue;
+            auto const& loose = m_loose[t];
+            for (uint32_t k : loose.of) ++layer.first[k + 1];
+            for (size_t k = 0; k < 2 * n; ++k) layer.first[k + 1] += layer.first[k];
+            auto next = layer.first; layer.pieces.resize(loose.pieces.size());
+            for (size_t k = 0; k < loose.of.size(); ++k) layer.pieces[next[loose.of[k]]++] = loose.pieces[k];
+        }
+    }
+    static void without(std::vector<Range>& all, std::vector<Range> const& done) {
+        for (Range const& d : done) {
+            std::vector<Range> out;
+            for (Range const& a : all) {
+                if (d.hi <= a.lo || d.lo >= a.hi) { out.push_back(a); continue; }
+                if (d.lo > a.lo) out.push_back({a.lo, d.lo});
+                if (d.hi < a.hi) out.push_back({d.hi, a.hi});
+            }
+            all = std::move(out);
+        }
+    }
+    // Which `most` of these go on. As different as possible, and of those much alike the one with the most room.
+    static std::vector<char> choose(std::vector<Manner> const& all, size_t most) {
+        std::vector<char> out(all.size(), all.size() <= most);
+        if (all.size() <= most) return out;
+        struct One { uint64_t kind; float vy, y, room; int from; };
+        std::vector<One> ones;
+        for (int i = 0; i < (int)all.size(); ++i) for (Range const& g : all[i].at) {
+            Manner const& m = all[i];
+            ones.push_back({mix(m.stance, m.behind), (float)m.state.p1.vy, (g.lo + g.hi) / 2, g.hi - g.lo, i});
+        }
+        std::stable_sort(ones.begin(), ones.end(), [](One const& a, One const& b) { return a.room > b.room; });
+        std::unordered_set<uint64_t> cells;
+        for (float w = .01f; ; w *= 1.3f) {
+            cells.clear(); size_t n = 0; std::fill(out.begin(), out.end(), 0);
+            for (One const& o : ones) {
+                uint64_t h = w < 100 ? o.kind : 0;
+                h = mix(mix(h, (uint64_t)(int64_t)std::floor(o.vy / w)), (uint64_t)(int64_t)std::floor(o.y / std::max(2.f, w * 60)));
+                if (cells.insert(h).second && !out[o.from]) { out[o.from] = 1; if (++n > most) break; }
+            }
+            if (n <= most || w > 1e6f) return out;
+        }
+    }
+    bool narrow(int most) {
+        constexpr size_t kLately = 1500, kOften = 10;             // for how many steps all of the others are kept, and how many before that
+        constexpr int kMostTogether = 1 << 16;
+        const int start = m_sec.startTick;
+        const float whole = std::max(1.f, std::fabs(m_sec.endX - m_sec.start.p1.x));
+        std::vector<Manner> now; bool lost = false; float shown = 0;
+        now.swap(m_now); m_now.clear();
+        m_waiting.resize(1); m_done.resize(1); m_loose.resize(1);
+        now[0].ready = true; describe(m_layers[0], now, start);
+        int back = 60, together = most, last = -1;
+        for (int t = 0;;) {
+            // Those that come from before, and those that wait here.
+            if ((int)m_waiting.size() <= t + 1) { m_waiting.resize(t + 2); m_done.resize(t + 2); m_loose.resize(t + 2); }
+            if ((int)m_layers.size() <= t + 1) m_layers.emplace_back();
+            m_now = std::move(now); now.clear();
+            std::erase_if(m_now, [](Manner const& m) { return !m.ready || m.at.empty(); });
+            auto& done = m_done[t]; done.resize(m_layers[t].keys.size());
+            const bool sweeps = t <= last;                        // again where others have been
+            if (sweeps) {
+                std::vector<int> where(m_layers[t].keys.size(), -1);
+                for (size_t i = 0; i < m_now.size(); ++i) where[m_now[i].id] = (int)i;
+                for (auto& w : m_waiting[t]) {
+                    if (int& i = where[w.id]; i < 0) { i = (int)m_now.size(); m_now.push_back(std::move(w)); }
+                    else m_now[i].at.insert(m_now[i].at.end(), w.at.begin(), w.at.end());
+                }
+                m_waiting[t].clear();
+            }
+            for (auto& m : m_now) { unite(m.at); without(m.at, done[m.id]); std::erase_if(m.at, [](Range g) { return g.hi - g.lo < kPad / 2; }); }
+            std::erase_if(m_now, [](Manner const& m) { return m.at.empty(); });
+            if (std::any_of(m_now.begin(), m_now.end(), [&](Manner const& m) { return there(m); })) {
+                while ((int)r.width.size() <= t) r.width.push_back(0);
+                r.width[t] = std::max(r.width[t], (int)m_now.size());
+                m_layers.resize(t + 1); seal(0); r.further = m_further > 0; backward();
+                if (inside(m_layers[0].winsOf(0), m_sec.start.p1.y, m_sec.start.p1).first) { r.through = true; return true; }
+                m_layers.emplace_back();                          // too many clicks in too short a time, so another one is needed
+                m_waiting[t].clear(); m_now.clear();
+            }
+            const auto chosen = choose(m_now, together);
+            for (size_t i = 0; i < m_now.size(); ++i) if (!chosen[i]) m_waiting[t].push_back(std::move(m_now[i]));
+            { size_t i = 0; std::erase_if(m_now, [&](Manner const&) { return !chosen[i++]; }); }
+            if (t >= (int)kLately) if (auto& old = m_waiting[t - kLately]; old.size() > kOften) {
+                const auto keep = choose(old, kOften); size_t i = 0;
+                std::erase_if(old, [&](Manner const&) { return !keep[i++]; }); lost = true;
+            }
+            if (m_now.empty()) {
+                // Nothing goes on from here. Back to where others wait, further each time.
+                last = std::max(last, t);
+                int from = std::max(0, last - back); while (from > 0 && m_waiting[from].empty()) --from;
+                if (m_waiting[from].empty()) { from = 0; while (from <= last && from < (int)m_waiting.size() && m_waiting[from].empty()) ++from; }
+                if (from > last || from >= (int)m_waiting.size()) { if (lost) { r.why = "not everything could be kept"; r.dropped = true; } return !lost; }
+                ++r.sweeps; back = std::min(back * 2, 1 << 20); together = std::min(together * 2, kMostTogether);
+                t = from; continue;
+            }
+            if (t > last && last >= 0) { last = -1; back = 60; together = most; } // past it
+            while ((int)r.width.size() <= t) r.width.push_back(0);
+            r.width[t] = std::max(r.width[t], (int)m_now.size()); r.manners += (long long)m_now.size();
+            for (auto& m : m_now) done[m.id].insert(done[m.id].end(), m.at.begin(), m.at.end());
+            m_known.clear(); m_next.clear();
+            auto const& keys = m_layers[t + 1].keys;
+            for (size_t i = 0; i < keys.size(); ++i) m_known.emplace(keys[i], (int)i);
+            m_next.resize(keys.size()); for (size_t i = 0; i < keys.size(); ++i) m_next[i].id = (int)i;
+            if (!step(start + t)) return false;
+            auto& loose = m_loose[t];
+            for (auto const& m : m_now) { r.ranges += (long long)m.at.size(); for (int b = 0; b < 2; ++b) for (Piece const& p : m.pieces[b]) if (p.to != kDead) { loose.pieces.push_back(p); loose.of.push_back((uint32_t)(2 * m.id + b)); } }
+            describe(m_layers[t + 1], m_next, start + t + 1);
+            if (m_progress) { shown = std::max(shown, std::min(0.9f, 0.9f * std::fabs(m_layers[t + 1].x - m_sec.start.p1.x) / whole)); if (m_layers[t + 1].x != 0) m_progress(shown); }
+            now.swap(m_next); ++t;
+        }
+    }
+
 public:
+    int most = 0; // how many manners go on together at first; 0: all
     Search(Simulator const& sim, Section const& section, float further, std::atomic<bool> const* cancel, std::function<void(float)> const& progress)
         : m_sim(sim), m_sec(section), m_cancel(cancel), m_progress(progress), m_further(further) {}
     Regions run() {
@@ -1167,6 +1332,12 @@ public:
         if (plain(begins)) settle(State(begins), m_sec.startTick); else settle(begins, begins.dual ? 5 : 1, m_sec.startTick);
         m_now.swap(m_next); m_now[0].at = {{begins.p1.y, begins.p1.y}};
         infoOf({}); m_map->startTick = m_sec.startTick; m_map->clickCost = m_sim.clickCost;
+        if (most > 0) {
+            r.complete = narrow(most); r.forward = took();
+            if (r.through) fly();
+            r.flight = took();
+            return r;
+        }
         const float whole = std::max(1.f, std::fabs(m_sec.endX - m_sec.start.p1.x));
         for (int t = 0; !m_now.empty(); ++t) {
             r.width.push_back((int)m_now.size()); r.manners += (long long)m_now.size();
@@ -1190,29 +1361,7 @@ public:
         for (bool more : {true, false}) {
             if (!more && (r.through || m_further <= 0)) break;
             r.further = more && m_further > 0;
-            std::vector<std::vector<Region>> outs;
-            for (size_t t = m_layers.size(); t-- > 0;) {
-                auto& layer = m_layers[t]; layer.wins.clear(); layer.firstWin.assign(1, 0);
-                if (outs.size() < layer.players.size()) outs.resize(layer.players.size());
-                m_crew.run((int)layer.players.size(), 256, [&](int from, int to) { for (size_t i = from; i < (size_t)to; ++i) {
-                    auto& out = outs[i]; out.clear();
-                    State end; end.p1 = layer.players[i]; end.turns = layer.turns[i];
-                    const float past = r.further ? m_further : 0;
-                    auto const* on = layer.lines(i);
-                    Finger free; free.most.fill(255);
-                    if (on && on->line.moves & 2) { // further along with every bit further on the line, so only from some point on
-                        State beyond = end; beyond.p1.x = m_sec.endX + 2 * (past + 1) * end.p1.ahead();
-                        const float edge = m_sec.endX + past * end.p1.ahead() - on->line.at[1] + on->line.at[on->line.lead()];
-                        if (m_sec.reached(beyond, past)) out.push_back(end.p1.left ? Region{-1e9f, edge, free} : Region{edge, 1e9f, free});
-                    } else if (m_sec.reached(end, past)) out.push_back({-1e9f, 1e9f, free});
-                    if (out.empty() || out[0].lo > -1e8f || out[0].hi < 1e8f) for (int b = 0; b < 2; ++b) for (Piece const& p : layer.of(i, b)) back(p, b && layer.clicks[i], m_layers[t + 1], out);
-                    best(out);
-                } });
-                for (size_t i = 0; i < layer.players.size(); ++i) {
-                    auto const& out = outs[i];
-                    layer.wins.insert(layer.wins.end(), out.begin(), out.end()); layer.firstWin.push_back((uint32_t)layer.wins.size());
-                }
-            }
+            backward();
             r.through = inside(m_layers[0].winsOf(0), m_sec.start.p1.y, m_sec.start.p1).first;
         }
         if (r.through) traps();
@@ -1226,7 +1375,18 @@ public:
 
 } // namespace
 
-Regions regions(Simulator const& sim, Section const& section, float further, std::atomic<bool> const* cancel, std::function<void(float)> const& progress) { return Search(sim, section, further, cancel, progress).run(); }
+Regions regions(Simulator const& sim, Section const& section, float further, std::atomic<bool> const* cancel, std::function<void(float)> const& progress, int most) {
+    for (;;) {
+        Search s(sim, section, further, cancel, progress); s.most = most;
+        Regions r = s.run();
+        // Surviving for a while after the end is better, but not always there is anything to survive in.
+        if (!most || r.through) return r;
+        // More together leaves less to keep, up to everything at once.
+        if (r.dropped) { most = most > 4000 ? 0 : most * 8; continue; }
+        if (!r.complete || further <= 0) return r;
+        further = 0;
+    }
+}
 
 std::string Regions::text() const {
     char part[420];
@@ -1239,6 +1399,7 @@ std::string Regions::text() const {
     std::string where;
     for (size_t i = 0; i < spent.size(); ++i) if (spent[i].first) { std::snprintf(part, sizeof part, "%s %lld/%lld", kinds[i], spent[i].second, spent[i].first); where += (where.empty() ? " (" : ", ") + std::string(part); }
     if (!where.empty()) out.insert(out.rfind("; manners"), "; steps/ranges" + where + "), one step enough for " + std::to_string(held) + " of " + std::to_string(tried) + "; told by two others " + std::to_string(told) + " with " + std::to_string(toldAsked) + " steps, " + std::to_string(untold) + " not so");
+    if (sweeps) out.insert(out.rfind("; manners"), "; went back " + std::to_string(sweeps) + " times");
     for (size_t i = 0; i < width.size(); i += every) out += " " + std::to_string(i) + ":" + std::to_string(width[i]);
     return out;
 }

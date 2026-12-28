@@ -52,6 +52,7 @@ struct SearchOptions {
     double maxSeconds = 0;      // for tests only: time for sorting the ways into types; 0 = no limit
     int flyingStep = 4;         // steps an input is held at least while searching ship/swing parts
     int every = 0;              // for tests: only count every play that gets through, with at most so many states per step (Reach.hpp)
+    int narrow = 0;            // with `regions`: one way only, and so many manners together at first
     bool regions = false;      // for tests: only the regions that get through, see Region.hpp
     bool atlas = false;        // work every step out first, see Region.hpp, and search in what is known then
     double look = 0;           // for tests: how many seconds to look for one way only, and then to tell what is in it (`course`)

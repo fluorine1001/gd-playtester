@@ -28,6 +28,7 @@ public:
 
     static Session& get();
     int every = 0;                        // see gdp::SearchOptions, set by AutoTest
+    int narrow = 0;                       // the same
     double look = 0; int cps = 0;         // the same; the second one instead of the setting, negative for no limit
     std::string looked() const { return m_job ? m_job->result.course : ""; }
     std::string around(PlayLayer* layer, int tick, float x, float y) const; // which objects are there, and what may move or switch them

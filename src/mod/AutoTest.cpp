@@ -1,13 +1,13 @@
 // Runs analyses without anybody at the screen, to try the mod on real levels. Off unless the environment variable
 // GDP_AUTOTEST names a text file with one analysis per line:
 //
-//     level-id  from-percent  to-percent  [profile]  [seconds | every [states] | regions [check] | atlas | look [seconds [cps]]]
+//     level-id  from-percent  to-percent  [profile]  [seconds | every [states] | regions [check] | narrow [manners] | atlas | look [seconds [cps]]]
 //
 // The level is downloaded by the game as usual. With a number of seconds the analysis is stopped after them, as with the button; else it takes as long as it takes.
 // With "look" only one way is looked for, for so many seconds, and the log tells how far the plays have come, what ends them there and which
 // objects and triggers belong to it; then the game plays the furthest one by itself. The clicks per second can be given, -1 for any number.
 // With "regions" only the regions that get through are worked out, see gdp::regions; "check" asks
-// the game about every range that has been looked up, too. "atlas": the whole search, but in what has been worked out like that. With "every" all plays are counted instead, see gdp::every, up to so many states at one step.
+// the game about every range that has been looked up, too. "narrow": the same for one way only, with so many manners together at first. "atlas": the whole search, but in what has been worked out like that. With "every" all plays are counted instead, see gdp::every, up to so many states at one step.
 // "profile" adds which functions the time goes to, see Profile.hpp. What
 // happens is written to the same file name with ".log" added; its last line is "done".
 #include "Profile.hpp"
@@ -22,7 +22,7 @@ using namespace geode::prelude;
 namespace {
 class AutoTest : public CCNode, public LevelDownloadDelegate {
     using Clock = std::chrono::steady_clock;
-    struct Task { int level = 0; float from = 0, to = 100; double limit = 0; int every = 0; double look = 0; int cps = 0; bool profile = false; };
+    struct Task { int level = 0; float from = 0, to = 100; double limit = 0; int every = 0, narrow = 0; double look = 0; int cps = 0; bool profile = false; };
     enum class State { Next, Loading, Opening, Running, Leaving, Done } m_state = State::Next;
     std::deque<Task> m_tasks;
     std::ofstream m_log;
@@ -102,6 +102,7 @@ public:
                 if (std::string what; words >> what && (what != "profile" || ((t.profile = true) && words >> what))) {
                     if (what == "atlas") t.every = -3;
                     else if (what == "regions") { t.every = -1; if (words >> what && what == "check") t.every = -2; }
+                    else if (what == "narrow") { t.every = -1; t.narrow = 200; words >> t.narrow; if (t.narrow <= 0) t.narrow = 200; }
                     else if (what == "every") { t.every = 50'000; words >> t.every; }
                     else if (what == "look") { t.look = 120; words >> t.look >> t.cps; if (t.look <= 0) t.look = 120; }
                     else t.limit = std::atof(what.c_str());
@@ -136,7 +137,7 @@ public:
                 auto const& t = m_tasks.front();
                 if (t.from > 0) s.setStartPercent(layer, s.route(layer), t.from);
                 s.setEnd(t.to);
-                s.every = t.every; s.look = t.look; s.cps = t.cps; m_replayed = false; gdp::Game::study = t.every > 0 || t.every == -2;
+                s.every = t.every; s.narrow = t.narrow; s.look = t.look; s.cps = t.cps; m_replayed = false; gdp::Game::study = t.every > 0 || t.every == -2;
                 std::string error;
                 m_stopped = false; m_phase = Session::Phase::Idle;
                 if (!s.analyze(layer, error)) { say("cannot analyse: " + error); go(State::Leaving); return; }

@@ -1157,7 +1157,8 @@ class Search {
                 if (!lean) { end.p1 = layer.players[i]; end.turns = layer.turns[i]; }
                 auto const* on = layer.lines(i);
                 Finger free; free.most.fill(255);
-                if (on && !lean && on->line.moves & 2) { // further along with every bit further on the line, so only from some point on
+                if ((int)t == m_goal) out.push_back({-1e9f, 1e9f, free});
+                else if (on && !lean && on->line.moves & 2) { // further along with every bit further on the line, so only from some point on
                     State beyond = end; beyond.p1.x = m_sec.endX + 2 * (past + 1) * end.p1.ahead();
                     const float edge = m_sec.endX + past * end.p1.ahead() - on->line.at[1] + on->line.at[on->line.lead()];
                     if (m_sec.reached(beyond, past)) out.push_back(end.p1.left ? Region{-1e9f, edge, free} : Region{edge, 1e9f, free});
@@ -1229,6 +1230,7 @@ class Search {
         for (long long steps = 0; !stages.empty() && !stopped() && steps < 40LL * (long long)m_layers.size() + 1000; ++steps) {
             const int t = (int)stages.size() - 1, tick = m_sec.startTick + t;
             r.furthest = std::max(r.furthest, t);
+            if (t == m_goal) { r.nearly = buttons; return; }
             Stage& at = stages.back();
             auto const& layer = m_layers[t];
             // Which manners it can be, and where on them: one, or for lines all that come close enough.
@@ -1279,7 +1281,7 @@ class Search {
     std::vector<std::vector<Manner>> m_waiting;                    // by step
     std::vector<std::vector<std::vector<Tired>>> m_done;           // by step and manner: at which heights it has gone on already
     struct Loose { std::vector<Piece> pieces; std::vector<uint32_t> of; }; // `of`: 2 * manner + button
-    std::vector<Loose> m_loose; size_t m_waits = 0; bool m_lined = false;              // some may be lines
+    std::vector<Loose> m_loose; int m_goal = -1; SearchLive* m_live = nullptr; int m_before = 0; size_t m_waits = 0; bool m_lined = false;              // some may be lines
 
     void describe(Map::Layer& layer, std::vector<Manner> const& all, int tick) {
         const size_t n = layer.keys.size(), before = layer.clicks.size();
@@ -1347,7 +1349,7 @@ class Search {
         m_lined = now[0].lined || std::any_of(m_sim.world->objects.begin(), m_sim.world->objects.end(), [](Object const& o) { return o.kind == Kind::Dual || o.kind == Kind::Rotate || o.kind == Kind::Reverse; });
         m_waiting.resize(1); m_done.resize(1); m_loose.resize(1);
         now[0].ready = true; now[0].tired = {{now[0].at[0].lo, now[0].at[0].hi, m_sec.start.p1.strain, m_sec.start.p1.wait}}; describe(m_layers[0], now, start);
-        int back = 60, together = most, last = -1;
+        int back = 60, together = most, last = -1, deep = 0;
         for (int t = 0;;) {
             // Those that come from before, and those that wait here.
             if ((int)m_waiting.size() <= t + 1) { m_waiting.resize(t + 2); m_done.resize(t + 2); m_loose.resize(t + 2); }
@@ -1410,10 +1412,10 @@ class Search {
             }
             if (m_now.empty()) {
                 // Nothing goes on from here. Back to where others wait, further each time.
-                last = std::max(last, t);
+                last = std::max(last, t); deep = std::max(deep, t);
                 int from = std::max(0, last - back); while (from > 0 && m_waiting[from].empty()) --from;
                 if (m_waiting[from].empty()) { from = 0; while (from <= last && from < (int)m_waiting.size() && m_waiting[from].empty()) ++from; }
-                if (from > last || from >= (int)m_waiting.size()) { if (lost) { r.why = "not everything could be kept"; r.dropped = true; } return !lost; }
+                if (from > last || from >= (int)m_waiting.size()) { if (lost) { r.why = "not everything could be kept"; r.dropped = true; } else m_goal = deep - 1; return !lost; }
                 ++r.sweeps; back = std::min(back * 2, 1 << 20); if (std::exchange(cut, false)) together = std::min(together * 2, kMostTogether); // else it was not for lack of room
                 t = from; continue;
             }
@@ -1432,11 +1434,12 @@ class Search {
             describe(m_layers[t + 1], m_next, start + t + 1);
             if (m_progress) { shown = std::max(shown, std::min(0.9f, 0.9f * std::fabs(m_layers[t + 1].x - m_sec.start.p1.x) / whole)); if (m_layers[t + 1].x != 0) m_progress(shown); }
             now.swap(m_next); ++t;
+            if (m_live) { m_live->states = r.manners; if (m_live->farthest < m_before + t) m_live->farthest = m_before + t; }
         }
     }
 
 public:
-    Regions begin(int together) { most = together; return run(); }
+    Regions begin(int together, SearchLive* live, int before) { most = together; m_live = live; m_before = before; return run(); }
     int most = 0; // how many manners go on together at first; 0: all
     Search(Simulator const& sim, Section const& section, float further, std::atomic<bool> const* cancel, std::function<void(float)> const& progress)
         : m_sim(sim), m_sec(section), m_cancel(cancel), m_progress(progress), m_further(further) {}
@@ -1452,8 +1455,10 @@ public:
         infoOf({}); m_map->startTick = m_sec.startTick; m_map->clickCost = m_sim.clickCost;
         if (most > 0) {
             r.complete = narrow(most); r.forward = took();
-            m_waiting.clear(); m_done.clear(); m_loose.clear(); m_table.clear(); m_now.clear(); m_next.clear();
+            if (r.through) m_loose.clear();
+            m_waiting.clear(); m_done.clear(); m_table.clear(); m_now.clear(); m_next.clear();
             if (r.through) fly();
+            else if (m_goal > 0) { m_layers.resize(m_goal + 1); seal(0); backward(); fly(); }
             r.flight = took();
             return r;
         }
@@ -1494,14 +1499,14 @@ public:
 
 } // namespace
 
-Regions regions(Simulator const& sim, Section const& section, float further, std::atomic<bool> const* cancel, std::function<void(float)> const& progress, int most) {
+Regions regions(Simulator const& sim, Section const& section, float further, std::atomic<bool> const* cancel, std::function<void(float)> const& progress, int most, SearchLive* live) {
     // Ranges are put together from plays that are alike, not the same, so over thousands of steps a way may come to where the real play is not
     // what was expected. Then the search goes on from the real one: from where that happened, or earlier if there is no way from there.
     std::vector<State> path; std::vector<char> buttons; int back = 0, last = 0, resumed = 0;
     for (;;) {
         Section part = section;
         if (!path.empty()) { part.start = path.back(); part.startTick += (int)buttons.size(); }
-        auto r = std::make_unique<Search>(sim, part, further, cancel, progress)->begin(most);
+        auto r = std::make_unique<Search>(sim, part, further, cancel, progress)->begin(most, live, (int)buttons.size());
         r.resumed = resumed;
         if (most && r.through && !r.buttons.empty()) { // flown step by step, so nothing that was assumed matters any more
             r.buttons.insert(r.buttons.begin(), buttons.begin(), buttons.end()); r.path.clear();

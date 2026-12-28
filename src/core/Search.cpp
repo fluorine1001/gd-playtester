@@ -2477,6 +2477,7 @@ private:
     }
 };
 
+constexpr int kTogether = 50; // manners of playing that go on together at first, see regions
 static SearchResult findIn(Simulator const& sim, Section const& section, SearchOptions const& options, Progress const& progress, std::atomic<bool> const* cancel, Regions const* known);
 
 SearchResult findPlays(Simulator const& sim, Section const& section, SearchOptions const& options,
@@ -2536,7 +2537,21 @@ static SearchResult findIn(Simulator const& sim, Section const& section, SearchO
     ReachOptions one; one.further = options.beyondEnd; one.live = options.live.get(); one.look = options.look;
     ReachResult way;
     if (known && known->through && !known->buttons.empty()) { way.verdict = ReachResult::Verdict::Found; way.buttons = known->buttons; way.further = known->further; }
-    else way = reach(sim, section, one, cancel, tell);
+    else {
+        // In the real game, whole ranges at once; without it, or where that cannot be put into ranges, play by play.
+        Regions all;
+        if (sim.game && options.look <= 0) all = regions(sim, section, options.beyondEnd, cancel, tell, kTogether, options.live.get());
+        way.seconds = all.forward + all.backward + all.flight; way.states = all.manners; way.course = all.why.empty() ? all.text() : "";
+        if (all.through && !all.buttons.empty()) { way.verdict = ReachResult::Verdict::Found; way.buttons = all.buttons; way.further = all.further; }
+        else if (all.complete && !all.through) {
+            way.verdict = ReachResult::Verdict::Impossible; way.buttons = all.nearly; way.furthestTick = (int)all.nearly.size();
+            State at = section.start; int tick = section.startTick;
+            for (char b : way.buttons) { sim.step(at, b, tick++); if (at.dead()) break; }
+            way.furthestX = at.p1.x;
+            if (!at.dead()) for (int b : {0, 1}) { State next = at; StepInfo info; sim.step(next, b, tick, &info); if (next.dead() && info.killer) way.blocker = info.killer; }
+        }
+        else if (!(cancel && *cancel)) way = reach(sim, section, one, cancel, tell);
+    }
     if (way.verdict != ReachResult::Verdict::Found) {
         SearchResult none;
         none.cancelled = way.verdict == ReachResult::Verdict::Stopped;
@@ -2549,6 +2564,7 @@ static SearchResult findIn(Simulator const& sim, Section const& section, SearchO
             Simulator tireless = sim; tireless.clickCost = 0;
             ReachOptions quick; quick.tries = 3'000'000;
             from = shown; share = 1 - from;
+            if (sim.game) { const Regions r = regions(tireless, section, 0, cancel, tell, kTogether); none.tooFast = r.through && !r.buttons.empty(); none.seconds += r.forward + r.backward + r.flight; if (r.complete) { return none; } }
             const ReachResult r = reach(tireless, section, quick, cancel, tell);
             none.tooFast = r.verdict == ReachResult::Verdict::Found; none.seconds += r.seconds;
         }

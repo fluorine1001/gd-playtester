@@ -31,6 +31,7 @@ struct Regions {
     std::shared_ptr<Atlas const> atlas; State start;
     std::vector<float> trap;         // per step: share of the heights that can be reached but do not get through any more
     std::vector<State> path; std::vector<char> pathButtons; // with `most`: as far as a way that does not work has come, with real steps
+    std::vector<char> nearly;        // with `most`: if nothing gets through, inputs that come as far as any
     int resumed = 0;                 // with `most`: how often it went on from there
     int retries = 0;                 // steps taken back on the way
     std::vector<int> width;          // manners at each step
@@ -46,6 +47,6 @@ struct Regions {
     std::string text() const;
 };
 // `most`: only one way is wanted, and only so many manners go on together until that is not enough.
-Regions regions(Simulator const& sim, Section const& section, float further = 0, std::atomic<bool> const* cancel = nullptr, std::function<void(float)> const& progress = {}, int most = 0);
+Regions regions(Simulator const& sim, Section const& section, float further = 0, std::atomic<bool> const* cancel = nullptr, std::function<void(float)> const& progress = {}, int most = 0, SearchLive* live = nullptr);
 
 } // namespace gdp

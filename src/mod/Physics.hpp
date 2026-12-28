@@ -213,6 +213,8 @@ public:
     // on; always if it is not in here, as it moves, or the level can lead back.
     static inline std::unordered_map<GameObject*, Flight::Reach> reaches;
     static inline std::vector<std::pair<float, float>> leaps; // between which x something can take a player to another place at once
+    static inline std::vector<std::pair<float, float>> tilts; // between which x a turned object is near, in order
+    static bool tilted(float x) { const auto it = std::upper_bound(tilts.begin(), tilts.end(), x, [](float x, auto const& t) { return x < t.second; }); return it != tilts.end() && it->first <= x; }
     void died(GameObject* killer) { if (!m_dead) { m_dead = true; m_killer = killer ? killer->m_uniqueID : 0; } }
     void used(EnhancedGameObject* object, PlayerObject* player);
     void broke(GameObject* object);

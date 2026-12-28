@@ -229,6 +229,8 @@ std::array<uint64_t, 3> play::cores(std::vector<uint64_t> const& block) {
         Nodes n; std::memcpy(&n, from, sizeof n);
         auto place = [&](uint64_t& h, float along, float up) { const float x[2] = {along, up}; uint64_t v; std::memcpy(&v, x, 8); h = (h ^ v) * 0xff51afd7ed558ccdull; h ^= h >> 31; h += n.held; };
         place(h, n.x, n.y); place(e, 0, 0); place(q, 0, 0);
+        // At turned objects the player is a turned box, too. Its angle soon forgets where it came from, so it only counts from a little before them.
+        if (Physics::tilted(n.x)) { const uint64_t turn = (uint64_t)(int64_t)std::lround(std::remainder(n.turnX, 90.f) * 8); mix(e, turn); mix(q, turn); }
         add(from, some, dart >= 0 && from[dart]);
         if ((onSlope >= 0 && from[onSlope]) || (wasOnSlope >= 0 && from[wasOnSlope])) {
             add(from, slope);
@@ -990,7 +992,7 @@ Physics::Physics(PlayLayer* layer, gdp::Simulator const& like, gdp::World const&
     : Game(like), m_layer(layer), m_world(world), m_plain(std::move(plain)), m_level(m_plain) {
     std::set<int> uids;
     std::set<GameObject*> own;
-    reaches.clear(); leaps.clear();
+    reaches.clear(); leaps.clear(); tilts.clear();
     for (auto const& t : m_plain->things) own.insert(t.object);
     for (auto const& o : world.objects) { uids.insert(o.uid); m_kinds.emplace(o.uid, o.kind); }
     auto const& gone = m_plain->shared->gone;
@@ -1008,6 +1010,14 @@ Physics::Physics(PlayLayer* layer, gdp::Simulator const& like, gdp::World const&
         if (auto e = typeinfo_cast<EffectGameObject*>(obj); e && !e->m_isTouchTriggered && !e->m_isSpawnTriggered) m_gates.push_back({e, (float)e->m_positionX});
     }
     std::set<int> moving; for (auto obj : own) moving.insert(obj->m_uniqueID);
+    for (auto const& o : world.objects) if (o.oriented) {
+        if (moving.contains(o.uid)) { tilts = {{-1e30f, 1e30f}}; break; }
+        const float w = gdp::World::extent(o); tilts.push_back({o.x - w - 100, o.x + w + 40});
+    }
+    std::sort(tilts.begin(), tilts.end());
+    size_t apart = 0; // only as many as there are gaps
+    for (auto const& t : tilts) if (apart && t.first <= tilts[apart - 1].second) tilts[apart - 1].second = std::max(tilts[apart - 1].second, t.second); else tilts[apart++] = t;
+    tilts.resize(apart);
     const bool back = std::any_of(world.objects.begin(), world.objects.end(), [&](auto const& o) { return o.kind == Kind::Reverse || o.kind == Kind::Rotate || (o.hasExit && !o.keepX && moving.contains(o.uid)); });
     if (!back) {
         std::unordered_map<int, Flight::Reach> ends;

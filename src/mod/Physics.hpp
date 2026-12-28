@@ -9,6 +9,7 @@
 #pragma once
 #include "../core/Game.hpp"
 #include "Mark.hpp"
+#include <unordered_set>
 #include <Geode/Geode.hpp>
 #include <array>
 #include <atomic>
@@ -203,6 +204,7 @@ public:
 
     // From the hooks: what may not happen while a play is only tried.
     static Physics* active;
+    static inline std::unordered_set<GameObject*> harmless;           // what can be used up but changes nothing about how a play goes on
     void died(GameObject* killer) { if (!m_dead) { m_dead = true; m_killer = killer ? killer->m_uniqueID : 0; } }
     void used(EnhancedGameObject* object, PlayerObject* player);
     void broke(GameObject* object);

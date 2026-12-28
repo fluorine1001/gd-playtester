@@ -592,12 +592,12 @@ class Search {
     static float moves(Player const& p) { return (float)(p.vy * 0.9 * p.dir() / 4); } // only where to look
     // What the whole range does if it moves by `by`, as far as others have told; 0 if there may be an edge in it.
     // `about`: how far it goes is only estimated.
-    static int whole(Edges const& f, Job const& j, float by, bool about) {
+    static int whole(Edges const& f, Job const& j, float by, bool about, float beyond = .15f) {
         for (float e : f.before) if (e > j.at.lo - .01f && e < j.at.hi + .01f) return 0;
         // A little beyond where others have been is fine as long as no edge is known there.
         for (float e : f.after) if (e > j.at.lo + by - .01f && e < j.at.hi + by + .01f) return 0;
         for (auto const& g : f.same) {
-            const float apart = about && g.kind != 1 ? .5f : -.15f;
+            const float apart = about && g.kind != 1 ? .5f : -beyond;
             if (g.at.lo + apart <= j.at.lo + by && j.at.hi + by <= g.at.hi - apart) return g.kind;
         }
         return 0;
@@ -745,7 +745,14 @@ class Search {
                     Sample const& s = j.samples[0]; const Edges& f = found->at(shapeOf(j));
                     const float about = moves(m_now[j.from].state.p1) * f.turns, by = s.next >= 0 && std::fabs(s.to - s.y - about) < .5f ? s.to - s.y : about;
                     // One that lands or dies does not tell how far it would have gone.
-                    const bool right = (s.next == kDead) == (j.quick == 3) && whole(f, j, by, j.quick != 1) == j.quick && (j.quick != 1 || by == s.to - s.y);
+                    bool right = (s.next == kDead) == (j.quick == 3) && whole(f, j, by, j.quick != 1) == j.quick && (j.quick != 1 || by == s.to - s.y);
+                    // Beyond where others have been no object may begin or end either.
+                    if (right && j.quick == 1 && !whole(f, j, by, false, kFine)) {
+                        Manner const& m = m_now[j.from]; const float move = std::fabs(m.state.p1.vy) / 4 + 2;
+                        edges(world, m.state.p1, tick, m.state.acts, j.at.lo - move, j.at.hi + move, cuts, tilted); seen = -1;
+                        auto close = [&](float y) { return y > j.at.lo - .3f && y < j.at.hi + .3f; };
+                        right = tilted.empty() && std::none_of(cuts.begin(), cuts.end(), [&](float c) { return close(c) || close(c - by); });
+                    }
                     r.held += right;
                     if (right) { j.trusted = j.begun = true; continue; }
                     j.quick = 0; j.more = {{j.at.lo, 0, 0}, {j.at.hi, 0, 0}};

@@ -395,7 +395,7 @@ uint64_t Flight::loose() const { return hash(free, false); }
 uint64_t Flight::behind() const {
     uint64_t h = led ^ snapped[0] * 0x9E3779B97F4A7C15ull ^ snapped[1] * 0xff51afd7ed558ccdull;
     auto add = [&](uint64_t v) { h ^= v + 0x9E3779B97F4A7C15ull + (h << 6) + (h >> 2); h = (h ^ h >> 32) * 0xff51afd7ed558ccdull; h ^= h >> 29; };
-    if (extra) { for (auto const& [o, who] : extra->spent) add((uint64_t)(uintptr_t)o ^ (uint64_t)who << 56); for (auto o : extra->broken) add((uint64_t)(uintptr_t)o + 1); }
+    if (extra) { for (auto const& [o, who] : extra->spent) if (!Physics::harmless.contains(o)) add((uint64_t)(uintptr_t)o ^ (uint64_t)who << 56); for (auto o : extra->broken) add((uint64_t)(uintptr_t)o + 1); }
     return h;
 }
 
@@ -957,6 +957,7 @@ Physics::Physics(PlayLayer* layer, gdp::Simulator const& like, gdp::World const&
     : Game(like), m_layer(layer), m_world(world), m_plain(std::move(plain)), m_level(m_plain) {
     std::set<int> uids;
     std::set<GameObject*> own;
+    harmless.clear();
     for (auto const& t : m_plain->things) own.insert(t.object);
     for (auto const& o : world.objects) { uids.insert(o.uid); m_kinds.emplace(o.uid, o.kind); }
     auto const& gone = m_plain->shared->gone;
@@ -964,7 +965,12 @@ Physics::Physics(PlayLayer* layer, gdp::Simulator const& like, gdp::World const&
         if (!obj) continue;
         m_all.push_back(obj);
         if (!own.contains(obj)) m_still.push_back({obj, std::binary_search(gone.begin(), gone.end(), obj)});
-        if (auto e = typeinfo_cast<EnhancedGameObject*>(obj)) m_usable.push_back(e);
+        if (auto e = typeinfo_cast<EnhancedGameObject*>(obj)) {
+            m_usable.push_back(e);
+            auto const kind = m_kinds.find(obj->m_uniqueID); const auto type = obj->m_objectType;
+            if (kind != m_kinds.end() ? kind->second == Kind::Decoration : type == GameObjectType::SecretCoin || type == GameObjectType::UserCoin
+                || type == GameObjectType::InverseMirrorPortal || type == GameObjectType::NormalMirrorPortal) harmless.insert(obj);
+        }
         if (!uids.contains(obj->m_uniqueID) || (obj->m_objectID != 1917 && obj->m_objectID != 2900)) continue;
         if (auto e = typeinfo_cast<EffectGameObject*>(obj); e && !e->m_isTouchTriggered && !e->m_isSpawnTriggered) m_gates.push_back({e, (float)e->m_positionX});
     }

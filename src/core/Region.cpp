@@ -5,6 +5,7 @@
 #include <bit>
 #include <chrono>
 #include <cstdio>
+#include <memory>
 #include <span>
 #include <tuple>
 #include <unordered_map>
@@ -1250,6 +1251,7 @@ class Search {
             }
             const int same = at.s.p1.button;
             int b = best[same] >= 0 && (best[same] >= 3 || best[same] >= best[!same]) ? same : best[!same] >= 0 ? !same : best[same] >= 0 ? same : -1;
+            if (b < 0 && most && t >= (int)r.path.size()) { r.path.clear(); for (auto const& g : stages) r.path.push_back(g.s); r.pathButtons = buttons; }
             if (b < 0) { stages.pop_back(); if (!buttons.empty()) buttons.pop_back(); ++r.retries; continue; }
             at.tried |= (char)(1 << b);
             State s = at.s;
@@ -1427,6 +1429,7 @@ class Search {
     }
 
 public:
+    Regions begin(int together) { most = together; return run(); }
     int most = 0; // how many manners go on together at first; 0: all
     Search(Simulator const& sim, Section const& section, float further, std::atomic<bool> const* cancel, std::function<void(float)> const& progress)
         : m_sim(sim), m_sec(section), m_cancel(cancel), m_progress(progress), m_further(further) {}
@@ -1442,6 +1445,7 @@ public:
         infoOf({}); m_map->startTick = m_sec.startTick; m_map->clickCost = m_sim.clickCost;
         if (most > 0) {
             r.complete = narrow(most); r.forward = took();
+            m_waiting.clear(); m_done.clear(); m_loose.clear(); m_table.clear(); m_now.clear(); m_next.clear();
             if (r.through) fly();
             r.flight = took();
             return r;
@@ -1484,10 +1488,34 @@ public:
 } // namespace
 
 Regions regions(Simulator const& sim, Section const& section, float further, std::atomic<bool> const* cancel, std::function<void(float)> const& progress, int most) {
+    // Ranges are put together from plays that are alike, not the same, so over thousands of steps a way may come to where the real play is not
+    // what was expected. Then the search goes on from the real one: from where that happened, or earlier if there is no way from there.
+    std::vector<State> path; std::vector<char> buttons; int back = 0, last = 0, resumed = 0;
     for (;;) {
-        Search s(sim, section, further, cancel, progress); s.most = most;
-        Regions r = s.run();
-        if (most && r.through && !r.buttons.empty()) return r; // flown step by step, so nothing that was assumed matters any more
+        Section part = section;
+        if (!path.empty()) { part.start = path.back(); part.startTick += (int)buttons.size(); }
+        auto r = std::make_unique<Search>(sim, part, further, cancel, progress)->begin(most);
+        r.resumed = resumed;
+        if (most && r.through && !r.buttons.empty()) { // flown step by step, so nothing that was assumed matters any more
+            r.buttons.insert(r.buttons.begin(), buttons.begin(), buttons.end()); r.path.clear();
+            return r;
+        }
+        if (cancel && *cancel) return r;
+        if (most && r.through && r.path.size() > 1) {
+            if (path.empty()) path.push_back(section.start);
+            path.insert(path.end(), r.path.begin() + 1, r.path.end()); buttons.insert(buttons.end(), r.pathButtons.begin(), r.pathButtons.end());
+            if ((int)r.path.size() > last + 1) back = 0;                 // it has come further
+            const int off = last = std::min(back, (int)buttons.size()); back = std::max(2 * back, 30);
+            path.resize(path.size() - off); buttons.resize(buttons.size() - off);
+            if (!buttons.empty()) { ++resumed; continue; }
+        } else if (!buttons.empty()) {
+            const int off = last = std::min(std::max(back, 30), (int)buttons.size()); back = std::max(2 * back, 30);
+            path.resize(path.size() - off); buttons.resize(buttons.size() - off);
+            ++resumed; if (!buttons.empty()) continue;
+            path.clear(); back = last = 0; most = most > 4000 ? 0 : most * 4;
+            continue;
+        }
+        path.clear(); buttons.clear(); back = last = 0;
         if (!(cancel && *cancel) && sim.game->amend()) continue;
         // Surviving for a while after the end is better, but not always there is anything to survive in.
         if (!most || (cancel && *cancel)) return r;
@@ -1510,6 +1538,7 @@ std::string Regions::text() const {
     std::string where;
     for (size_t i = 0; i < spent.size(); ++i) if (spent[i].first) { std::snprintf(part, sizeof part, "%s %lld/%lld", kinds[i], spent[i].second, spent[i].first); where += (where.empty() ? " (" : ", ") + std::string(part); }
     if (!where.empty()) out.insert(out.rfind("; manners"), "; steps/ranges" + where + "), one step enough for " + std::to_string(held) + " of " + std::to_string(tried) + "; told by two others " + std::to_string(told) + " with " + std::to_string(toldAsked) + " steps, " + std::to_string(untold) + " not so");
+    if (resumed) out.insert(out.rfind("; manners"), "; went on from the real play " + std::to_string(resumed) + " times");
     if (sweeps) out.insert(out.rfind("; manners"), "; went back " + std::to_string(sweeps) + " times");
     for (size_t i = 0; i < width.size(); i += every) out += " " + std::to_string(i) + ":" + std::to_string(width[i]);
     return out;

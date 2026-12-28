@@ -1161,7 +1161,7 @@ void Session::work() {
         for (auto const& g : plays) steps = std::max(steps, g.steps);
         job->onsets = steps && !job->cancel ? readOnsets(job->song, job->songStart, (double)steps / gdp::kTps) : std::vector<double>{};
         job->difficulties.assign(plays.size(), {}); job->gameplay.assign(plays.size(), {});
-        rateAll(*job);
+        if (!job->options.regions) rateAll(*job); // there it is only about the search
         job->progress = 1.f;
         job->done = true;
     });

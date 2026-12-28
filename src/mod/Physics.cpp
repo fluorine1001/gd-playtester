@@ -193,12 +193,11 @@ static bool deciding(std::string_view name) {
 
 std::array<uint64_t, 3> play::cores(std::vector<uint64_t> const& block) {
     // The ones of slopes and dashes keep their last values for ever and only count during one.
-    static const std::set<std::string_view> slopes = {"m_yVelocityBeforeSlope", "m_slopeStartTime", "m_slopeAngle", "m_slopeAngleRadians", "m_currentSlope", "m_currentSlope2", "m_slopeVelocity",
+    static const std::set<std::string_view> slopes = {"m_slopeAngle", "m_slopeAngleRadians", "m_currentSlope", "m_currentSlope2", "m_slopeVelocity",
         "m_currentSlopeYVelocity", "m_maybeUpsideDownSlope", "m_isCurrentSlopeTop", "m_slopeFlipGravityRelated"};
     static const std::set<std::string_view> dashes = {"m_dashX", "m_dashY", "m_dashAngle", "m_dashStartTime", "m_dashRing"};
-    // Left over from other modes: with each of them changed, more than 200 plays of a wave went on as before in the game. Later on, in
-    // another mode, they may count again, so they are only left out of `still`.
-    static const std::set<std::string_view> idle = {"m_isOnGround2", "m_padRingRelated", "m_stateOnGround", "m_maybeIsBoosted"};
+    // Those that a wave never reads. None is known for sure: right before a pad one of four that seemed to be has decided about it.
+    static const std::set<std::string_view> idle = {};
     struct Part { int at; uint64_t mask, loose, still; bool counts, idle; }; // `loose`: what counts of it without the place; `still`: nor the speed upwards
     static const auto chosen = [](std::vector<Field> const& fields, auto const& wanted) {
         std::vector<Part> out;
@@ -214,7 +213,7 @@ std::array<uint64_t, 3> play::cores(std::vector<uint64_t> const& block) {
     static const auto among = [](auto const& names) { return [&names](std::string_view n) { return names.contains(n); }; };
     static const auto some = chosen(l.player, deciding), slope = chosen(l.player, among(slopes)), dash = chosen(l.player, among(dashes)), own = chosen(l.own, deciding);
     static const auto flag = [&](std::string_view name) { for (auto const& f : l.player) if (f.name == name) return f.at; return -1; };
-    static const int onSlope = flag("m_isOnSlope"), wasOnSlope = flag("m_wasOnSlope"), dashing = flag("m_isDashing"), dart = flag("m_isDart");
+    static const int onSlope = flag("m_isOnSlope"), wasOnSlope = flag("m_wasOnSlope"), dashing = flag("m_isDashing"), dart = flag("m_isDart"), bird = flag("m_isBird"), slopeStart = flag("m_slopeStartTime"), totalTime = flag("m_totalTime"), slopeSpeed = flag("m_yVelocityBeforeSlope");
     static const int dual = [&] { for (auto const& f : l.own) if (std::string_view(f.name) == "m_isDualMode") return f.at; return -1; }();
     // All at once: with the place, without it, and also without the speed.
     uint64_t h = 0, e = 0, q = 0;
@@ -230,7 +229,19 @@ std::array<uint64_t, 3> play::cores(std::vector<uint64_t> const& block) {
         auto place = [&](uint64_t& h, float along, float up) { const float x[2] = {along, up}; uint64_t v; std::memcpy(&v, x, 8); h = (h ^ v) * 0xff51afd7ed558ccdull; h ^= h >> 31; h += n.held; };
         place(h, n.x, n.y); place(e, 0, 0); place(q, 0, 0);
         add(from, some, dart >= 0 && from[dart]);
-        if ((onSlope >= 0 && from[onSlope]) || (wasOnSlope >= 0 && from[wasOnSlope])) add(from, slope);
+        if ((onSlope >= 0 && from[onSlope]) || (wasOnSlope >= 0 && from[wasOnSlope])) {
+            add(from, slope);
+            // How fast it is thrown off depends on how long it has been on it, between 0.04 and 0.1 seconds (measured in the game). With some
+            // room on both sides, as the clock it goes by may be a step or two apart from this one.
+            double start = 0, now = 0; std::memcpy(&start, from + slopeStart, 8); std::memcpy(&now, from + totalTime, 8);
+            mix(h, std::bit_cast<uint64_t>(start));
+            const uint64_t age = (uint64_t)std::llround(std::clamp((now - start) * 960, 20., 128.));
+            mix(e, age); mix(q, age);
+            // The speed it came with is only remembered. In 5760 plays of a ufo on a slope no other value has changed anything.
+            uint64_t before = 0; std::memcpy(&before, from + slopeSpeed, 8);
+            mix(h, before);
+            if (!(bird >= 0 && from[bird] && onSlope >= 0 && from[onSlope])) { mix(e, before); mix(q, before); }
+        }
         if (dashing >= 0 && from[dashing]) add(from, dash);
     }
     return {h, e, q};

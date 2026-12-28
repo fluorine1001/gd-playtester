@@ -442,6 +442,7 @@ uint64_t Flight::exact() const {
     return h;
 }
 
+uint64_t Flight::track() const { return level && level->origin ? (uint64_t)(uintptr_t)level.get() : 0; }
 uint64_t Flight::loose() const { return hash(free, false); }
 uint64_t Flight::stance() const { return hash(still, false); }
 uint64_t Flight::behind(float x) const {
@@ -588,7 +589,7 @@ void Recording::begin(PlayLayer* layer, std::vector<std::pair<GameObject*, int>>
     std::sort(shared->across.begin(), shared->across.end()); std::sort(shared->up.begin(), shared->up.end());
     for (auto [object, index] : list) {
         CCRect const& r = object->getObjectRect();
-        things.push_back({object, index, std::max(r.size.width, r.size.height) / 2, std::make_shared<Places>()});
+        things.push_back({object, index, std::max(r.size.width, r.size.height) / 2, Places::none()});
         if (onlyPulses(object)) { auto& t = things.back(); t.pulses = true; t.scaleX = object->getScaleX(); t.scaleY = object->getScaleY(); ++shared->pulsing; }
     }
     std::set<int> followed, locked;
@@ -605,7 +606,7 @@ void Recording::begin(PlayLayer* layer, std::vector<std::pair<GameObject*, int>>
 
 void Recording::like(Recording const& other) {
     shared = other.shared;
-    for (auto const& t : other.things) things.push_back({t.object, t.index, t.reach, std::make_shared<Places>(), false, -1, t.pulses, t.scaleX, t.scaleY});
+    for (auto const& t : other.things) things.push_back({t.object, t.index, t.reach, Places::none(), false, -1, t.pulses, t.scaleX, t.scaleY});
 }
 
 void Recording::clear(Recording const& like) {
@@ -670,8 +671,9 @@ void Recording::phase(PlayLayer* layer, float inner) {
         Place p = readPlace(t.object);
         if (t.pulses) { p.scaleX = t.scaleX; p.scaleY = t.scaleY; }
         if (t.places->empty() || !(t.places->back().second == p)) {
+            if (t.places->empty()) t.places = std::make_shared<Places>();
             t.places->push_back({m_tick, p});
-            if ((m_stored += sizeof p) > (size_t)1 << 30) { problem = "too much moves"; things.clear(); return; }
+            if ((m_stored += 48) > (size_t)1 << 30) { problem = "too much moves"; things.clear(); return; }
         }
         t.nearby = nearby; if (nearby) t.met = m_tick;
     }
@@ -775,6 +777,12 @@ void Recording::finish() {
     if (problem.empty() && !origin) index();
 }
 
+static int placeAt(Places const& places, int tick) {
+    int a = 0, b = (int)places.size(); // the first one after `tick`
+    while (a < b) { const int m = (a + b) / 2; if (places.tick(m) <= tick) a = m + 1; else b = m; }
+    return std::max(0, a - 1);
+}
+
 // What it has in common with another recording is only kept once.
 void Recording::settle(std::shared_ptr<Recording const> const& plain) {
     flown = true;
@@ -791,16 +799,15 @@ void Recording::settle(std::shared_ptr<Recording const> const& plain) {
         auto& t = things[i]; auto const& b = base->things[i];
         if (t.places == b.places) continue;
         auto const& was = *b.places; auto const& now = *t.places;
-        auto a = std::upper_bound(was.begin(), was.end(), from, [](int tick, auto const& p) { return tick < p.first; });
-        if (a != was.begin()) --a;
-        const auto z = std::lower_bound(a, was.end(), stop, [](auto const& p, int tick) { return p.first < tick; });
+        size_t a = was.empty() ? 0 : placeAt(was, from), z = a;
+        while (z < was.size() && was.tick(z) < stop) ++z;
         // Of what is far away, nobody has kept track.
         bool same = t.met < 0 && b.met < from;
         if (!same) {
-            same = z - a == (ptrdiff_t)now.size();
-            for (size_t k = 0; same && k < now.size(); ++k) same = a[k].second == now[k].second && (k == 0 || a[k].first == now[k].first);
+            same = z - a == now.size();
+            for (size_t k = 0; same && k < now.size(); ++k) same = (k == 0 || was.tick(a + k) == now.tick(k)) && was.place(a + k) == now.place(k);
         }
-        if (same) t.places = b.places; else changed.push_back((int)i);
+        if (same) t.places = b.places; else { changed.push_back((int)i); t.places->trim(); }
     }
     m_cells.clear(); index();
     if (until < plain->last()) return;
@@ -816,8 +823,8 @@ void Recording::settle(std::shared_ptr<Recording const> const& plain) {
     for (size_t i = 0; i < things.size(); ++i) {
         auto const& a = plain->things[i].places; auto const& b = things[i].places;
         if (a == b || a->empty() || b->empty() || std::binary_search(led.begin(), led.end(), (int)i)) continue;
-        still = std::max({still, a->back().first, b->back().first});
-        Place const& p = b->back().second;
+        still = std::max({still, a->tick(a->size() - 1), b->tick(b->size() - 1)});
+        const Place p = b->back().second;
         if (p == a->back().second) continue;
         rest = mix(mix(rest, i), mix((uint64_t)(int64_t)std::lround(p.x * 4) << 32 ^ (uint32_t)std::lround(p.y * 4), (uint64_t)(p.off || p.gone)));
     }
@@ -838,7 +845,7 @@ void Recording::append(Recording const& more) {
         auto put = [&](int tick, Place const& p) { if (places->empty() || !(places->back().second == p)) places->push_back({tick, p}); };
         if (!m.places->empty()) {
             size_t k = 0;
-            while (k + 1 < m.places->size() && (*m.places)[k + 1].first <= stop) ++k;
+            while (k + 1 < m.places->size() && m.places->tick(k + 1) <= stop) ++k;
             put(stop, (*m.places)[k].second);
             for (++k; k < m.places->size(); ++k) put((*m.places)[k].first, (*m.places)[k].second);
         }
@@ -943,10 +950,6 @@ void Recording::mark(PlayLayer* layer, int tick, bool down, double perStep) {
     }
 }
 
-static int placeAt(Places const& places, int tick) {
-    return std::max(0, (int)(std::upper_bound(places.begin(), places.end(), tick, [](int a, auto const& b) { return a < b.first; }) - places.begin()) - 1);
-}
-
 // Without where the camera is heading.
 static std::vector<std::pair<int, uint64_t>> counting(std::vector<std::pair<int, uint64_t>> own) {
     static const std::set<std::string_view> camera = {"m_flyCameraY", "m_cameraCenterY", "m_cameraMoveYTarget", "m_flyCameraTargetY", "m_unkInt10", "m_unkInt12", "m_unkInt13", "m_unkInt14"};
@@ -986,7 +989,7 @@ std::string Recording::unlike(Recording const& real, int a, int b, bool& world) 
         Places const &mine = *things[i].places, &others = *real.things[i].places;
         if (&mine == &others || mine.empty() || others.empty()) continue;
         auto look = [&](int t) -> std::string {
-            Place const &p = mine[placeAt(mine, t)].second, &q = others[placeAt(others, t)].second;
+            const Place p = mine[placeAt(mine, t)].second, q = others[placeAt(others, t)].second;
             const float x = at(t).x, reach = 900 + things[i].reach;
             if (p == q || (std::fabs((float)p.x - x) >= reach && std::fabs((float)q.x - x) >= reach)) return {};
             Place seen = q; seen.nodeX = p.nodeX; seen.nodeY = p.nodeY; seen.late = p.late;
@@ -1001,7 +1004,7 @@ std::string Recording::unlike(Recording const& real, int a, int b, bool& world) 
                 p.x, p.y, p.rotationX, p.off, p.column, p.row, q.x, q.y, q.rotationX, q.off, q.column, q.row) + what;
         };
         if (auto bad = look(a); !bad.empty()) return bad;
-        for (auto places : {&mine, &others}) for (auto const& [t, p] : *places) if (t > a && t < b) if (auto bad = look(t); !bad.empty()) return bad;
+        for (auto places : {&mine, &others}) for (size_t k = 0; k < places->size(); ++k) if (const int t = places->tick(k); t > a && t < b) if (auto bad = look(t); !bad.empty()) return bad;
     }
     return {};
 }
@@ -1077,7 +1080,7 @@ void Physics::measure() {
         const int uid = t.object->m_uniqueID;
         moving.insert(uid);
         if (!m_follows || !t.places || t.places->empty()) continue;
-        Flight::Reach w{1e30f, -1e30f, 1e30f, -1e30f, -1e30f}; auto const& first = t.places->front().second;
+        Flight::Reach w{1e30f, -1e30f, 1e30f, -1e30f, -1e30f}; const Place first = t.places->front().second;
         for (auto const& [from, p] : *t.places) {
             const float x = (float)p.x, y = (float)p.y;
             const float larger = std::max({1.f, std::fabs(p.scaleX) / std::max(std::fabs(first.scaleX), .01f), std::fabs(p.scaleY) / std::max(std::fabs(first.scaleY), .01f)});
@@ -1295,10 +1298,10 @@ void Physics::enter(std::shared_ptr<Recording const> const& level, int tick) {
     m_level = level;
     for (int i : other) {
         Places const& places = *level->things[i].places;
-        if (m_spots[i].of == &places || places.empty()) continue;
+        if (m_spots[i].of == places.id || places.empty()) continue;
         const int c = m_cursor[i] = placeAt(places, tick);
         put(i, places[c].second);
-        m_spots[i].of = &places; m_spots[i].place = c;
+        m_spots[i].of = places.id; m_spots[i].place = c;
     }
 }
 
@@ -1313,18 +1316,18 @@ void Physics::setThings(int tick) {
             auto const& t = m_level->things[i];
             Places const& places = *t.places;
             int& c = m_cursor[i];
-            if (c >= (int)places.size() || std::abs(places[c].first - tick) > 16) c = placeAt(places, tick);
+            if (c >= (int)places.size() || std::abs(places.tick(c) - tick) > 16) c = placeAt(places, tick);
             else {
-                while (c + 1 < (int)places.size() && places[c + 1].first <= tick) ++c;
-                while (c > 0 && places[c].first > tick) --c;
+                while (c + 1 < (int)places.size() && places.tick(c + 1) <= tick) ++c;
+                while (c > 0 && places.tick(c) > tick) --c;
             }
             auto& spot = m_spots[i];
-            if (spot.of == &places && spot.place == c) continue;
-            Place const& p = places[c].second;
+            if (spot.of == places.id && spot.place == c) continue;
+            const Place p = places.place(c);
             const float reach = kNear + t.reach;
             if (!any && std::fabs((float)p.y - y) > reach && std::fabs(t.object->getPositionY() - y) > reach) continue;
             put(i, p);
-            spot.of = &places; spot.place = c;
+            spot.of = places.id; spot.place = c;
         }
     };
     nearby(m_layer->m_player1);
@@ -1383,7 +1386,7 @@ void Physics::lead(int tick) {
         p.nodeX = late ? p.nodeX + (float)x : (float)p.x; p.nodeY = late ? p.nodeY + (float)y : (float)p.y;
         if (m_plain->shared->natural[k]) { m_layer->updateObjectSection(o); p.column = o->m_outerSectionIndex; p.row = o->m_middleSectionIndex; }
         put(i, p);
-        m_spots[i].of = nullptr;
+        m_spots[i].of = 0;
     }
 }
 
@@ -1871,9 +1874,13 @@ std::string Physics::summary() const {
     out += fmt::format("; the player: {:.2f} before moving, {:.2f} moving, {:.2f} collisions, {:.2f} after", m_parts[0] * each, m_parts[1] * each, m_parts[2] * each, m_parts[3] * each);
     if (m_turns) out += fmt::format("; of {:.2f} s in {} turns: {:.2f} for steps, {:.2f} waiting for the search, {:.2f} to take the level over, {:.2f} to give it back, {:.2f} for flights", std::chrono::duration<double>(std::chrono::steady_clock::now() - m_began).count(),
         m_turns, busy(), idle(), m_openTime, m_shutTime, m_flightTime);
-    long long held = 0; for (auto const& [from, level] : m_branches) held += (long long)level->steps.size();
-    out += fmt::format("; memory: {} MB before the scan, {} before the search, {} now; {} marks of {:.1f} MB, {} levels with {} steps", m_plain->shared->memory >> 20, m_memory >> 20, Mark::memory() >> 20,
-        m_plain->marks.size(), Mark::each / 1048576., m_branches.size(), held);
+    long long held = 0; size_t places = 0;
+    for (auto const& [from, level] : m_branches) {
+        held += (long long)level->steps.size();
+        for (int i : level->changed) if (i < (int)level->things.size()) places += level->things[i].places->bytes();
+    }
+    out += fmt::format("; memory: {} MB before the scan, {} before the search, {} now; {} marks of {:.1f} MB, {} levels with {} steps and {:.1f} MB of places", m_plain->shared->memory >> 20, m_memory >> 20, Mark::memory() >> 20,
+        m_plain->marks.size(), Mark::each / 1048576., m_branches.size(), held, places / 1048576.);
     out += m_report;
     if (!m_others.empty()) { out += "; also different:"; for (auto const& [name, n] : m_others) out += fmt::format(" {} {}x", name, n); }
     return out;

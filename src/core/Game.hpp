@@ -35,6 +35,8 @@ struct Shot {
     virtual ~Shot();
     virtual uint64_t course(int tick) const { (void)tick; return 0; } // tells apart plays for which the level goes on differently
     // Tells apart any two that can go on differently: everything the game keeps about the play.
+    // The flight that shows how the level goes on for this play; 0: the one that has been there from the beginning. Each costs time.
+    virtual uint64_t track() const { return 0; }
     virtual uint64_t exact() const { return (uint64_t)(uintptr_t)this; }
     // The same without what the game only remembers of the way here, such as when the last jump was or at which angle the icon
     // is. Two plays alike in this hardly ever go on differently; whether they can is never taken for granted, they are only tried last.

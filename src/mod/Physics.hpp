@@ -25,6 +25,7 @@ struct Press { int tick; bool down; std::shared_ptr<Press const> before; }; // a
 // A player, stored as the difference to a common state, and what does not have a fixed size.
 struct Flight : gdp::Shot {
     uint64_t course(int tick) const override;
+    uint64_t track() const override;
     uint64_t exact() const override;
     uint64_t alike() const override;
     uint64_t loose() const override;
@@ -82,7 +83,42 @@ public:
         bool hasBox, late, plainLate, off, offFor, gone, goneToo, flipX, flipY;
         bool operator==(Place const& o) const;
     };
-    using Places = std::vector<std::pair<int, Place>>;               // from which step on
+    // Where something is, and from which step on. Most of a place stays as it was in the first one, so only the words that do not are kept.
+    class Places {
+    public:
+        struct Entry { int first; Place second; };
+        Places() { static std::atomic<uint64_t> all{0}; id = ++all; }
+        uint64_t id;                                                 // no other one has it, not even later
+        size_t size() const { return m_ticks.size(); }
+        bool empty() const { return m_ticks.empty(); }
+        int tick(size_t i) const { return m_ticks[i]; }
+        Place place(size_t i) const {
+            std::array<uint64_t, kWords> all; std::memcpy(all.data(), m_words.data(), sizeof all);
+            auto from = m_words.data() + m_at[i];
+            for (uint32_t b = m_which[i]; b; b &= b - 1) all[std::countr_zero(b)] = *from++;
+            Place p; std::memcpy((void*)&p, all.data(), sizeof p); return p;
+        }
+        Entry operator[](size_t i) const { return {m_ticks[i], place(i)}; }
+        Entry front() const { return (*this)[0]; }
+        Entry back() const { return (*this)[size() - 1]; }
+        void push_back(Entry const& e) {
+            std::array<uint64_t, kWords> all{}; std::memcpy(all.data(), (void const*)&e.second, offsetof(Place, flipY) + 1);
+            if (m_ticks.empty()) m_words.assign(all.begin(), all.end());
+            uint32_t which = 0; const auto at = (uint32_t)m_words.size();
+            for (size_t w = 0; w < kWords; ++w) if (all[w] != m_words[w]) { which |= 1u << w; m_words.push_back(all[w]); }
+            m_ticks.push_back(e.first); m_at.push_back(at); m_which.push_back(which);
+        }
+        void trim() { m_ticks.shrink_to_fit(); m_at.shrink_to_fit(); m_which.shrink_to_fit(); m_words.shrink_to_fit(); }
+        size_t bytes() const { return sizeof *this + m_ticks.capacity() * 12 + m_words.capacity() * 8; }
+        struct Iterator { Places const* of; size_t i; Entry operator*() const { return (*of)[i]; } Iterator& operator++() { ++i; return *this; } bool operator!=(Iterator const& o) const { return i != o.i; } };
+        Iterator begin() const { return {this, 0}; }
+        Iterator end() const { return {this, size()}; }
+        static std::shared_ptr<Places> none() { static const auto empty = std::make_shared<Places>(); return empty; } // never filled
+    private:
+        static constexpr size_t kWords = (sizeof(Place) + 7) / 8;
+        static_assert(kWords <= 32);
+        std::vector<int> m_ticks; std::vector<uint32_t> m_at, m_which; std::vector<uint64_t> m_words;
+    };
     struct Thing { GameObject* object; int index; float reach; std::shared_ptr<Places> places; bool nearby = false; int met = -1; // when it was last near the player
         bool pulses = false; float scaleX = 1, scaleY = 1; };        // only its picture changes its size, which is this one here
     // One movement of things that the player takes along: which, by their place in `led`; the game's call that did it.
@@ -284,7 +320,7 @@ private:
     std::vector<EnhancedGameObject*> m_noted;
 
     // Things that move: where they have been put, for the ones that have been touched since `open`.
-    struct Spot { Recording::Places const* of = nullptr; int place = -1; bool moved = false; Recording::Place before; };
+    struct Spot { uint64_t of = 0; int place = -1; bool moved = false; Recording::Place before; };
     std::vector<Spot> m_spots; std::vector<int> m_touched, m_cursor;
     std::unordered_map<std::shared_ptr<std::vector<int> const>, geode::Ref<cocos2d::CCArray>> m_groups; // things that are moved together
     std::vector<GameObject*> m_ours;                                 // put into one of these since `open`

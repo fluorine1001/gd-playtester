@@ -6,6 +6,7 @@
 #include <chrono>
 #include <cstdio>
 #include <span>
+#include <tuple>
 #include <unordered_map>
 #include <unordered_set>
 #include <utility>
@@ -1314,7 +1315,23 @@ class Search {
                 m_layers.emplace_back();                          // too many clicks in too short a time, so another one is needed
                 m_waiting[t].clear(); m_now.clear();
             }
-            const auto chosen = choose(m_now, together);
+            auto chosen = choose(m_now, together);
+            // Plays that have gone faster or slower for a moment meet the level at other times, and each of these times has to be flown by the
+            // game. So only those of a few times go on together: first the ones that need no flight, then the ones that are the most.
+            if (const size_t most = std::max(2, together / 100); m_now.size() > 1) {
+                struct Time { bool known; int count, first; }; std::unordered_map<uint64_t, Time> times;
+                auto of = [](Manner const& m) { return mix(m.origin ? m.origin->track() : 0, bits(m.state.p1.x)); };
+                for (size_t i = 0; i < m_now.size(); ++i) { auto const& o = m_now[i].origin; ++times.try_emplace(of(m_now[i]), Time{!o || !o->track(), 0, (int)i}).first->second.count; }
+                if (times.size() > most) {
+                    std::vector<std::tuple<bool, int, int, uint64_t>> order;
+                    for (auto const& [k, v] : times) order.push_back({v.known, v.count, -v.first, k});
+                    std::sort(order.rbegin(), order.rend()); order.resize(most);
+                    std::vector<Manner> some; std::vector<size_t> which;
+                    for (size_t i = 0; i < m_now.size(); ++i) if (std::any_of(order.begin(), order.end(), [&](auto const& o) { return std::get<3>(o) == of(m_now[i]); })) { which.push_back(i); some.push_back(std::move(m_now[i])); }
+                    const auto kept = choose(some, together); chosen.assign(m_now.size(), 0);
+                    for (size_t i = 0; i < which.size(); ++i) { chosen[which[i]] = kept[i]; m_now[which[i]] = std::move(some[i]); }
+                }
+            }
             m_waits = 0; for (auto const& w : m_waiting) m_waits += w.size();
             for (size_t i = 0; i < m_now.size(); ++i) if (!chosen[i]) m_waiting[t].push_back(std::move(m_now[i]));
             { size_t i = 0; std::erase_if(m_now, [&](Manner const&) { return !chosen[i++]; }); }

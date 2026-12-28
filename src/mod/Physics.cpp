@@ -196,8 +196,9 @@ std::array<uint64_t, 3> play::cores(std::vector<uint64_t> const& block) {
     static const std::set<std::string_view> slopes = {"m_slopeAngle", "m_slopeAngleRadians", "m_currentSlope", "m_currentSlope2", "m_slopeVelocity",
         "m_currentSlopeYVelocity", "m_maybeUpsideDownSlope", "m_isCurrentSlopeTop", "m_slopeFlipGravityRelated"};
     static const std::set<std::string_view> dashes = {"m_dashX", "m_dashY", "m_dashAngle", "m_dashStartTime", "m_dashRing"};
-    // Those that a wave never reads. None is known for sure: right before a pad one of four that seemed to be has decided about it.
-    static const std::set<std::string_view> idle = {};
+    // Left over from other modes. With each of them changed, hundreds of plays of a wave went on as before in the game, also right before
+    // pads, orbs and portals. Later on, in another mode, they may count again, so they are only left out of `still`.
+    static const std::set<std::string_view> idle = {"m_padRingRelated", "m_stateOnGround", "m_maybeIsBoosted"};
     struct Part { int at; uint64_t mask, loose, still; bool counts, idle; }; // `loose`: what counts of it without the place; `still`: nor the speed upwards
     static const auto chosen = [](std::vector<Field> const& fields, auto const& wanted) {
         std::vector<Part> out;

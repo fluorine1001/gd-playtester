@@ -324,10 +324,10 @@ gdp::ShotPtr pack(std::vector<uint64_t> const& block, std::vector<uint64_t> cons
     // What has been left behind for good no longer tells players apart.
     Nodes at; std::memcpy(&at, block.data(), sizeof at);
     auto used = [&](GameObject* o, uint64_t how) {
-        auto const it = Physics::reaches.find(o); const float until = it == Physics::reaches.end() ? 1e30f : it->second;
+        auto const it = Physics::reaches.find(o); const auto [since, until] = it == Physics::reaches.end() ? std::pair{-1e30f, 1e30f} : it->second;
         if (until <= at.x) return;
         uint64_t h = (uint64_t)(uintptr_t)o ^ how << 56;
-        h = (h ^ h >> 32) * 0xff51afd7ed558ccdull; h = (h ^ h >> 29) * 0x9E3779B97F4A7C15ull; f->open.push_back({until, h ^ h >> 32});
+        h = (h ^ h >> 32) * 0xff51afd7ed558ccdull; h = (h ^ h >> 29) * 0x9E3779B97F4A7C15ull; f->open.push_back({since, until, h ^ h >> 32});
     };
     if (extra) { for (auto const& [o, who] : extra->spent) used(o, (uint64_t)who); for (auto o : extra->broken) used(o, 4); }
     for (int k = 0; k < 2; ++k) if (f->snapped[k]) used((GameObject*)f->snapped[k], 5 + k);
@@ -405,7 +405,12 @@ uint64_t Flight::exact() const {
 uint64_t Flight::loose() const { return hash(free, false); }
 uint64_t Flight::behind(float x) const {
     uint64_t h = led;
-    for (auto const& [until, what] : open) if (until > x) h ^= what;
+    for (auto const& u : open) if (u.until > x) h ^= u.what;
+    return h;
+}
+uint64_t Flight::around(float x) const {
+    uint64_t h = 0;
+    for (auto const& u : open) if (u.since <= x && x < u.until) h ^= u.what;
     return h;
 }
 
@@ -504,7 +509,7 @@ gdp::ShotPtr Physics::moved(gdp::State const& s, std::array<float, 4> const& to)
 uint64_t Flight::alike() const { return hash(core, true); }
 uint64_t Flight::hash(uint64_t h, bool used) const {
     h ^= led;
-    if (used) for (auto const& [until, what] : open) h ^= what;
+    if (used) for (auto const& u : open) h ^= u.what;
     if (!extra) return h;
     auto add = [&](uint64_t v) { h ^= v + 0x9E3779B97F4A7C15ull + (h << 6) + (h >> 2); h = (h ^ h >> 32) * 0xff51afd7ed558ccdull; h ^= h >> 29; };
     for (int k = 0; k < 2; ++k) {
@@ -978,15 +983,18 @@ Physics::Physics(PlayLayer* layer, gdp::Simulator const& like, gdp::World const&
             m_usable.push_back(e);
             auto const kind = m_kinds.find(obj->m_uniqueID); const auto type = obj->m_objectType;
             if (kind != m_kinds.end() ? kind->second == Kind::Decoration : type == GameObjectType::SecretCoin || type == GameObjectType::UserCoin
-                || type == GameObjectType::InverseMirrorPortal || type == GameObjectType::NormalMirrorPortal) reaches[obj] = -1e9f;
+                || type == GameObjectType::InverseMirrorPortal || type == GameObjectType::NormalMirrorPortal) reaches[obj] = {0.f, -1e9f};
         }
         if (!uids.contains(obj->m_uniqueID) || (obj->m_objectID != 1917 && obj->m_objectID != 2900)) continue;
         if (auto e = typeinfo_cast<EffectGameObject*>(obj); e && !e->m_isTouchTriggered && !e->m_isSpawnTriggered) m_gates.push_back({e, (float)e->m_positionX});
     }
     const bool back = std::any_of(world.objects.begin(), world.objects.end(), [](auto const& o) { return o.kind == Kind::Reverse || o.kind == Kind::Rotate || (o.hasExit && o.exitX < o.x + 1); });
     if (!back) {
-        std::unordered_map<int, float> ends;
-        for (auto const& o : world.objects) { auto& end = ends[o.uid]; end = std::max(end, o.x + gdp::World::extent(o) + 40); }
+        std::unordered_map<int, std::pair<float, float>> ends;
+        for (auto const& o : world.objects) {
+            const float half = gdp::World::extent(o) + 40; auto& [since, until] = ends.try_emplace(o.uid, 1e30f, -1e9f).first->second;
+            since = std::min(since, o.x - half); until = std::max(until, o.x + half);
+        }
         for (auto const& [obj, gone] : m_still) if (auto const it = ends.find(obj->m_uniqueID); it != ends.end()) reaches.try_emplace(obj, it->second);
     }
     m_spots.resize(m_plain->things.size()); m_cursor.assign(m_plain->things.size(), 0);

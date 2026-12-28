@@ -64,7 +64,7 @@ struct Manner {
     bool lined = false; Line line;   // more than a height
     State state;                     // one of them; without a shot if it has not been needed yet, then it is put together from these
     ShotPtr origin; std::shared_ptr<Game::Trail const> since; State const* example = nullptr; std::shared_ptr<State const> now;
-    uint64_t loose = 0, behind = 0;
+    uint64_t loose = 0, behind = 0, around = 0;
     std::vector<Range> at;
     std::vector<Piece> pieces[2];
     bool clicks = false;             // the button is not down yet
@@ -294,7 +294,7 @@ class Search {
     }
     int settle(State&& s, uint64_t loose, uint64_t behind, uint64_t key, int tick) {
         const auto [at, fresh] = place(key, tick);
-        if (fresh) { auto& m = m_next[at]; m.clicks = !s.p1.button; m.loose = loose; m.behind = behind; m.origin = s.shot; m.state = std::move(s); }
+        if (fresh) { auto& m = m_next[at]; m.clicks = !s.p1.button; m.loose = loose; m.behind = behind; m.around = s.shot->around(s.p1.x); m.origin = s.shot; m.state = std::move(s); }
         return at;
     }
     // The end of another player's step as this one's.
@@ -306,7 +306,7 @@ class Search {
         const auto [at, fresh] = place(keyOf(s, part.loose, behind, from.origin->course(tick + 1)), tick + 1);
         if (fresh) {
             auto& m = m_next[at];
-            m.clicks = !s.p1.button; m.loose = part.loose; m.behind = behind; m.origin = from.origin; m.example = &part.after; m.now = first.after;
+            m.clicks = !s.p1.button; m.loose = part.loose; m.behind = behind; m.around = from.origin->around(s.p1.x); m.origin = from.origin; m.example = &part.after; m.now = first.after;
             m.since = button == from.state.p1.button ? from.since : std::make_shared<Game::Trail const>(Game::Trail{tick, button, from.since});
             s.shot.reset(); m.state = std::move(s);
         }
@@ -588,7 +588,7 @@ class Search {
     std::unordered_map<uint64_t, Edges> m_last;
     static uint64_t shape(Manner const& m, bool button) { // what has been used already has no edges any more
         Player const& p = m.state.p1;
-        return mix(m.behind, (uint64_t)p.mode | (uint64_t)p.mini << 4 | (uint64_t)p.flipped << 5 | (uint64_t)p.grounded << 6 | (uint64_t)button << 7 | (uint64_t)p.speed << 8 | (uint64_t)(p.vy > 0) << 16 | (uint64_t)(p.vy < 0) << 17);
+        return mix(m.around, (uint64_t)p.mode | (uint64_t)p.mini << 4 | (uint64_t)p.flipped << 5 | (uint64_t)p.grounded << 6 | (uint64_t)button << 7 | (uint64_t)p.speed << 8 | (uint64_t)(p.vy > 0) << 16 | (uint64_t)(p.vy < 0) << 17);
     }
     uint64_t shapeOf(Job const& j) const { Manner const& m = m_now[j.from]; return mix(shape(m, j.button), bits(m.state.p1.x)); }
     static float moves(Player const& p) { return (float)(p.vy * 0.9 * p.dir() / 4); } // only where to look

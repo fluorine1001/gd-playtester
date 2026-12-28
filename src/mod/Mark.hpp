@@ -2,7 +2,7 @@
 //
 // What a checkpoint of the game does not carry was measured by PathWeaver (gdsolver authors, MIT licence), whose list
 // this follows. Nothing here is taken on trust: Physics compares every flight that starts from a mark with the
-// recording it has the mark from, and flies some of them once more from the start.
+// recording it has the mark from, and flies some of them once more from an earlier mark or the start.
 #pragma once
 #include <Geode/Geode.hpp>
 #include <memory>

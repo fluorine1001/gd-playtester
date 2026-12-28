@@ -214,7 +214,7 @@ std::array<uint64_t, 3> play::cores(std::vector<uint64_t> const& block) {
     static const auto among = [](auto const& names) { return [&names](std::string_view n) { return names.contains(n); }; };
     static const auto some = chosen(l.player, deciding), slope = chosen(l.player, among(slopes)), dash = chosen(l.player, among(dashes)), own = chosen(l.own, deciding);
     static const auto flag = [&](std::string_view name) { for (auto const& f : l.player) if (f.name == name) return f.at; return -1; };
-    static const int onSlope = flag("m_isOnSlope"), wasOnSlope = flag("m_wasOnSlope"), dashing = flag("m_isDashing"), dart = flag("m_isDart"), bird = flag("m_isBird"), position = flag("m_position"), slopeStart = flag("m_slopeStartTime"), totalTime = flag("m_totalTime"), slopeSpeed = flag("m_yVelocityBeforeSlope");
+    static const int onSlope = flag("m_isOnSlope"), wasOnSlope = flag("m_wasOnSlope"), dashing = flag("m_isDashing"), dart = flag("m_isDart"), bird = flag("m_isBird"), slopeStart = flag("m_slopeStartTime"), totalTime = flag("m_totalTime"), slopeSpeed = flag("m_yVelocityBeforeSlope");
     static const int dual = [&] { for (auto const& f : l.own) if (std::string_view(f.name) == "m_isDualMode") return f.at; return -1; }();
     // All at once: with the place, without it, and also without the speed.
     uint64_t h = 0, e = 0, q = 0;
@@ -229,10 +229,6 @@ std::array<uint64_t, 3> play::cores(std::vector<uint64_t> const& block) {
         Nodes n; std::memcpy(&n, from, sizeof n);
         auto place = [&](uint64_t& h, float along, float up) { const float x[2] = {along, up}; uint64_t v; std::memcpy(&v, x, 8); h = (h ^ v) * 0xff51afd7ed558ccdull; h ^= h >> 31; h += n.held; };
         place(h, n.x, n.y); place(e, 0, 0); place(q, 0, 0);
-        // The position the game counts with can be a step apart from where the icon is. That is not a place but how the play goes on.
-        float counted[2]; std::memcpy(counted, from + position, 8);
-        const uint64_t apart = (uint64_t)(uint32_t)std::lround((counted[0] - n.x) * 64) << 32 | (uint32_t)std::lround((counted[1] - n.y) * 64);
-        mix(e, apart); mix(q, apart);
         add(from, some, dart >= 0 && from[dart]);
         if ((onSlope >= 0 && from[onSlope]) || (wasOnSlope >= 0 && from[wasOnSlope])) {
             add(from, slope);

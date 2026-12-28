@@ -883,7 +883,7 @@ void Recording::mark(PlayLayer* layer, int tick, bool down, double perStep) {
     // Everyone starts from the plain flight.
     const int apart = !origin ? 96 : std::clamp(perStep > 0 ? (int)(cost * 3 / perStep) : 0, 96, 960);
     const bool ends = tick >= until - 28 && tick <= until - 24;      // it may have to go on from there
-    if (tick - before < apart && !ends) return;
+    if (tick - before < (ends ? 6 : apart)) return;
     const auto begin = std::chrono::steady_clock::now();
     auto m = Mark::take(layer, tick, down, marks.empty() ? nullptr : marks.back().get());
     if (!m) return;

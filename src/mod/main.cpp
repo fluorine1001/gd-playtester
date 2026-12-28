@@ -83,21 +83,26 @@ class $modify(PlaytesterPlay, PlayLayer) {
     }
 };
 
+// Within a frame of several steps the game goes on counting with where the player was at the end of the last one, so what a play does could
+// depend on when its frames end. Everything flown here has a frame for every step, as at 240 pictures per second.
+constexpr float kFrame = 1 / 240.f;
+
 class $modify(PlaytesterGame, GJBaseGameLayer) {
     void update(float dt) {
         auto& session = Session::get();
         if (auto layer = PlayLayer::get(); layer == static_cast<GJBaseGameLayer*>(this) && session.phase == Session::Phase::Searching) {
             // The level stands still, except for the flights that the search needs.
-            session.searchFrame(layer, [&] { GJBaseGameLayer::update(1 / 60.f); });
+            session.searchFrame(layer, [&] { GJBaseGameLayer::update(kFrame); });
             session.showProgress(layer);
             return;
         }
-        const int repeat = PlayLayer::get() == static_cast<GJBaseGameLayer*>(this) ? session.stepsPerFrame() : 1;
         const auto phase = session.phase;
         const bool ours = PlayLayer::get() == static_cast<GJBaseGameLayer*>(this);
+        const bool scans = ours && phase == Session::Phase::Scanning;
+        const int parts = scans ? 4 : ours && session.controlsGame() ? std::clamp((int)std::lround(dt / kFrame), 1, 60) : 1; // of one picture
+        const int repeat = (ours ? session.stepsPerFrame() : 1) * parts;
         for (int i = 0; i < repeat && session.phase == phase; ++i) {
-            // Every recorded flight has the same frames.
-            GJBaseGameLayer::update(ours && phase == Session::Phase::Scanning ? 1 / 60.f : dt);
+            GJBaseGameLayer::update(scans ? kFrame : dt / parts);
             if (ours) session.frameOver(PlayLayer::get());
         }
         if (auto layer = PlayLayer::get(); layer && layer == static_cast<GJBaseGameLayer*>(this)) session.showProgress(layer);

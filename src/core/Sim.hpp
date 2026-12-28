@@ -120,6 +120,7 @@ public:
     bool revisits = false;               // filled in by build: the player may turn around, so any object may be come back to
     struct Back { float from, to; };
     std::vector<Back> backs;             // filled in by build: teleports to the left, from where to where
+    std::vector<Back> tilts[2];          // filled in by build: where objects that are turned take room along the level, by x and by y
     // Whether the player, who is at x, has left this object behind for good. One that moves counts as past as soon as it is not here.
     bool past(int uid, float x, int tick, Activations const& acts, bool sideways) const;
     void forget(Player& p, int tick, Activations const& acts) const; // the ones in `used` that are past: plays that only differ in them are the same from here on

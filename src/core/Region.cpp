@@ -377,8 +377,31 @@ class Search {
     std::vector<Ask> m_asks;
     Crew m_crew{std::min(3, spareCores())};
 
-    static uint64_t keyOf(State const& s, uint64_t loose, uint64_t behind, uint64_t course) {
-        return mix(mix(mix(sceneOf(s, bits(s.p1.x)), loose), behind), course);
+    // Objects that are turned meet the player's box as that is turned. So before one can be reached plays only go on as one if they are turned
+    // alike, too. It has to begin early enough: a cube turns by the same in each step until it lands, the others soon forget how they were turned.
+    std::array<std::vector<Range>, 2> m_tilts; // along the level, for gameplay as usual and turned
+    void findTilts() {
+        constexpr float kBefore = 220, kSize = 40;
+        for (int k = 0; k < 2; ++k) {
+            auto& all = m_tilts[k];
+            for (auto const& t : m_sim.world->tilts[k]) all.push_back({t.from - kSize - kBefore, t.to + kSize + (m_sim.world->revisits ? kBefore : 0)});
+            std::sort(all.begin(), all.end(), [](Range a, Range b) { return a.lo < b.lo; });
+            size_t n = 0; for (Range r : all) if (n && r.lo <= all[n - 1].hi) all[n - 1].hi = std::max(all[n - 1].hi, r.hi); else all[n++] = r;
+            all.resize(n);
+        }
+    }
+    uint64_t turnOf(Player const& p) const {
+        constexpr float kStep = .25f * 3.14159265f / 180;
+        auto const& all = m_tilts[p.sideways]; const float at = p.x;
+        const auto it = std::lower_bound(all.begin(), all.end(), at, [](Range r, float x) { return r.hi < x; });
+        if (it == all.end() || it->lo > at) return 0;
+        const long long n = p.mode == Mode::Cube || p.mode == Mode::Ball ? 360 : 1440; // a square is the same after a quarter of a turn, if it goes on turning alike
+        return (uint64_t)((std::llround(p.turn / kStep) % n + n) % n) + 1;
+    }
+    uint64_t turnOf(State const& s) const { const uint64_t a = turnOf(s.p1), b = s.dual ? turnOf(s.p2) : 0; return a | b << 32; }
+    uint64_t keyOf(State const& s, uint64_t loose, uint64_t behind, uint64_t course) const {
+        const uint64_t key = mix(mix(mix(sceneOf(s, bits(s.p1.x)), loose), behind), course), turn = turnOf(s);
+        return turn ? mix(key, turn) : key;
     }
     // What the level is like for this one, apart from `course`.
     static uint64_t sceneOf(State const& s, uint64_t h) {
@@ -386,17 +409,17 @@ class Search {
         for (int k = 0; k < s.acts.count; ++k) h = mix(h, (uint64_t)s.acts.change[k] << 32 | (uint32_t)s.acts.tick[k]);
         return mix(h, bits(s.p1.floor) | (uint64_t)bits(s.p1.ceil) << 32);
     }
-    static uint64_t keyOf(State const& s, int tick) { return keyOf(s, s.shot->loose(), s.shot->behind(s.p1.x), s.shot->course(tick)); }
+    uint64_t keyOf(State const& s, int tick) const { return keyOf(s, s.shot->loose(), s.shot->behind(s.p1.x), s.shot->course(tick)); }
     static uint64_t along(State const& s, bool button) {
         uint64_t h = mix(bits(s.p1.x), (uint64_t)s.p1.speed | (uint64_t)s.turns << 8 | (uint64_t)(button != s.p1.button) << 16);
         for (int k = 0; k < s.acts.count; ++k) h = mix(h, (uint64_t)s.acts.change[k] << 32 | (uint32_t)s.acts.tick[k]);
         return h;
     }
     // On a line, without where it is.
-    static uint64_t kindOf(State const& s, int tick) {
-        State t = s; t.p1.x = 0;
+    uint64_t kindOf(State const& s, int tick) const {
+        State t = s; t.p1.x = 0; t.p1.turn = t.p2.turn = 0;
         if (s.dual) t.p1.floor += 3 * s.p2.floor, t.p1.ceil += 3 * s.p2.ceil;
-        return keyOf(t, s.shot->loose(), s.shot->behind(s.p1.x), s.shot->course(tick));
+        return mix(keyOf(t, s.shot->loose(), s.shot->behind(s.p1.x), s.shot->course(tick)), turnOf(s));
     }
     int settle(State const& s, uint8_t moves, int tick) {
         Line l{moves, placesOf(s)};
@@ -598,7 +621,7 @@ class Search {
                 for (Range all : m.at) for (int b = 0; b < 2; ++b) { Job j; j.from = i; j.button = b; j.at = all; jobs.push_back(std::move(j)); }
                 continue;
             }
-            const uint64_t loose = mix(m.loose, bits(m.state.p1.floor) | (uint64_t)bits(m.state.p1.ceil) << 32);
+            const uint64_t loose = mix(mix(m.loose, bits(m.state.p1.floor) | (uint64_t)bits(m.state.p1.ceil) << 32), turnOf(m.state)); // so what is learned leaves it turned as it would be
             const float reach = std::fabs(m.state.p1.vy) / 4 + 6;   // no step goes further
             for (Range all : m.at) { zones(world, m.state.p1, tick, m.state.acts, all, parts);
                 // Where nothing is met, only the heights around a power of two are looked at more closely.
@@ -1593,6 +1616,7 @@ public:
         auto took = [&] { const auto now = Clock::now(); const double s = std::chrono::duration<double>(now - begin).count(); begin = now; return s; };
         if (!m_sim.game) { r.why = "no game"; return r; }
         if (m_sim.clickCost / 3 > 8) { r.why = "too few clicks per second"; return r; }
+        findTilts();
         State begins = m_sec.start; begins.p1.strain = begins.p1.wait = 0;
         m_layers.emplace_back();
         if (plain(begins)) settle(State(begins), m_sec.startTick); else settle(begins, begins.dual ? 5 : 1, m_sec.startTick);

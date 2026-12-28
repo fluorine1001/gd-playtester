@@ -273,6 +273,7 @@ void World::build() {
     std::vector<int> order;
     for (size_t i = 0; i < objects.size(); ++i) if (!gone[i]) order.push_back((int)i);
     std::stable_sort(order.begin(), order.end(), [&](int a, int b) { return rank(a) < rank(b); });
+    for (auto& t : tilts) t.clear();
     for (int axis = 0; axis < (vertical ? 2 : 1); ++axis) for (int m = 0; m < 2; ++m) {
         struct Span { int object; float lo, hi; };
         std::vector<Span> spans;
@@ -295,6 +296,9 @@ void World::build() {
             span.lo -= reach; span.hi += reach;
             lo = std::min(lo, span.lo); hi = std::max(hi, span.hi);
             spans.push_back(span);
+            const float angle = objects[i].angle;
+            if (objects[i].kind != Kind::Decoration && (objects[i].oriented || std::any_of(tracks[i].keys.begin(), tracks[i].keys.end(), [&](auto const& k) { return k.second.angle != angle; })
+                || std::any_of(effects[i].begin(), effects[i].end(), [](auto const& e) { return std::any_of(e.track.keys.begin(), e.track.keys.end(), [](auto const& k) { return k.second.angle != 0; }); }))) tilts[axis].push_back({span.lo, span.hi});
         }
         Grid& grid = m ? moving[axis] : fixed[axis];
         grid.cells.clear();

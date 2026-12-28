@@ -118,7 +118,7 @@ bool readShape(GameObject* obj, gdp::Object& o) {
     o.uid = obj->m_uniqueID;
     const float quarter = std::fabs(std::remainder(obj->getObjectRotation(), 90.f));
     o.radius = o.kind == Kind::Hazard || o.kind == Kind::AnimatedHazard ? obj->m_objectRadius * std::max(std::fabs(obj->getScaleX()), std::fabs(obj->getScaleY())) : 0;
-    o.oriented = o.radius <= 0 && quarter > 0.5f && o.kind != Kind::Slope;
+    o.oriented = o.radius <= 0 && quarter > 0.05f && o.kind != Kind::Slope;
     readPlace(obj, o.x, o.y, o.w, o.h, o.angle, o.oriented);
     // Effects that push objects around while they come into view or leave it: next to the player they are where they belong.
     o.x += (float)obj->m_positionX - obj->getPositionX(); o.y += (float)obj->m_positionY - obj->getPositionY();

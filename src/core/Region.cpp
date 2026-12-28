@@ -620,9 +620,10 @@ class Search {
         for (float from = at.lo + by; ;) {
             Told const *a = nullptr, *b = nullptr;
             float under = 0, over = 0; // how much less and more they move
-            for (auto it = less; it != g.all.begin() && !a;) if (a = part(*--it, from); a) under = by - it->by;
-            for (auto it = more; it != g.all.end() && !b; ++it) if (b = part(*it, from); b) over = it->by - by;
-            // The slowest and the fastest at a height have no other beyond them. One that is almost like them will do.
+            for (auto it = less; it != g.all.begin() && !a;) if (a = part(*--it, from); a) under = it->by * by > 0 ? by - it->by : kClose;
+            for (auto it = more; it != g.all.end() && !b; ++it) if (b = part(*it, from); b) over = it->by * by > 0 ? it->by - by : kClose;
+            // The slowest and the fastest at a height have no other beyond them. One that is almost like them will do,
+            // unless it goes the other way: only who comes down lands.
             if (!a && b && over < kClose) a = b;
             if (!b && a && under < kClose) b = a;
             if (!a || !b || a->kind != b->kind || (a->kind != 3 && a->info != b->info)) return false;

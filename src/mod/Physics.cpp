@@ -189,6 +189,7 @@ static bool deciding(std::string_view name) {
         "m_accelerationOrSpeed", "m_gravity", "m_speedMultiplier", "m_isAccelerating", "m_isCollidingWithSlope", "m_maybeIsBoosted", "m_isLocked", "m_controlsDisabled", "m_isDead",
         "m_maybeIsFalling", "m_padRingRelated", "m_ringJumpRelated", "m_blackOrbRelated", "m_groundYVelocity", "m_wasTeleported", "m_fixGravityBug", "m_objectSnappedTo", "m_reverseRelated",
         "m_stateOnGround", "m_stateNoStickX", "m_stateNoStickY", "m_stateBoostX", "m_stateBoostY", "m_stateScale", "m_stateFlipGravity", "m_stateForce",
+        "m_lastCollisionBottom", "m_lastCollisionTop", "m_lastCollisionLeft", "m_lastCollisionRight", // what it stands on or touches: the game keeps it there
         "m_portalY", "m_lastModeHeight", "m_isFreeMode", "m_isDualMode", "m_unlinkDualGravity", "m_gravityRelated"};
     return all.contains(name);
 }

@@ -1544,6 +1544,7 @@ class Search {
             if ((int)m_layers.size() <= t + 1) m_layers.emplace_back();
             m_now = std::move(now); now.clear();
             std::erase_if(m_now, [](Manner const& m) { return !m.ready || m.tired.empty(); });
+            bool ended = false;                                   // they are at the end, but came there too tired
             auto& done = m_done[t];
             const bool sweeps = t <= last;                        // again where others have been
             if (sweeps) {
@@ -1576,7 +1577,7 @@ class Search {
                 for (auto& l : m_layers) { l.pieces = {}; l.first = {0}; l.wins = {}; l.firstWin = {0}; }
                 ++r.broken; r.brokeAt = broke;
                 m_layers.emplace_back();
-                m_waiting[t].clear(); m_now.clear();
+                m_waiting[t].clear(); m_now.clear(); ended = true;
             }
             auto chosen = choose(m_now, together);
             // Plays that have gone faster or slower for a moment meet the level at other times, and each of these times has to be flown by the
@@ -1618,6 +1619,11 @@ class Search {
             if (t >= (int)kLately) if (auto& old = m_waiting[t - kLately]; old.size() > kOften) {
                 const auto keep = choose(old, kOften); size_t i = 0;
                 std::erase_if(old, [&](Manner const&) { return !keep[i++]; }); lost = true;
+            }
+            // Where all have come to what has gone on before, it is not over: those that wait further on have their turn, too.
+            if (m_now.empty() && !ended && t < last) {
+                int next = t + 1; while (next <= last && next < (int)m_waiting.size() && m_waiting[next].empty()) ++next;
+                if (next <= last && next < (int)m_waiting.size()) { t = next; continue; }
             }
             if (m_now.empty()) {
                 // Nothing goes on from here. Back to where others wait, further each time.

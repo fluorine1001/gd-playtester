@@ -1383,15 +1383,23 @@ class Search {
             if (!plain(s)) h = mix(mix(h, bits(p.x)), (uint64_t)bits(s.p2.y) << 32 | bits(s.p2.x));
             return mix(h, tick);
         };
-        for (long long steps = 0; !stages.empty() && !stopped() && steps < 40LL * (long long)m_layers.size() + 1000; ++steps) {
+        std::vector<std::unordered_map<uint64_t, int>> places(m_layers.size()); // of the manners in the layers it comes to
+        auto placeOf = [&](int t, uint64_t key) {
+            auto& known = places[t]; auto const& keys = m_layers[t].keys;
+            if (known.empty()) { known.reserve(keys.size()); for (size_t i = 0; i < keys.size(); ++i) known.emplace(keys[i], (int)i); }
+            const auto it = known.find(key); return it == known.end() ? -1 : it->second;
+        };
+        // Where it gets no further for long although it should, something was not as expected, and the search goes on from the real play.
+        constexpr long long kNoFurther = 5000;
+        for (long long steps = 0, since = 0; !stages.empty() && !stopped() && steps < 40LL * (long long)m_layers.size() + 1000 && (!most || since < kNoFurther); ++steps, ++since) {
             const int t = (int)stages.size() - 1, tick = m_sec.startTick + t;
-            r.furthest = std::max(r.furthest, t);
+            if (t > r.furthest) { r.furthest = t; since = 0; }
             if (t == m_goal) { r.nearly = buttons; return; }
             Stage& at = stages.back();
             auto const& layer = m_layers[t];
             // Which manners it can be, and where on them: one, or for lines all that come close enough.
             std::vector<std::pair<size_t, float>> all;
-            if (plain(at.s)) { if (const auto it = std::find(layer.keys.begin(), layer.keys.end(), keyOf(at.s, tick)); it != layer.keys.end()) all.push_back({it - layer.keys.begin(), at.s.p1.y}); }
+            if (plain(at.s)) { if (const int i = placeOf(t, keyOf(at.s, tick)); i >= 0) all.push_back({(size_t)i, at.s.p1.y}); }
             if (all.empty() && !layer.lineOf.empty()) {
                 const uint64_t kind = kindOf(at.s, tick); const Places p = placesOf(at.s);
                 for (size_t i = 0; i < layer.lineOf.size(); ++i) {
@@ -1422,10 +1430,9 @@ class Search {
             // do, as all that follows is flown.
             if (const int parts = plain(at.s) && best[0] < 0 && best[1] < 0 ? partsOf(at.s.p1) : 1; parts > 1) {
                 const uint64_t bare = keyOf(at.s, at.s.shot->loose(), at.s.shot->behind(at.s.p1.x), at.s.shot->course(tick), 0);
-                std::unordered_map<uint64_t, int> away; const int turn = (int)turnOf(at.s.p1) - 1;
-                for (int k = 0; k < parts; ++k) { const int d = std::abs(k - turn); away.emplace(mix(bare, (uint64_t)k + 1), std::min(d, parts - d)); }
+                const int turn = (int)turnOf(at.s.p1) - 1;
                 std::vector<std::pair<int, size_t>> found;
-                for (size_t i = 0; i < layer.keys.size(); ++i) if (const auto it = away.find(layer.keys[i]); it != away.end() && it->second) found.push_back({it->second, i});
+                for (int k = 0; k < parts; ++k) if (k != turn) if (const int i = placeOf(t, mix(bare, (uint64_t)k + 1)); i >= 0) { const int d = std::abs(k - turn); found.push_back({std::min(d, parts - d), (size_t)i}); }
                 std::sort(found.begin(), found.end());
                 for (size_t k = 0; k < found.size() && best[0] < 0 && best[1] < 0; ++k) look(found[k].second, at.s.p1.y);
                 r.turned += best[0] >= 0 || best[1] >= 0;

@@ -1399,31 +1399,33 @@ class Search {
                     if (close) all.push_back({i, u});
                 }
             }
-            // Those that are known here may have been turned otherwise when they were taken for one. Then the one turned most like it will do, as all
-            // that follows is flown.
-            if (const int parts = plain(at.s) && all.empty() ? partsOf(at.s.p1) : 1; parts > 1) {
+            float best[2] = {-1, -1};
+            auto look = [&](size_t i, float y) {
+                for (int b = 0; b < 2; ++b) {
+                    if (at.tried >> b & 1) continue;
+                    State s = at.s; bool button = b;
+                    if (!m_sim.press(s, button, tick)) continue;
+                    for (Piece const& p : layer.of(i, b)) {
+                        const float off = layer.lines(i) ? 1e-3f : 0;
+                        if (y < p.lo - off || y > p.hi + off) continue;
+                        if (p.to == kDead) continue;
+                        const auto [good, room] = inside(m_layers[t + 1].winsOf(p.to), p.at(y), s.p1, off);
+                        if (good) best[b] = std::max(best[b], std::max(room, 0.f));
+                    }
+                }
+            };
+            for (auto const& [i, y] : all) look(i, y);
+            // Those that get through may have been turned otherwise when they were taken for one with this. Then the one turned most like it will
+            // do, as all that follows is flown.
+            if (const int parts = plain(at.s) && best[0] < 0 && best[1] < 0 ? partsOf(at.s.p1) : 1; parts > 1) {
                 const uint64_t bare = keyOf(at.s, at.s.shot->loose(), at.s.shot->behind(at.s.p1.x), at.s.shot->course(tick), 0);
                 std::unordered_map<uint64_t, int> away; const int turn = (int)turnOf(at.s.p1) - 1;
                 for (int k = 0; k < parts; ++k) { const int d = std::abs(k - turn); away.emplace(mix(bare, (uint64_t)k + 1), std::min(d, parts - d)); }
                 std::vector<std::pair<int, size_t>> found;
-                for (size_t i = 0; i < layer.keys.size(); ++i) if (const auto it = away.find(layer.keys[i]); it != away.end()) found.push_back({it->second, i});
+                for (size_t i = 0; i < layer.keys.size(); ++i) if (const auto it = away.find(layer.keys[i]); it != away.end() && it->second) found.push_back({it->second, i});
                 std::sort(found.begin(), found.end());
-                for (auto const& [_, i] : found) all.push_back({i, at.s.p1.y});
-                r.turned += !found.empty();
-            }
-            float best[2] = {-1, -1};
-            for (auto const& [i, y] : all) for (int b = 0; b < 2; ++b) {
-                if (!b && layer.lineOf.empty() && (best[0] >= 0 || best[1] >= 0)) break;
-                if (at.tried >> b & 1) continue;
-                State s = at.s; bool button = b;
-                if (!m_sim.press(s, button, tick)) continue;
-                for (Piece const& p : layer.of(i, b)) {
-                    const float off = layer.lines(i) ? 1e-3f : 0;
-                    if (y < p.lo - off || y > p.hi + off) continue;
-                    if (p.to == kDead) continue;
-                    const auto [good, room] = inside(m_layers[t + 1].winsOf(p.to), p.at(y), s.p1, off);
-                    if (good) best[b] = std::max(best[b], std::max(room, 0.f));
-                }
+                for (size_t k = 0; k < found.size() && best[0] < 0 && best[1] < 0; ++k) look(found[k].second, at.s.p1.y);
+                r.turned += best[0] >= 0 || best[1] >= 0;
             }
             const int same = at.s.p1.button;
             int b = best[same] >= 0 && (best[same] >= 3 || best[same] >= best[!same]) ? same : best[!same] >= 0 ? !same : best[same] >= 0 ? same : -1;

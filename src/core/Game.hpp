@@ -45,6 +45,7 @@ struct Shot {
     virtual uint64_t loose() const { return alike(); }
     virtual uint64_t stance() const { return loose(); } // also without how fast it goes up or down
     virtual uint64_t behind(float x) const { (void)x; return 0; }
+    virtual uint64_t spent(float x) const { return behind(x); } // the same, but not how far from the middle it has landed on a block
     // Only those of them that a player at `x`, somewhere between the heights `lo` and `hi`, may touch in the next step.
     virtual uint64_t around(float x, float lo, float hi) const { (void)lo; (void)hi; return behind(x); }
     virtual Atlas const* atlas() const { return nullptr; }

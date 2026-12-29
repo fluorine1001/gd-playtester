@@ -373,9 +373,10 @@ gdp::ShotPtr pack(std::vector<uint64_t> const& block, std::vector<uint64_t> cons
         // Where a cube snaps to on the next block depends on where that is from the last one, up to a long jump, and on how far it was from the middle there.
         if (how >= 5) { if (auto const j = Physics::joins.find(o); j != Physics::joins.end()) reach.last = std::min(reach.last + 300, j->second); else reach.last += 300; }
         if (reach.last <= at.x) return;
-        uint64_t h = (uint64_t)(uintptr_t)o ^ how << 56;
+        auto hash = [](uint64_t h) { h = (h ^ h >> 32) * 0xff51afd7ed558ccdull; h = (h ^ h >> 29) * 0x9E3779B97F4A7C15ull; return h ^ h >> 32; };
+        uint64_t h = (uint64_t)(uintptr_t)o ^ how << 56; const uint64_t block = hash(h);
         if (how >= 5) h ^= std::bit_cast<uint64_t>(f->apart[how - 5]) * 0x9E3779B97F4A7C15ull;
-        h = (h ^ h >> 32) * 0xff51afd7ed558ccdull; h = (h ^ h >> 29) * 0x9E3779B97F4A7C15ull; open.push_back({reach, h ^ h >> 32});
+        open.push_back({reach, hash(h), block});
     };
     if (extra) { for (auto const& [o, who] : extra->spent) used(o, (uint64_t)who); for (auto o : extra->broken) used(o, 4); }
     for (int k = 0; k < 2; ++k) if (f->snapped[k]) used((GameObject*)f->snapped[k], 5 + k);
@@ -483,6 +484,11 @@ uint64_t Flight::stance() const { return hash(still, false); }
 uint64_t Flight::behind(float x) const {
     uint64_t h = led;
     for (auto const& u : used()) if (u.at.last > x) h ^= u.what;
+    return h;
+}
+uint64_t Flight::spent(float x) const {
+    uint64_t h = led;
+    for (auto const& u : used()) if (u.at.last > x) h ^= u.block;
     return h;
 }
 uint64_t Flight::around(float x, float lo, float hi) const {

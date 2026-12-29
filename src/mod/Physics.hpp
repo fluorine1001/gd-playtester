@@ -31,6 +31,7 @@ struct Flight : gdp::Shot {
     uint64_t loose() const override;
     uint64_t stance() const override;
     uint64_t behind(float x) const override;
+    uint64_t spent(float x) const override;
     uint64_t around(float x, float lo, float hi) const override;
     uint64_t hash(uint64_t h, bool used) const;                      // `h` with what does not have a fixed size
     Flight() = default;
@@ -54,7 +55,7 @@ struct Flight : gdp::Shot {
     std::array<uint64_t, 2> snapped{};                               // the block each player has snapped to last: only counts where there are blocks
     std::array<double, 2> apart{};                                   // and how far from its middle: on the next block the game keeps to that
     struct Reach { float since = -1e30f, until = 1e30f, lo = -1e30f, hi = 1e30f, last = 1e30f; }; // where a player has to be to touch an object; `last`: from where on it can't get back there
-    struct Used { Reach at; uint64_t what; };
+    struct Used { Reach at; uint64_t what, block; };                 // `block`: `what` without `apart`
     std::shared_ptr<std::vector<Used> const> open;                   // what has been used and can be touched again, if there is something
     std::span<Used const> used() const { return open ? std::span<Used const>(*open) : std::span<Used const>(); }
     uint64_t free = 0;                                               // the same without the place

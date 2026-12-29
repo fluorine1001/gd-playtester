@@ -1468,9 +1468,12 @@ class Search {
         if (all.size() <= most) return out;
         struct One { uint64_t kind; float vy, y, room; int from; };
         std::vector<One> ones;
-        for (int i = 0; i < (int)all.size(); ++i) for (Tired const& g : all[i].tired) {
+        for (int i = 0; i < (int)all.size(); ++i) {
             Manner const& m = all[i];
-            ones.push_back({mix(mix(m.stance, m.behind), rested(g)), (float)m.state.p1.vy, (g.lo + g.hi) / 2, g.hi - g.lo - (float)g.strain, i});
+            // Landing on blocks at different moments leaves plays a little further on or back than each other. That makes them different, but
+            // hardly in what they can do, so of those only one goes on at first.
+            const uint64_t kind = mix(m.stance, m.origin ? m.origin->spent(m.state.p1.x) : m.behind);
+            for (Tired const& g : m.tired) ones.push_back({mix(kind, rested(g)), (float)m.state.p1.vy, (g.lo + g.hi) / 2, g.hi - g.lo - (float)g.strain, i});
         }
         std::stable_sort(ones.begin(), ones.end(), [](One const& a, One const& b) { return a.room > b.room; });
         std::unordered_set<uint64_t> cells;
@@ -1547,9 +1550,9 @@ class Search {
             auto chosen = choose(m_now, together);
             // Plays that have gone faster or slower for a moment meet the level at other times, and each of these times has to be flown by the
             // game. So only those of a few times go on together: first the ones that need no flight, then the ones that are the most.
-            if (const size_t most = std::max(2, together / 100); m_now.size() > 1) {
+            if (const size_t most = std::max(3, together / 100); m_now.size() > 1) {
                 struct Time { bool known; int count, first; }; std::unordered_map<uint64_t, Time> times;
-                auto of = [](Manner const& m) { return mix(m.origin ? m.origin->track() : 0, bits(m.state.p1.x)); };
+                auto of = [](Manner const& m) { return mix(m.origin ? m.origin->track() : 0, (uint64_t)(int64_t)std::floor(m.state.p1.x / 8)); };
                 for (size_t i = 0; i < m_now.size(); ++i) { auto const& o = m_now[i].origin; ++times.try_emplace(of(m_now[i]), Time{!o || !o->track(), 0, (int)i}).first->second.count; }
                 if (times.size() > most) {
                     std::vector<std::tuple<bool, int, int, uint64_t>> order;

@@ -267,7 +267,7 @@ struct Map : Atlas, std::enable_shared_from_this<Map> {
         std::vector<uint64_t> keys; std::vector<Player> players; std::vector<int> acts; std::vector<uint8_t> turns; std::vector<char> clicks;
         std::vector<Piece> pieces; std::vector<uint32_t> first{0};   // of manner i with the button up or down: 2 * i + button
         std::vector<Region> wins; std::vector<uint32_t> firstWin{0};
-        struct Lined { Line line; bool dual; Player second; uint64_t loose; };
+        struct Lined { Line line; bool dual; Player second; uint64_t loose; Player first; uint8_t turns; };
         std::vector<uint8_t> past;                                   // in place of `players`, for one way only: whether the end is reached, and by how much
         std::vector<Lined> lined; std::vector<int> lineOf;          // empty as long as heights are enough
         Lined const* lines(size_t i) const { return i < lineOf.size() && lineOf[i] >= 0 ? &lined[lineOf[i]] : nullptr; }
@@ -1309,11 +1309,12 @@ class Search {
                 auto& out = outs[i]; out.clear();
                 const float past = r.further ? m_further : 0;
                 State end; const bool lean = !layer.past.empty();
-                if (!lean) { end.p1 = layer.players[i]; end.turns = layer.turns[i]; }
                 auto const* on = layer.lines(i);
+                if (on) { end.p1 = on->first; end.turns = on->turns; }
+                else if (!lean) { end.p1 = layer.players[i]; end.turns = layer.turns[i]; }
                 Finger free; free.most.fill(255);
                 if ((int)t == m_goal) out.push_back({-1e9f, 1e9f, free});
-                else if (on && !lean && on->line.moves & 2) { // further along with every bit further on the line, so only from some point on
+                else if (on && on->line.moves & 2) { // further along with every bit further on the line, so only from some point on
                     State beyond = end; beyond.p1.x = m_sec.endX + 2 * (past + 1) * end.p1.ahead();
                     const float edge = m_sec.endX + past * end.p1.ahead() - on->line.at[1] + on->line.at[on->line.lead()];
                     if (m_sec.reached(beyond, past)) out.push_back(end.p1.left ? Region{-1e9f, edge, free} : Region{edge, 1e9f, free});
@@ -1457,16 +1458,15 @@ class Search {
     struct Done { float lo, hi; int id; uint16_t strain, wait; };
     std::vector<std::vector<Done>> m_done;                         // by step: at which heights which manner has gone on already
     struct Loose { std::vector<Piece> pieces; std::vector<uint32_t> of; }; // `of`: 2 * manner + button
-    std::vector<Loose> m_loose; int m_goal = -1; bool m_bounded = false; SearchLive* m_live = nullptr; int m_before = 0; size_t m_waits = 0; bool m_lined = false;              // some may be lines
+    std::vector<Loose> m_loose; int m_goal = -1; bool m_bounded = false; SearchLive* m_live = nullptr; int m_before = 0; size_t m_waits = 0;
 
     void describe(Map::Layer& layer, std::vector<Manner> const& all, int tick) {
         const size_t n = layer.keys.size(), before = layer.clicks.size();
-        layer.clicks.resize(n); if (m_lined) { layer.players.resize(n); layer.turns.resize(n); } else layer.past.resize(n); if (!layer.lineOf.empty()) layer.lineOf.resize(n, -1);
+        layer.clicks.resize(n); layer.past.resize(n); if (!layer.lineOf.empty()) layer.lineOf.resize(n, -1);
         for (Manner const& m : all) if (m.ready && (size_t)m.id >= before) {
-            if (m_lined) { layer.players[m.id] = m.state.p1; layer.turns[m.id] = m.state.turns; }
-            else layer.past[m.id] = m.lined ? 3 * there(m) : (uint8_t)(m_sec.reached(m.state, 0) | m_sec.reached(m.state, m_further) << 1);
+            layer.past[m.id] = (uint8_t)(m_sec.reached(m.state, 0) | m_sec.reached(m.state, m_further) << 1);
             layer.clicks[m.id] = m.clicks; layer.x = m.state.p1.x;
-            if (m.lined) { layer.lineOf.resize(n, -1); layer.lineOf[m.id] = (int)layer.lined.size(); layer.lined.push_back({m.line, m.state.dual, m.state.p2, kindOf(m.state, tick)}); }
+            if (m.lined) { layer.lineOf.resize(n, -1); layer.lineOf[m.id] = (int)layer.lined.size(); layer.lined.push_back({m.line, m.state.dual, m.state.p2, kindOf(m.state, tick), m.state.p1, m.state.turns}); }
         }
     }
     // Puts the pieces of all manners of each step in order.
@@ -1534,7 +1534,6 @@ class Search {
         const float whole = std::max(1.f, std::fabs(m_sec.endX - m_sec.start.p1.x));
         std::vector<Manner> now; bool lost = false, cut = false; float shown = 0;
         now.swap(m_now); m_now.clear();
-        m_lined = now[0].lined || std::any_of(m_sim.world->objects.begin(), m_sim.world->objects.end(), [](Object const& o) { return o.kind == Kind::Dual || o.kind == Kind::Rotate || o.kind == Kind::Reverse; });
         m_waiting.resize(1); m_done.resize(1); m_loose.resize(1);
         now[0].ready = true; now[0].tired = {{now[0].at[0].lo, now[0].at[0].hi, m_sec.start.p1.strain, m_sec.start.p1.wait}}; describe(m_layers[0], now, start);
         int back = 60, together = most, last = -1, deep = 0, broke = -1;
@@ -1564,7 +1563,7 @@ class Search {
                 for (size_t i = 0; i < m_now.size(); ++i) without(m_now[i].tired, been[i]);
             }
             std::vector<Manner> rest;                             // of those with too many heights, which wait as well
-            for (auto& m : m_now) { if (there(m)) ; else if (auto others = split(m.tired, std::max(kMostHeights, together)); !others.empty()) { rest.push_back(m); rest.back().tired = std::move(others); heights(rest.back()); } heights(m); }
+            for (auto& m : m_now) { if (there(m)) ; else if (auto others = split(m.tired, kMostHeights); !others.empty()) { rest.push_back(m); rest.back().tired = std::move(others); heights(rest.back()); } heights(m); }
             std::erase_if(m_now, [](Manner const& m) { return m.tired.empty(); });
             if (std::any_of(m_now.begin(), m_now.end(), [&](Manner const& m) { return there(m); })) {
                 while ((int)r.width.size() <= t) r.width.push_back(0);
@@ -1639,6 +1638,13 @@ class Search {
             r.width[t] = std::max(r.width[t], (int)m_now.size()); r.manners += (long long)m_now.size();
             { size_t more = done.size(); for (auto const& m : m_now) more += m.tired.size(); done.reserve(more); } // there are many steps, so no room to spare
             for (auto const& m : m_now) for (Tired const& g : m.tired) done.push_back({g.lo, g.hi, m.id, (uint16_t)g.strain, (uint16_t)g.wait});
+            if (sweeps) {                                         // what has gone on piece by piece is kept as one
+                auto kind = [](Done const& d) { return std::tuple(d.id, d.strain, d.wait); };
+                std::sort(done.begin(), done.end(), [&](Done const& a, Done const& b) { return std::tuple(kind(a), a.lo) < std::tuple(kind(b), b.lo); });
+                size_t n = 0;
+                for (Done const& d : done) if (n && kind(done[n - 1]) == kind(d) && d.lo <= above(done[n - 1].hi)) done[n - 1].hi = std::max(done[n - 1].hi, d.hi); else done[n++] = d;
+                done.resize(n); if (done.capacity() > n + n / 4) done.shrink_to_fit();
+            }
             m_known.clear(); m_next.clear();
             auto const& keys = m_layers[t + 1].keys;
             for (size_t i = 0; i < keys.size(); ++i) m_known.emplace(keys[i], (int)i);
@@ -1690,7 +1696,7 @@ public:
             if (m_live) { m_live->states = r.manners; if (m_live->farthest < m_before + t) m_live->farthest = m_before + t; }
             auto& layer = m_layers[t];
             for (auto& m : m_now) {
-                if (m.lined) { layer.lineOf.resize(layer.players.size(), -1); layer.lineOf.push_back((int)layer.lined.size()); layer.lined.push_back({m.line, m.state.dual, m.state.p2, kindOf(m.state, m_sec.startTick + t)}); }
+                if (m.lined) { layer.lineOf.resize(layer.players.size(), -1); layer.lineOf.push_back((int)layer.lined.size()); layer.lined.push_back({m.line, m.state.dual, m.state.p2, kindOf(m.state, m_sec.startTick + t), m.state.p1, m.state.turns}); }
                 r.ranges += (long long)m.at.size(); layer.clicks.push_back(m.clicks);
                 layer.players.push_back(m.state.p1); layer.turns.push_back(m.state.turns); layer.acts.push_back(actsOf(m.state.acts)); layer.x = m.state.p1.x;
                 for (int b = 0; b < 2; ++b) { layer.pieces.insert(layer.pieces.end(), m.pieces[b].begin(), m.pieces[b].end()); layer.first.push_back((uint32_t)layer.pieces.size()); }

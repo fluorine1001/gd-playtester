@@ -957,12 +957,14 @@ bool Recording::enter(PlayLayer* layer, int tick) {
         writeExtra(layer, e);
         for (auto o : shared->usable) o->m_activatedByPlayer1 = o->m_activatedByPlayer2 = false;
         for (auto const& [o, who] : e.spent) { o->m_activatedByPlayer1 = who & 1; o->m_activatedByPlayer2 = who & 2; }
-        // What has gone off by touch in this play, and nothing else, does not go off again.
-        for (auto o : shared->usable) if (o->m_objectType == GameObjectType::Modifier) for (int k = 0; k < 2; ++k) {
+        // The level has not done this, so it is not taken for a change that everyone goes through.
+        if (!m_after.empty()) for (size_t i = 0; i < layout().own.size(); ++i) { m_after[i] = 0; std::memcpy(&m_after[i], (char const*)&layer->m_gameState + layout().own[i].from, layout().own[i].size); }
+        // What has gone off by touch in this play, and nothing else, does not go off again. Portals are in that list as well.
+        for (auto o : shared->usable) for (int k = 0; k < 2; ++k) {
             const int player = playerOf(layer, k)->m_uniqueID;
             layer->m_effectManager->removeTriggeredID(o->m_uniqueID, player);
 #if GEODE_COMP_GD_VERSION < 22090
-            if (k ? o->m_activatedByPlayer2 : o->m_activatedByPlayer1) layer->m_effectManager->storeTriggeredID(o->m_uniqueID, player);
+            if (o->m_objectType == GameObjectType::Modifier && (k ? o->m_activatedByPlayer2 : o->m_activatedByPlayer1)) layer->m_effectManager->storeTriggeredID(o->m_uniqueID, player);
 #endif
         }
         for (auto o : shared->breakable) o->m_isDisabled = o->m_isDisabled2 = std::binary_search(shared->gone.begin(), shared->gone.end(), o) || std::binary_search(e.broken.begin(), e.broken.end(), o);

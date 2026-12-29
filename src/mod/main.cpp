@@ -114,6 +114,12 @@ class $modify(PlaytesterGame, GJBaseGameLayer) {
         GJBaseGameLayer::processCommands(dt, isHalfTick, isLastTick);
         if (ours) Session::get().afterCommands(layer);
     }
+    bool canBeActivatedByPlayer(PlayerObject* player, EffectGameObject* object) {
+        // The list of what has gone off in this attempt belongs to the last flight. For a try, the marks at the object tell it. That goes for
+        // portals, too: with one still in the list, it would do nothing.
+        if (Physics::active && !(player == m_player2 ? object->m_activatedByPlayer2 : object->m_activatedByPlayer1)) m_effectManager->removeTriggeredID(object->m_uniqueID, player->m_uniqueID);
+        return GJBaseGameLayer::canBeActivatedByPlayer(player, object);
+    }
     void playerTouchedTrigger(PlayerObject* player, EffectGameObject* object) {
         if (Session::get().holdsBack(object)) return;
         if (Physics::active) {

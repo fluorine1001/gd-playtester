@@ -541,9 +541,11 @@ gdp::ShotPtr Physics::made(gdp::Shot const& origin, gdp::State const& example, g
             else if (n == "m_positionX" || n == "m_unmodifiedPositionX" || n == "m_totalTime" || n == "m_gravityMod" || n == "m_controlsDisabled") out.now.push_back({field.at, field.size});
             else if (n == "m_positionY" || n == "m_unmodifiedPositionY") out.heights.push_back({field.at, field.size});
         }
+        // Which portal it has gone through and where that has put the floor and the ceiling belongs to the play, not to how far it is.
+        static const std::set<std::string_view> portals = {"m_unkInt10", "m_unkInt14", "m_flyCameraY", "m_flyCameraTargetY", TEXT(MAX_PORTAL_Y), "m_lastActivatedPortal1", "m_lastActivatedPortal2"};
 #undef TEXT
 #undef TEXT_
-        for (auto const& field : l.own) if (!deciding(field.name)) out.own.push_back({field.at, field.size});
+        for (auto const& field : l.own) if (!deciding(field.name) && !portals.contains(field.name)) out.own.push_back({field.at, field.size});
         return out;
     }();
     static thread_local std::vector<uint64_t> block, there;

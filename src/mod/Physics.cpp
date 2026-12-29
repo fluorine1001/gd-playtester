@@ -355,24 +355,6 @@ CCPoint movement(PlayerObject* p) {
     return {at.x - p->m_lastPosition.x, p->m_wasTeleported ? 0 : at.y - p->m_lastPosition.y};
 }
 
-// What a slope has left behind in the player. Before the next one it counts for nothing: with other values the game goes on in the
-// same way to the last bit, on the slope and after it (measured for the modes below, on 31 slopes). So plays that only differ in it are the same.
-void forget(std::vector<uint64_t>& block) {
-    static const std::set<std::string_view> names = {"m_slopeAngle", "m_slopeAngleRadians", "m_currentSlope", "m_currentSlope2", "m_slopeVelocity", "m_currentSlopeYVelocity",
-        "m_yVelocityBeforeSlope", "m_maybeUpsideDownSlope", "m_isCurrentSlopeTop", "m_slopeFlipGravityRelated", "m_slopeStartTime", "m_slopeEndTime"};
-    static const auto left = [] { std::vector<Field> out; for (auto const& f : layout().player) if (names.contains(f.name)) out.push_back(f); return out; }();
-    static const auto on = [] {
-        std::vector<int> out; // on a slope, or in a mode that has not been measured
-        for (auto const& f : layout().player) for (std::string_view n : {"m_isOnSlope", "m_wasOnSlope", "m_isDart", "m_isRobot", "m_isSpider", "m_isSwing", "m_isSideways"}) if (n == f.name) out.push_back(f.at);
-        return out;
-    }();
-    for (int k = 0; k < 2; ++k) {
-        auto const p = (char*)(block.data() + k * layout().playerWords);
-        if (std::any_of(on.begin(), on.end(), [&](int at) { return p[at] != 0; })) continue;
-        for (Field const& f : left) std::memset(p + f.at, 0, f.size);
-    }
-}
-
 gdp::ShotPtr pack(std::vector<uint64_t> const& block, std::vector<uint64_t> const& common, std::shared_ptr<Extra const> extra) {
     auto f = std::make_shared<Flight>();
     // Most of it is the same: eight words are looked at together.
@@ -779,7 +761,7 @@ void Recording::step(PlayLayer* layer, int tick, bool button) {
     if (tick == 0) { auto& time = layer->m_gameState.m_totalTime; if (shared->clocked) time = shared->levelClock; else shared->levelClock = time; shared->clocked = true; }
     const bool store = keep || (expected && tick == expectedAt);
     if (store) {
-        std::vector<uint64_t> block; readBlock(layer, block, button); forget(block);
+        std::vector<uint64_t> block; readBlock(layer, block, button);
         Extra extra; readExtra(layer, extra); readLed(layer, extra, *this);
         if (shared->common.empty()) shared->common = block;
         auto shot = pack(block, shared->common, extra.empty() ? nullptr : std::make_shared<Extra const>(std::move(extra)));
@@ -1497,7 +1479,7 @@ void Physics::load(Flight const& flight) {
 }
 
 gdp::ShotPtr Physics::store() {
-    readBlock(m_layer, m_block, holds(m_layer->m_player1)); forget(m_block);
+    readBlock(m_layer, m_block, holds(m_layer->m_player1));
     readExtra(m_layer, m_now); readLed(m_layer, m_now, *m_plain);
     std::shared_ptr<Extra const> extra;
     if (!m_now.empty()) {
@@ -2095,7 +2077,7 @@ bool Physics::check(std::shared_ptr<Recording const> const& flight) {
         m_influences.clear(); // held back in the recording, too
         m_checkTime += std::chrono::duration<double>(std::chrono::steady_clock::now() - begin).count();
         ++m_compared;
-        readBlock(m_layer, m_block, false); forget(m_block);
+        readBlock(m_layer, m_block, false);
         auto const& real = static_cast<Flight const&>(*t.seen[i + 1]);
         auto bad = compare(real, m_others);
         if (real.extra) for (size_t k = 0; k < std::min(m_now.led.size(), real.extra->led.size()); ++k)

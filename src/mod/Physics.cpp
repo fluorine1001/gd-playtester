@@ -457,7 +457,13 @@ Recording* Recording::active = nullptr;
 
 uint64_t Flight::course(int tick) const {
     if (!level) return 0;
-    // A level that has come to rest is the same however it got there.
+    // A level that has come to rest is the same however it got there. When that becomes known, it only holds from the next step on.
+    if (!level->known) {
+        for (int seen = level->asked;;) {
+            if (seen >= Recording::kSaid) { while (!level->known) std::this_thread::yield(); break; }
+            if (seen > tick || level->asked.compare_exchange_weak(seen, tick + 1)) return level->kind.load() ^ led;
+        }
+    }
     return (level->known && tick >= level->still ? level->end : level->kind.load()) ^ led;
 }
 
@@ -881,6 +887,7 @@ void Recording::settle(std::shared_ptr<Recording const> const& plain) {
         rest = mix(mix(rest, i), mix((uint64_t)(int64_t)std::lround(p.x * 4) << 32 ^ (uint32_t)std::lround(p.y * 4), (uint64_t)(p.off || p.gone)));
     }
     end = rest;
+    still = std::max(still, asked.fetch_or(kSaid) & (kSaid - 1));
     known = true;
 }
 

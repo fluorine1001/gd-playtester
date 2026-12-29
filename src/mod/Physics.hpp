@@ -35,7 +35,7 @@ struct Flight : gdp::Shot {
     uint64_t around(float x, float lo, float hi) const override;
     uint64_t hash(uint64_t h, bool used) const;                      // `h` with what does not have a fixed size
     Flight() = default;
-    Flight(Flight const& o) : gdp::Shot(), bits(o.bits), words(o.words), base(o.base), whole(o.whole), extra(o.extra), led(o.led), core(o.core), open(o.open), free(o.free), still(o.still), level(o.level), presses(o.presses) {}
+    Flight(Flight const& o) : gdp::Shot(), bits(o.bits), words(o.words), base(o.base), whole(o.whole), extra(o.extra), led(o.led), core(o.core), snapped(o.snapped), apart(o.apart), open(o.open), free(o.free), still(o.still), level(o.level), presses(o.presses) {}
     struct Extra {
         std::vector<int> touched[2], used[2];                        // orbs, by unique id
         std::vector<std::pair<int, bool>> forces[2];
@@ -184,6 +184,8 @@ public:
     bool wanted = false, refused = false, flown = false;
     bool whole = false;                                              // flown from the start: until `allowed`, with the play itself
     std::atomic<bool> known{false};                                  // up to the end of the part
+    // The first step nobody has asked `course` for yet; kSaid is added once it is final. What has been said of a step has to stay true.
+    static constexpr int kSaid = 1 << 30; mutable std::atomic<int> asked{0};
     std::atomic<uint64_t> kind{0}; uint64_t end = 0; int still = 0;  // see Flight::course; the second one once all has come to rest
 
     bool button(int tick) const;

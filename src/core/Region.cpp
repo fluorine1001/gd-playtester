@@ -379,29 +379,43 @@ class Search {
     Crew m_crew{std::min(3, spareCores())};
 
     // Objects that are turned meet the player's box as that is turned. So before one can be reached plays only go on as one if they are turned
-    // alike, too. It has to begin early enough: a cube turns by the same in each step until it lands, the others soon forget how they were turned.
+    // alike, too. Two that fly alike are soon turned alike: of what they differ by, only so much is left after each step, as measured in the game.
+    // So the further away such an object still is, the less it takes; far enough from it, nothing. A square turns by the same in each step until
+    // it lands, so for that it is as fine from the beginning.
     std::array<std::vector<Range>, 2> m_tilts; // along the level, for gameplay as usual and turned
     void findTilts() {
-        constexpr float kBefore = 220, kSize = 40;
+        constexpr float kSize = 40;
         for (int k = 0; k < 2; ++k) {
             auto& all = m_tilts[k];
-            for (auto const& t : m_sim.world->tilts[k]) all.push_back({t.from - kSize - kBefore, t.to + kSize + (m_sim.world->revisits ? kBefore : 0)});
+            for (auto const& t : m_sim.world->tilts[k]) all.push_back({t.from - kSize, t.to + kSize});
             std::sort(all.begin(), all.end(), [](Range a, Range b) { return a.lo < b.lo; });
             size_t n = 0; for (Range r : all) if (n && r.lo <= all[n - 1].hi) all[n - 1].hi = std::max(all[n - 1].hi, r.hi); else all[n++] = r;
             all.resize(n);
         }
     }
+    static bool square(Player const& p) { return p.mode == Mode::Cube || p.mode == Mode::Ball; } // the same after a quarter of a turn
+    // Into how many parts a turn is taken apart here; 1: it does not count.
+    int partsOf(Player const& p) const {
+        auto const& all = m_tilts[p.sideways];
+        if (all.empty()) return 1;
+        const auto it = std::lower_bound(all.begin(), all.end(), p.x, [](Range r, float x) { return r.hi < x; });
+        float away = it == all.end() ? 1e9f : std::max(0.f, it->lo - p.x);
+        if (m_sim.world->revisits && it != all.begin()) away = std::min(away, p.x - it[-1].hi);
+        if (square(p)) return away < 220 ? 512 : 1;
+        constexpr double kFine = .15;
+        const double steps = away / std::max(m_sim.speeds.x[p.speed] * 60 / kTps, .1f), left = p.mode == Mode::Wave ? 15. / 16 : .9625;
+        return steps > 250 ? 1 : (int)std::bit_ceil((unsigned)std::max(1., 360 / kFine * std::pow(left, steps))); // in halves, so that what is learned holds for a while
+    }
     uint64_t turnOf(Player const& p) const {
-        constexpr float kStep = .25f * 3.14159265f / 180;
-        auto const& all = m_tilts[p.sideways]; const float at = p.x;
-        const auto it = std::lower_bound(all.begin(), all.end(), at, [](Range r, float x) { return r.hi < x; });
-        if (it == all.end() || it->lo > at) return 0;
-        const long long n = p.mode == Mode::Cube || p.mode == Mode::Ball ? 360 : 1440; // a square is the same after a quarter of a turn, if it goes on turning alike
-        return (uint64_t)((std::llround(p.turn / kStep) % n + n) % n) + 1;
+        const int parts = partsOf(p);
+        if (parts <= 1) return 0;
+        const double whole = square(p) ? 1.5707963267948966 : 6.283185307179586; double part = std::fmod(p.turn, whole) / whole; if (part < 0) part += 1;
+        return (uint64_t)((long long)(part * parts + .5) % parts) + 1;
     }
     uint64_t turnOf(State const& s) const { const uint64_t a = turnOf(s.p1), b = s.dual ? turnOf(s.p2) : 0; return a | b << 32; }
-    uint64_t keyOf(State const& s, uint64_t loose, uint64_t behind, uint64_t course) const {
-        const uint64_t key = mix(mix(mix(sceneOf(s, bits(s.p1.x)), loose), behind), course), turn = turnOf(s);
+    uint64_t keyOf(State const& s, uint64_t loose, uint64_t behind, uint64_t course) const { return keyOf(s, loose, behind, course, turnOf(s)); }
+    static uint64_t keyOf(State const& s, uint64_t loose, uint64_t behind, uint64_t course, uint64_t turn) {
+        const uint64_t key = mix(mix(mix(sceneOf(s, bits(s.p1.x)), loose), behind), course);
         return turn ? mix(key, turn) : key;
     }
     // What the level is like for this one, apart from `course`.
@@ -623,7 +637,7 @@ class Search {
                 for (Range all : m.at) for (int b = 0; b < 2; ++b) { Job j; j.from = i; j.button = b; j.at = all; jobs.push_back(std::move(j)); }
                 continue;
             }
-            const uint64_t loose = mix(mix(m.loose, bits(m.state.p1.floor) | (uint64_t)bits(m.state.p1.ceil) << 32), turnOf(m.state)); // so what is learned leaves it turned as it would be
+            const uint64_t loose = mix(mix(m.loose, bits(m.state.p1.floor) | (uint64_t)bits(m.state.p1.ceil) << 32), mix(turnOf(m.state), (uint64_t)partsOf(m.state.p1))); // so what is learned leaves it turned as it would be
             const float reach = std::fabs(m.state.p1.vy) / 4 + 6;   // no step goes further
             for (Range all : m.at) { zones(world, m.state.p1, tick, m.state.acts, all, parts);
                 // Where nothing is met, only the heights around a power of two are looked at more closely.
@@ -1385,8 +1399,21 @@ class Search {
                     if (close) all.push_back({i, u});
                 }
             }
+            // Those that are known here may have been turned otherwise when they were taken for one. Then the one turned most like it will do, as all
+            // that follows is flown.
+            if (const int parts = plain(at.s) && all.empty() ? partsOf(at.s.p1) : 1; parts > 1) {
+                const uint64_t bare = keyOf(at.s, at.s.shot->loose(), at.s.shot->behind(at.s.p1.x), at.s.shot->course(tick), 0);
+                std::unordered_map<uint64_t, int> away; const int turn = (int)turnOf(at.s.p1) - 1;
+                for (int k = 0; k < parts; ++k) { const int d = std::abs(k - turn); away.emplace(mix(bare, (uint64_t)k + 1), std::min(d, parts - d)); }
+                std::vector<std::pair<int, size_t>> found;
+                for (size_t i = 0; i < layer.keys.size(); ++i) if (const auto it = away.find(layer.keys[i]); it != away.end()) found.push_back({it->second, i});
+                std::sort(found.begin(), found.end());
+                for (auto const& [_, i] : found) all.push_back({i, at.s.p1.y});
+                r.turned += !found.empty();
+            }
             float best[2] = {-1, -1};
             for (auto const& [i, y] : all) for (int b = 0; b < 2; ++b) {
+                if (!b && layer.lineOf.empty() && (best[0] >= 0 || best[1] >= 0)) break;
                 if (at.tried >> b & 1) continue;
                 State s = at.s; bool button = b;
                 if (!m_sim.press(s, button, tick)) continue;
@@ -1739,7 +1766,7 @@ std::string Regions::text() const {
     static const char* const kinds[] = {"free", "one height", "first at edges", "with known edges", "partly known edges", "lines"};
     std::string where;
     for (size_t i = 0; i < spent.size(); ++i) if (spent[i].first) { std::snprintf(part, sizeof part, "%s %lld/%lld", kinds[i], spent[i].second, spent[i].first); where += (where.empty() ? " (" : ", ") + std::string(part); }
-    if (!where.empty()) out.insert(out.rfind("; manners"), "; steps/ranges" + where + "), one step enough for " + std::to_string(held) + " of " + std::to_string(tried) + "; told by two others " + std::to_string(told) + " with " + std::to_string(toldAsked) + " steps, " + std::to_string(untold) + " not so" + (unseen ? "; died in the open " + std::to_string(unseen) : ""));
+    if (!where.empty()) out.insert(out.rfind("; manners"), "; steps/ranges" + where + "), one step enough for " + std::to_string(held) + " of " + std::to_string(tried) + "; told by two others " + std::to_string(told) + " with " + std::to_string(toldAsked) + " steps, " + std::to_string(untold) + " not so" + (unseen ? "; died in the open " + std::to_string(unseen) : "") + (turned ? "; turned otherwise in " + std::to_string(turned) + " steps of the way" : ""));
     if (broken) out.insert(out.rfind("; manners"), "; the end did not lead back to the start " + std::to_string(broken) + " times, last at step " + std::to_string(brokeAt));
     if (resumed) out.insert(out.rfind("; manners"), "; went on from the real play " + std::to_string(resumed) + " times");
     out.insert(out.rfind("; manners"), "; at most " + std::to_string(table) + " known and " + std::to_string(waited) + " waiting");

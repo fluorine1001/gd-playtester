@@ -227,6 +227,13 @@ std::array<uint64_t, 3> play::cores(std::vector<uint64_t> const& block) {
     };
     auto const base = (char const*)(block.data() + 2 * l.playerWords);
     add(base, own);
+    // The portal it has flown into decides where the floor and the ceiling are, and also from which moment on. Plays that walk leave the
+    // camera there, which counts for nothing.
+    static const int middle = [&] { for (auto const& f : l.own) if (std::string_view(f.name) == "m_unkInt14" || std::string_view(f.name) == "m_flyCameraTargetY") return f.at; return -1; }();
+    static const std::array flying{flag("m_isShip"), bird, flag("m_isBall"), dart, flag("m_isSpider"), flag("m_isSwing")};
+    if (middle >= 0 && ((dual >= 0 && base[dual]) || std::any_of(flying.begin(), flying.end(), [&](int at) { return at >= 0 && ((char const*)block.data())[at]; }))) {
+        uint32_t to = 0; std::memcpy(&to, base + middle, sizeof to); mix(h, to); mix(e, to); mix(q, to);
+    }
     for (int k = 0; k < (dual >= 0 && base[dual] ? 2 : 1); ++k) {
         auto const from = (char const*)(block.data() + k * l.playerWords);
         Nodes n; std::memcpy(&n, from, sizeof n);

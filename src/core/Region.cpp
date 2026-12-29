@@ -401,10 +401,12 @@ class Search {
         const auto it = std::lower_bound(all.begin(), all.end(), p.x, [](Range r, float x) { return r.hi < x; });
         float away = it == all.end() ? 1e9f : std::max(0.f, it->lo - p.x);
         if (m_sim.world->revisits && it != all.begin()) away = std::min(away, p.x - it[-1].hi);
-        if (square(p)) return away < 220 ? 512 : 1;
-        constexpr double kFine = .15;
+        if (square(p)) return away < 220 ? m_bounded ? 64 : 512 : 1;
+        // Everything at once would be too much if it was told apart as finely as for one way. A degree moves an edge by less than a tenth of a unit; what
+        // is found is flown in the game, and that there is nothing is only said after a search that is finer.
+        const double fine = m_bounded ? 1.4 : .15;
         const double steps = away / std::max(m_sim.speeds.x[p.speed] * 60 / kTps, .1f), left = p.mode == Mode::Wave ? 15. / 16 : .9625;
-        return steps > 250 ? 1 : (int)std::bit_ceil((unsigned)std::max(1., 360 / kFine * std::pow(left, steps))); // in halves, so that what is learned holds for a while
+        return steps > 250 ? 1 : (int)std::bit_ceil((unsigned)std::max(1., 360 / fine * std::pow(left, steps))); // in halves, so that what is learned holds for a while
     }
     uint64_t turnOf(Player const& p) const {
         const int parts = partsOf(p);
@@ -1657,7 +1659,7 @@ public:
         auto took = [&] { const auto now = Clock::now(); const double s = std::chrono::duration<double>(now - begin).count(); begin = now; return s; };
         if (!m_sim.game) { r.why = "no game"; return r; }
         if (m_sim.clickCost / 3 > 8) { r.why = "too few clicks per second"; return r; }
-        findTilts();
+        findTilts(); r.coarse = m_bounded && !(m_tilts[0].empty() && m_tilts[1].empty());
         State begins = m_sec.start; begins.p1.strain = begins.p1.wait = 0;
         m_layers.emplace_back();
         if (plain(begins)) settle(State(begins), m_sec.startTick); else settle(begins, begins.dual ? 5 : 1, m_sec.startTick);

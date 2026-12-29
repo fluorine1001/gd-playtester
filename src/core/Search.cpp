@@ -2479,7 +2479,7 @@ SearchResult findPlays(Simulator const& sim, Section const& section, SearchOptio
     float shown = 0;
     const Regions all = regions(sim, section, options.beyondEnd, cancel, [&](float f) { if (progress) progress(shown = std::max(shown, 0.7f * f)); }, -1, options.live.get());
     if (options.live) options.live->farthest = 0;
-    if (!all.complete || (all.through && all.buttons.empty())) { // or it is not exact enough here to fly a way by it
+    if (!all.complete || (all.through ? all.buttons.empty() : all.coarse)) { // or it is not exact enough here to fly a way by it
         if (cancel && *cancel) { SearchResult none; none.cancelled = true; none.attempt = plainly({0}, sim, section); return none; }
         SearchResult r = findIn(sim, section, options, [&](float f) { if (progress && f > shown) progress(shown = f); }, cancel, nullptr);
         r.seconds += all.forward + all.backward + all.flight;

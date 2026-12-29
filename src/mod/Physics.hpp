@@ -273,6 +273,7 @@ public:
     static inline std::vector<std::pair<float, float>> leaps; // between which x something can take a player to another place at once
     void died(GameObject* killer) { if (!m_dead) { m_dead = true; m_killer = killer ? killer->m_uniqueID : 0; } }
     void used(EnhancedGameObject* object, PlayerObject* player);
+    void let(EnhancedGameObject* object) { m_noted.push_back(object); } // it may be marked as used in this step
     void broke(GameObject* object);
     void influenced(int uid) { m_influences.push_back(uid * 2 + m_second); } // the player has set something off
     // Those that only do something to the player, so a play that is only tried may set them off: reverse, rotate, speed.

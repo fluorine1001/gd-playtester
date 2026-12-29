@@ -118,7 +118,9 @@ class $modify(PlaytesterGame, GJBaseGameLayer) {
         // The list of what has gone off in this attempt belongs to the last flight. For a try, the marks at the object tell it. That goes for
         // portals, too: with one still in the list, it would do nothing.
         if (Physics::active && !(player == m_player2 ? object->m_activatedByPlayer2 : object->m_activatedByPlayer1)) m_effectManager->removeTriggeredID(object->m_uniqueID, player->m_uniqueID);
-        return GJBaseGameLayer::canBeActivatedByPlayer(player, object);
+        const bool can = GJBaseGameLayer::canBeActivatedByPlayer(player, object);
+        if (can && Physics::active) Physics::active->let(object); // dual portals are marked without `activatedByPlayer`
+        return can;
     }
     void playerTouchedTrigger(PlayerObject* player, EffectGameObject* object) {
         if (Session::get().holdsBack(object)) return;

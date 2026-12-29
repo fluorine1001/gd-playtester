@@ -1401,6 +1401,7 @@ void Physics::load(Flight const& flight) {
     static const Extra none;
     Extra const& e = flight.extra ? *flight.extra : none;
     for (auto const& [o, who] : m_now.spent) o->m_activatedByPlayer1 = o->m_activatedByPlayer2 = false;
+    for (auto o : m_noted) o->m_activatedByPlayer1 = o->m_activatedByPlayer2 = false; // of a step that has not come to its end
     for (auto o : m_now.broken) o->m_isDisabled = o->m_isDisabled2 = false;
     writeExtra(m_layer, e);
     for (auto const& [o, who] : e.spent) { o->m_activatedByPlayer1 = who & 1; o->m_activatedByPlayer2 = who & 2; }
@@ -1629,7 +1630,7 @@ void Physics::step(int tick, bool button) {
     for (auto o : m_noted) {
         const int who = (o->m_activatedByPlayer1 ? 1 : 0) | (o->m_activatedByPlayer2 ? 2 : 0);
         auto it = std::lower_bound(m_now.spent.begin(), m_now.spent.end(), o, [](auto const& a, EnhancedGameObject* b) { return a.first < b; });
-        if (it != m_now.spent.end() && it->first == o) it->second = who; else m_now.spent.insert(it, {o, who});
+        if (it != m_now.spent.end() && it->first == o) it->second = who; else if (who) m_now.spent.insert(it, {o, who});
     }
     m_noted.clear();
     part(3);

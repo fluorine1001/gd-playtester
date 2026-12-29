@@ -176,7 +176,7 @@ condition is met; events are only counted as terms of the sums. With skill `s` (
 | 0.0256 | odds of a 2.5 % mistake rate | Wichmann & Hill 2001 (0-5 % for trained observers) | the value inside that range, and that it shrinks with skill |
 | I information | -ln(1 - trap) - ln((1 + familiar) / 2) | log odds add up information | that both parts count fully |
 | trap | share of the ways of playing that still look fine here but are lost | measured in the search | |
-| familiar | weighted mean of e^-d to a plain jump and all earlier inputs | e^-distance: Shepard 1987; weights 0.21 * 0.59^k + 0.02 * 0.992^k: Smith et al. 2006, PMC1463025 | weight 1 for the plain jump, which counts only once it has been recorded in the game (`DifficultyOptions::jump`) |
+| familiar | weighted mean of e^-d to a plain jump and all earlier inputs | e^-distance: Shepard 1987; weights 0.21 * 0.59^k + 0.02 * 0.992^k: Smith et al. 2006, PMC1463025 | weight 1 for the plain jump, which has been recorded in the game |
 | n | 1 for a press, e^(-w / 0.1 s) for a release, which also happens by itself | | the 0.1 s |
 
 `level(x) = x / (1 + x^8)^(1/8)` and `rise(x) = (1 + x^8)^(1/8)` are a rise that levels off and one that sets in at 1.

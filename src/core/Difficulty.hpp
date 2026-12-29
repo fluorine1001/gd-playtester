@@ -33,6 +33,9 @@ namespace gdp {
 enum class Factor { Precision, Consistency, Speed, Rhythm, Reading, Traps, Endurance, Nerves, Count };
 const char* factorName(Factor f);
 
+// A jump of a normal cube at normal speed from flat ground, as the game has flown it; the button is down in step 60 only.
+std::vector<std::array<float, 2>> recordedJump();
+
 struct DifficultyOptions {
     double passRate = 0.5;
     double averagePerson = 0.11;    // c of non-gamers (Intermittent Click Planning, study 2)
@@ -51,8 +54,7 @@ struct DifficultyOptions {
     // with the two rates at which people learn movements (Smith et al. 2006, PMC1463025).
     double learnFast = 0.21, keepFast = 0.59, learnSlow = 0.02, keepSlow = 0.992; // per input
     double before = 1.0;            // assumed: weight of what every player knows, a plain jump
-    std::vector<std::array<float, 2>> jump; int jumpAt = 0; // that jump as the game has it: x and y at every step, and the step of the
-                                    // click. Empty until it has been recorded: then only earlier inputs of the play are familiar
+    std::vector<std::array<float, 2>> jump = recordedJump(); int jumpAt = 60; // that jump: x and y at every step, and the step of the click
     double block = 30;              // assumed: units of path difference that make one unit of distance
     double around = 0.25;           // s, assumed: how much of the path belongs to an input
     // Nerves: precision falls by exp(-nerve * seconds since the level started), NaN GD's form. His

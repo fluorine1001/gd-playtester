@@ -16,7 +16,7 @@ namespace gdp {
 
 // Raise this when the ratings of single plays (Difficulty, Gameplay) mean something else than before.
 // Files from before can still be read; the window says that they are rated the old way.
-constexpr int kRatingVersion = 2;
+constexpr int kRatingVersion = 3;
 
 struct RatedGroup {
     Group play;

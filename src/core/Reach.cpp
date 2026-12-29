@@ -357,7 +357,7 @@ private:
             h = mix(h, (uint64_t)cell(p.x, p.sideways ? 4.5 : 1.5)); h = mix(h, bits(p.floor));
             uint64_t used = 0; for (int u : p.used) used += (uint64_t)(uint32_t)u * 0x9E3779B97F4A7C15ull;
             h = mix(h, used);
-            if (p.mode == Mode::Robot && p.rising) h = mix(h, (uint64_t)(p.robotTime * 40));
+            if (p.mode == Mode::Robot && p.rising) h = mix(h, (uint64_t)p.robotTime);
         };
         rough(s.p1); if (s.dual) rough(s.p2);
         if (coasts(s.p1.mode)) h = mix(h, m_sim.rested(s.p1));

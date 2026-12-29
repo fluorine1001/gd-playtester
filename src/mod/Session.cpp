@@ -552,6 +552,7 @@ void Session::captureStart(PlayLayer* layer) {
     s.dual = layer->m_gameState.m_isDualMode;
     s.p1 = readPlayer(layer, layer->m_player1, s.dual);
     if (s.dual) s.p2 = readPlayer(layer, layer->m_player2, true);
+    play::askSizes(layer);
     m_job->speeds = speedsOf(layer);
     m_startPercent = percentNow(layer);
     m_checkpoint = m_startAt ? nullptr : lastCheckpoint(layer);
@@ -957,7 +958,7 @@ std::string Session::saveReport() {
     if (auto layer = PlayLayer::get()) d.level = (int)layer->m_level->m_levelID;
     d.game = GEODE_GD_VERSION_STRING;
     d.from = m_startPercent; d.to = m_endPercent;
-    d.world = m_job->world; d.speeds = m_job->speeds; d.section = m_job->section; d.clickCost = m_job->clickCost;
+    d.world = m_job->world; d.speeds = m_job->speeds; d.sizes = gdp::Player::sizes; d.section = m_job->section; d.clickCost = m_job->clickCost;
     d.flown = m_flown; d.note = message + (m_job->checked.empty() ? "" : " | game physics: " + m_job->checked);
     std::error_code ignored;
     std::filesystem::create_directories(reports(), ignored);
@@ -1372,6 +1373,7 @@ gdp::Route Session::route(PlayLayer* layer) const {
         signs.push_back(sign);
     }
     gdp::Journey journey;
+    play::askSizes(layer);
     journey.speeds = speedsOf(layer);
     journey.length = layer->m_levelLength;
     if (layer->m_level->m_timestamp > 0) journey.seconds = layer->m_level->m_timestamp / (double)gdp::kTps;

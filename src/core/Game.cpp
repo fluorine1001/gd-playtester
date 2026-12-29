@@ -28,18 +28,6 @@ Shot::~Shot() {
 
 ShotPtr const& Game::live() { static const ShotPtr shot = std::make_shared<Shot>(); return shot; }
 
-// The object that a player stands on, by where it is; 0 for the ground.
-int Game::under(Player const& p, int tick, Activations const& acts) const {
-    int found = 0; float closest = 4;
-    const float foot = p.y - p.half() * p.dir();
-    m_like.world->around(p.x, p.y, tick, acts, p.sideways, [&](Object const& o) {
-        if ((o.kind != Kind::Solid && o.kind != Kind::Breakable && o.kind != Kind::Slope) || std::fabs(o.x - p.x) > o.w / 2 + p.half()) return;
-        const float off = o.kind == Kind::Slope ? (std::fabs(foot - o.y) <= o.h / 2 + 1 ? 2.f : 99.f) : std::fabs(foot - (o.y + o.h / 2 * p.dir()));
-        if (off < closest) { closest = off; found = o.kind == Kind::Slope ? o.uid : o.surface; }
-    });
-    return found;
-}
-
 void Game::single(State& s, bool button, int tick, bool keep, StepInfo& info) {
     // All of this comes from the game. What the game does not show stays as it was.
     Seen seen;
@@ -49,20 +37,20 @@ void Game::single(State& s, bool button, int tick, bool keep, StepInfo& info) {
     ++m_steps;
     const State before = s;
     s.p1.button = s.p2.button = button;
-    auto put = [&](Player& p, Player const& g) {
+    auto put = [&](Player& p, Player const& g, int stood) {
         const auto used = p.used; const auto usedPos = p.usedPos;
         const Player was = p;
         p = g;
         p.used = used; p.usedPos = usedPos; p.surface = was.surface; p.strain = was.strain; p.wait = was.wait; p.dead = false;
         // For how long a robot has been going up, and whether something has been stood on since the last jump.
-        p.robotTime = g.mode == Mode::Robot && g.rising ? (was.rising ? was.robotTime : 0) + 0.9f / kTps * 6 : 0;
+        p.robotTime = g.mode == Mode::Robot && g.rising ? (was.rising ? was.robotTime : 0) + 1 : 0;
         p.robotReleased = g.rising && (was.robotReleased || !button);
         p.stood = g.grounded || (was.stood && was.mode == g.mode && was.flipped == g.flipped);
-        if (g.grounded) p.surface = under(p, tick, s.acts);
+        if (g.grounded && stood >= 0) p.surface = m_like.world->surfaceOf(stood, p.sideways);
     };
     s.dual = seen.dual;
-    put(s.p1, seen.p1);
-    if (s.dual) put(s.p2, seen.p2);
+    put(s.p1, seen.p1, seen.stood[0]);
+    if (s.dual) put(s.p2, seen.p2, seen.stood[1]);
     s.turns = before.turns;
     if (s.p1.left != before.p1.left || s.p1.sideways != before.p1.sideways) s.turns += s.turns < 255;
     s.p1.strain = before.p1.strain; s.p1.wait = before.p1.wait;

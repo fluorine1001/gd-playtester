@@ -111,7 +111,7 @@ uint64_t otherwise(Player const& p, uint64_t h, int dx) {
         | (uint64_t)p.buffered << 14 | (uint64_t)p.fresh << 15 | (uint64_t)p.dashing << 16 | (uint64_t)(p.mode == Mode::Ball && p.stood) << 19 | (uint64_t)p.onSlope << 18;
     flags |= (uint64_t)p.left << 41 | (uint64_t)p.sideways << 42 | (uint64_t)p.noHold << 43;
     if (p.mode == Mode::Robot && p.rising)
-        flags |= (uint64_t)p.robotReleased << 17 | (uint64_t)(p.robotReleased ? 0 : p.robotTime * 40) << 20;
+        flags |= (uint64_t)p.robotReleased << 17 | (uint64_t)(p.robotReleased ? 0 : p.robotTime) << 20;
     h = mix(h, flags);
     h = mix(h, (uint64_t)(int64_t)p.floor * 4096 + (p.grounded && !wave ? p.surface : 0));
     uint32_t recent = 0; // order does not matter

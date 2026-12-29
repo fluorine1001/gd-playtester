@@ -27,6 +27,7 @@ static Route walked(std::vector<Sign> const& signs, float length, double seconds
 static const ZoneEdit::Keys kShift{true, false, false};
 
 int main() {
+    for (auto& of : Player::sizes) of = {15, 9}; // any will do, nobody moves here
     { // straight on: portals, the nearer of two above one another, percentages by length and by time
         auto fast = sign(Kind::Speed, 600, 105); fast.what.speed = 3;
         auto r = walked({fast, sign(Kind::Ship, 900, 105), sign(Kind::Wave, 900, 330), sign(Kind::SizeMini, 900, 105), sign(Kind::GravityUp, 1500, 105)}, 3000);

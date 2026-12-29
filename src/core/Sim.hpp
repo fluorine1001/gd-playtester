@@ -184,6 +184,7 @@ public:
         }
     }
     // Whether the object with this uid is still beside a player at x.
+    int surfaceOf(int uid, bool sideways) const; // the platform an object belongs to, 0 for the ground
     bool beside(int uid, float x, int tick, Activations const& acts, bool sideways) const;
     // Mirrored at the diagonal: what was up is now to the right.
     static Object turned(Object o);
@@ -232,7 +233,7 @@ struct Player {
     float floor = kGroundY, ceil = 1e9f;
     float slopeVy = 0;             // velocity given by the slope being ridden
     float dash = 0;                // dy per dx while dashing
-    float robotTime = 0;
+    float robotTime = 0;           // for how many steps a robot has been going up
     std::array<int, 6> used{};     // most recently activated objects
     int surface = 0;               // surface stood on (0 = ground)
     Mode mode = Mode::Cube;
@@ -259,7 +260,10 @@ struct Player {
     float worldY() const { return sideways ? x : y; }
     float ahead() const { return left ? -1.f : 1.f; }
 
-    float half() const { return mode == Mode::Wave ? (mini ? 3.f : 5.f) : mode == Mode::Spider ? (mini ? 8.1f : 13.5f) : (mini ? 9.f : 15.f); }
+    // Half the side of the player's hitbox. Read from the game once, before anything is searched; 0 until then.
+    using Sizes = std::array<std::array<float, 2>, 8>; // by mode, normal and mini
+    static inline Sizes sizes{};
+    float half() const { return sizes[(int)mode & 7][mini]; }
     float dir() const { return flipped ? -1.f : 1.f; }
 };
 

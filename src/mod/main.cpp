@@ -213,6 +213,10 @@ class $modify(PlaytesterPlayer, PlayerObject) {
         PlayerObject::ringJump(ring, skipCheck);
         --Physics::touching;
     }
+    void hitGround(GameObject* object, bool notFlipped) {
+        if (Physics::active) Physics::active->landed(object, this);
+        PlayerObject::hitGround(object, notFlipped);
+    }
     void incrementJumps() { if (!Physics::active) PlayerObject::incrementJumps(); }
     void spawnCircle() { if (!Physics::active) PlayerObject::spawnCircle(); }
     void spawnPortalCircle(ccColor3B color, float radius) { if (!Physics::active) PlayerObject::spawnPortalCircle(color, radius); }

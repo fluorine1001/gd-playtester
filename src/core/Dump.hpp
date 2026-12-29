@@ -15,7 +15,7 @@ struct Dump {
     std::string game;                 // game version
     float from = 0, to = 0;           // percent
     World world;
-    Speeds speeds;
+    Speeds speeds; Player::Sizes sizes{};
     Section section;
     int clickCost = 0;
     std::vector<Flown> flown;         // a play as the game ran it, if there is one

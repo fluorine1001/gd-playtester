@@ -114,6 +114,7 @@ protected:
     // What the game shows after a step.
     struct Seen {
         Player p1, p2; bool dual = false, dead = false; int killer = 0;
+        std::array<int, 2> stood{-1, -1};                  // what each player has landed on in this step: 0 the ground, -1 nothing new
         std::array<Event, 8> events; int count = 0;        // as in StepInfo; a jump is an event, too
         void add(EventKind k, int id) { if (count < (int)events.size()) events[count++] = {k, id}; }
     };
@@ -129,7 +130,6 @@ protected:
 
 private:
     struct Work { Try* tries; size_t count, next = 0, over = 0; int stage = 0, step = 0; bool held = false; After const* after; std::vector<char> ended; std::atomic<bool> done{false}; };
-    int under(Player const& p, int tick, Activations const& acts) const;
     void single(State& s, bool button, int tick, bool keep, StepInfo& info);
     bool piece(Work& w);                                   // does a little of it; true when it is done
     Simulator m_like;                                      // the level, for what to call things; it takes no steps

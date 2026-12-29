@@ -1370,6 +1370,27 @@ void Physics::showMode(PlayerObject* p, gdp::Mode mode, bool mini) {
     if ((p->m_vehicleSize != 1.f) != mini) p->togglePlayerScale(mini, true);
 }
 
+// The game's own player is turned into every mode and size and asked for its hitbox. It is as before afterwards.
+void play::askSizes(PlayLayer* layer) {
+    auto& all = gdp::Player::sizes;
+    if (all[0][0] > 0) return;
+    auto p = layer->m_player1;
+    auto held = p->m_holdingButtons.find(1);
+    std::vector<uint64_t> before; Flight::Extra extra;
+    readBlock(layer, before, held != p->m_holdingButtons.end() && held->second); readExtra(layer, extra);
+    const auto mode = modeNow(p); const bool mini = p->m_vehicleSize != 1.f, visible = p->isVisible();
+    const bool performance = std::exchange(GameManager::get()->m_performanceMode, true);
+    for (int m = 0; m < (int)all.size(); ++m) for (bool tiny : {false, true}) {
+        Physics::showMode(p, (gdp::Mode)m, tiny);
+        p->m_isObjectRectDirty = true;
+        all[m][tiny] = p->getObjectRect().size.width / 2;
+    }
+    Physics::showMode(p, mode, mini);
+    GameManager::get()->m_performanceMode = performance;
+    writeBlock(layer, before); writeExtra(layer, extra); play::keep(layer);
+    p->setVisible(visible); p->m_isObjectRectDirty = p->m_isOrientedBoxDirty = true;
+}
+
 void Physics::load(Flight const& flight) {
     unpack(flight, common(), m_block);
     writeBlock(m_layer, m_block);

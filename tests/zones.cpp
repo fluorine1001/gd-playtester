@@ -20,6 +20,7 @@ static bool hits(World const& w, Player const& p, int tick = 1) {
 }
 
 int main() {
+    for (auto& of : Player::sizes) of = {15, 9}; // any will do, nobody moves here
     std::mt19937 rng(1);
     auto real = [&](float a, float b) { return std::uniform_real_distribution<float>(a, b)(rng); };
 

@@ -70,6 +70,7 @@ void writeBlock(GJBaseGameLayer* layer, std::vector<uint64_t> const& block);
 std::array<uint64_t, 3> cores(std::vector<uint64_t> const& block);   // hashes of the members that decide how the play goes on: all, and without the place
 void readExtra(GJBaseGameLayer* layer, Flight::Extra& e);            // what is touched; not what has been used up
 void writeExtra(GJBaseGameLayer* layer, Flight::Extra const& e);
+void askSizes(PlayLayer* layer);                                      // the hitbox of every mode, once: see gdp::Player::sizes
 void keep(GJBaseGameLayer* layer);                                   // objects the players point to stay, however the game counts them
 void bucket(GJBaseGameLayer* layer, GameObject* object, int column, int row); // the square of the level it is looked for in
 inline bool usable(GameObject* o) { using enum GameObjectClassType; return o->m_classType == Effect || o->m_classType == Animated || o->m_classType == Enhanced; }
@@ -269,6 +270,8 @@ public:
     static inline std::unordered_map<GameObject*, float> joins;      // up to where a block that a player has snapped to still counts for the next one
     static inline std::vector<std::pair<float, float>> leaps; // between which x something can take a player to another place at once
     void died(GameObject* killer) { if (!m_dead) { m_dead = true; m_killer = killer ? killer->m_uniqueID : 0; } }
+    void landed(GameObject* object, PlayerObject* player) { if (m_seen) m_seen->stood[player == m_layer->m_player2] = object ? object->m_uniqueID : 0; }
+    static void showMode(PlayerObject* p, gdp::Mode mode, bool mini);
     void used(EnhancedGameObject* object, PlayerObject* player);
     void broke(GameObject* object);
     void influenced(int uid) { m_influences.push_back(uid * 2 + m_second); } // the player has set something off
@@ -310,7 +313,6 @@ private:
     bool waits(float x) const;                                       // whether the button does something to the level
     std::vector<std::string> compare(Flight const& real, std::map<std::string, int>& others);
     void press(bool down);
-    void showMode(PlayerObject* p, gdp::Mode mode, bool mini);
     Recording::Step const& at(int tick) const { return m_level->at(tick); }
     std::vector<uint64_t> const& common() const { return m_plain->shared->common; }
 

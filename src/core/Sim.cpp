@@ -304,8 +304,13 @@ void Simulator::step(State& s, bool button, int tick, StepInfo* out) const {
     info = {};
     if (s.dead()) return;
     if (!press(s, button, tick)) { s.p1.dead = true; return; }
-    if (!game || !s.shot) { s.p1.dead = true; lost = true; return; }
+    if (!game || !s.shot || s.p1.half() <= 0) { s.p1.dead = true; lost = true; return; }
     game->step(s, button, tick, info);
+}
+
+int World::surfaceOf(int uid, bool sideways) const {
+    const auto it = std::lower_bound(byUid.begin(), byUid.end(), std::pair{uid, 0});
+    return it == byUid.end() || it->first != uid ? uid : sideways ? objects[it->second].surfaceSide : objects[it->second].surface;
 }
 
 int Simulator::forbidden(State const& s, int tick) const {

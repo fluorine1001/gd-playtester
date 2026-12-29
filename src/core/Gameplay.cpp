@@ -311,24 +311,16 @@ std::vector<Sample> controlOf(std::vector<Press> const& presses, std::vector<Sta
 
 // Chance to have taken in the view ahead * to have found the icon again after a change, shared
 // between two icons as far as they move on their own.
-// The object that ended a play and the point of it that was met.
-Target metBy(State const& dead, int tick, Section const& section, Simulator const& sim, Sight const& sight) {
+// The object that ended a play, which the game names, and the point of it that was met. Nothing to look at if it was the limits
+// of the play area, or an area drawn by the user.
+Target metBy(State const& dead, int killer, int tick, Section const& section, Simulator const& sim, Sight const& sight) {
     Player const& p = dead.p1.dead ? dead.p1 : dead.p2;
-    Target met; float least = 1e9f;
-    sim.world->nearby(p.x, 40, section.startTick + tick, dead.acts, p.sideways, [&](Object const& b) {
-        const bool area = b.kind == Kind::Forbidden; // drawn by the user, nothing that could be seen in the level
-        const bool hazard = area || b.kind == Kind::Hazard || b.kind == Kind::AnimatedHazard || (b.kind == Kind::Slope && b.slopeHazard);
-        if (!hazard && b.kind != Kind::Solid && b.kind != Kind::Breakable && b.kind != Kind::Slope) return;
-        // Hazards kill at a touch, solids once the middle of the icon is inside.
-        const float half = hazard ? p.half() : 4.5f, w = b.radius > 0 ? b.radius : area && b.oriented ? (b.w * std::fabs(std::cos(b.angle)) + b.h * std::fabs(std::sin(b.angle))) / 2 : b.w / 2, h = b.radius > 0 ? b.radius : area && b.oriented ? (b.w * std::fabs(std::sin(b.angle)) + b.h * std::fabs(std::cos(b.angle))) / 2 : b.h / 2;
-        const float gap = std::hypot(std::max(0.f, std::fabs(b.x - p.x) - w - half), std::max(0.f, std::fabs(b.y - p.y) - h - half))
-                        + 0.001f * std::hypot(b.x - p.x, b.y - p.y);
-        if (gap >= least) return;
-        least = gap;
-        const float x = std::clamp(p.x, b.x - w, b.x + w), y = std::clamp(p.y, b.y - h, b.y + h);
-        met = {area ? -1 : sight.indexOf(b.uid), p.sideways ? y : x, p.sideways ? x : y, tick};
-    });
-    return met;
+    const int index = killer ? sight.indexOf(killer) : -1;
+    if (index < 0 || sim.world->objects[index].kind == Kind::Forbidden) return {};
+    Object b = sim.world->objects[index];
+    sim.world->place(index, section.startTick + tick, dead.acts, b);
+    const float w = b.radius > 0 ? b.radius : b.w / 2, h = b.radius > 0 ? b.radius : b.h / 2;
+    return {index, std::clamp(p.worldX(), b.x - w, b.x + w), std::clamp(p.worldY(), b.y - h, b.y + h), tick};
 }
 
 // For how long the player has seen what input `k` depends on, at the last moment at which it can still
@@ -350,7 +342,7 @@ double sightOf(size_t k, std::vector<InputTiming const*> const& inputs, std::vec
             for (; later < inputs.size() && inputs[later]->tick <= t; ++later) weight *= 1 - effects[later];
             const bool button = t < at ? !in.press : t < in.tick ? in.press : g.path[t + 1].button;
             StepInfo info; sim.step(s, button, section.startTick + t, &info);
-            if (s.dead()) { needs(metBy(s, t + 1, section, sim, sight), s.acts, weight); return; }
+            if (s.dead()) { needs(metBy(s, info.killer, t + 1, section, sim, sight), s.acts, weight); return; }
             for (int e = 0; e < info.count; ++e) if (info.events[e].kind == EventKind::Jump || info.events[e].kind == EventKind::Flip || info.events[e].kind == EventKind::SpiderJump) ++moves;
             if (moves > (in.press ? 1 : 0)) return; // the button did something else: another decision
         }

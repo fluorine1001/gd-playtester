@@ -96,6 +96,7 @@ struct Manner {
     std::vector<Range> at; std::vector<Tired> tired; // `tired`: only for one way
     std::vector<Piece> pieces[2];
     bool clicks = false;             // the button is not down yet
+    std::shared_ptr<Game::Words const> over; int met = 0; // what else those taken for the same with it had, see Search::twin; and how many there were
     int id = 0; bool ready = false;  // its place in the layer; `ready`: put together for this step
 };
 
@@ -333,6 +334,113 @@ class Search {
         return it->second;
     }
     std::vector<Manner> m_now, m_next; std::unordered_map<uint64_t, int> m_known;
+
+    // ---- whether plays taken for the same are the same -------------------------------------------------------
+    //
+    // Which of all the game keeps about a player decides how a play goes on is not known for sure, and what is missing in the keys
+    // would only show where a level makes use of it. So nothing is taken for granted. When two plays become one manner, what they differ in is kept
+    // with it for as long as no step writes over it. Whenever something new happens to such a manner, the game takes the step a second time, with those
+    // values put in. If that goes otherwise, it is found out which of them it was; from then on it tells plays apart, and the search
+    // begins anew. How often it is tried for the same thing doubles each time, so in the long run it costs next to nothing.
+    using Over = std::shared_ptr<Game::Words const>;
+    struct Twin { State from, to; bool button, lined; uint64_t key; Over over; };
+    std::vector<Twin> m_twins; std::unordered_set<uint64_t> m_shown; std::unordered_map<uint64_t, int> m_shows;
+    static bool same(State const& a, State const& b) {
+        if (a.dead() || b.dead()) return a.dead() == b.dead();
+        auto one = [](Player const& p, Player const& q) {
+            return bits(p.x) == bits(q.x) && bits(p.y) == bits(q.y) && p.vy == q.vy && p.mode == q.mode && p.speed == q.speed && p.mini == q.mini && p.flipped == q.flipped && p.grounded == q.grounded
+                && p.left == q.left && p.sideways == q.sideways && p.dashing == q.dashing && p.onSlope == q.onSlope && bits(p.floor) == bits(q.floor) && bits(p.ceil) == bits(q.ceil);
+        };
+        return a.dual == b.dual && one(a.p1, b.p1) && (!a.dual || one(a.p2, b.p2));
+    }
+    uint64_t keyOfEnd(State const& s, bool lined, int tick) const { return s.dead() ? 0 : lined || !plain(s) ? kindOf(s, tick) : keyOf(s, tick); }
+    // What `m` was joined with and still has after this step. If what happens in it is new for any of that, it is tried.
+    Over goesOn(Manner const& m, float y, Shot const& before, State const& s, bool button, StepInfo const& info, uint64_t key) {
+        if (!m.over) return {};
+        uint64_t h = (uint64_t)m.state.p1.mode | (uint64_t)button << 4 | (uint64_t)m.state.p1.button << 5 | (uint64_t)m.state.p1.grounded << 6 | (uint64_t)m.state.p1.onSlope << 7 | (uint64_t)m.state.p1.mini << 8
+            | (uint64_t)m.state.p1.flipped << 9 | (uint64_t)m.state.dual << 10 | (uint64_t)s.dead() << 11;
+        if (!s.dead()) h |= (uint64_t)s.p1.mode << 12 | (uint64_t)s.p1.grounded << 16 | (uint64_t)s.p1.onSlope << 17 | (uint64_t)s.p1.mini << 18 | (uint64_t)s.p1.flipped << 19 | (uint64_t)s.dual << 20 | (uint64_t)s.p1.dashing << 21
+            | (uint64_t)s.p1.speed << 22 | (uint64_t)(bits(s.p1.floor) != bits(m.state.p1.floor)) << 26;
+        for (int k = 0; k < info.count; ++k) h = mix(h, (uint64_t)info.events[k].kind << 1 | (uint64_t)(info.events[k].id < 0));
+        if (m_shown.insert(mix(h, (uint64_t)(uintptr_t)m.over.get())).second) {
+            bool wanted = false;
+            for (auto const& [w, v] : *m.over) wanted |= std::has_single_bit((unsigned)++m_shows[mix(h, (uint64_t)w)]);
+            if (wanted) { State from = m.state; if (m.lined) put(from, m.line.to(y)); else from.p1.y = y; from.shot = std::const_pointer_cast<Shot>(before.shared_from_this()); m_twins.push_back({std::move(from), s, button, m.lined || !plain(s), key, m.over}); }
+        }
+        if (s.dead()) return {};
+        Game::Words left = *m.over; m_sim.game->kept(before, *s.shot, left);
+        return left.size() == m.over->size() ? m.over : left.empty() ? Over{} : std::make_shared<Game::Words const>(std::move(left));
+    }
+    // One more that is taken for the same as `m`, or the first one.
+    void joins(Manner& m, bool fresh, ShotPtr const& shot, float y, Over const& over) {
+        constexpr size_t kMostWords = 96;
+        if (fresh) { m.over = over; m.met = 0; return; }
+        if (++m.met > 3 && !std::has_single_bit((unsigned)m.met)) return;
+        const ShotPtr mine = m.state.shot ? m.state.shot : shotOf(m, y);
+        if (!mine || !shot || mine == shot) return;
+        Game::Words more; m_sim.game->differs(*mine, *shot, more);
+        if (over) for (auto const& o : *over) more.push_back(o);
+        if (m.over) std::erase_if(more, [&](auto const& o) { return std::any_of(m.over->begin(), m.over->end(), [&](auto const& p) { return p.first == o.first; }); });
+        std::stable_sort(more.begin(), more.end(), [](auto const& a, auto const& b) { return a.first < b.first; });
+        more.erase(std::unique(more.begin(), more.end(), [](auto const& a, auto const& b) { return a.first == b.first; }), more.end());
+        if (more.empty() || (m.over && m.over->size() >= kMostWords)) return;
+        if (m.over) more.insert(more.end(), m.over->begin(), m.over->end());
+        m.over = std::make_shared<Game::Words const>(std::move(more));
+    }
+    // How a play goes on with some of these values put in, for `steps` steps with the button like that, and later the other way.
+    std::vector<State> flown(Twin const& t, std::span<std::pair<int, uint64_t> const> words, int tick, int steps, int change) {
+        std::vector<State> out; State s = t.from;
+        if (!words.empty()) s.shot = m_sim.game->overlaid(*s.shot, words.data(), words.size());
+        if (!s.shot) return out;
+        bool button = t.button;
+        for (int k = 0; k < steps && !stopped();) {
+            const int n = k < change ? std::min(steps, change) - k : steps - k;
+            Game::Try one{&s, button, tick + k, n, false};
+            m_sim.game->fly(&one, 1, [&](size_t, int, StepInfo const&) { State now = s; now.shot.reset(); out.push_back(std::move(now)); return true; });
+            if (s.dead()) break;
+            k += n; button = !button;
+        }
+        return out;
+    }
+    static bool same(std::vector<State> const& a, std::vector<State> const& b) { return a.size() == b.size() && std::equal(a.begin(), a.end(), b.begin(), [](State const& p, State const& q) { return same(p, q); }); }
+    // False if something has been learned from it.
+    bool twins(int tick) {
+        constexpr int kLong = 48;
+        for (Twin const& t : m_twins) {
+            if (stopped()) return false;
+            ++r.twins;
+            State s = t.from; s.shot = m_sim.game->overlaid(*s.shot, t.over->data(), t.over->size());
+            if (!s.shot) continue;
+            Game::Try one{&s, t.button, tick, 1, true};
+            m_sim.game->fly(&one, 1, [](size_t, int, StepInfo const&) { return true; });
+            if (stopped()) return false;
+            int steps = 1, change = 1;
+            if (same(s, t.to)) {
+                if (keyOfEnd(s, t.lined, tick + 1) == t.key) continue;
+                // It has another name now, as what it has kept counts from here on. That may be more careful than it has to be.
+                bool alike = true;
+                if ((t.to.p1.x - m_sec.endX) * t.to.p1.ahead() < -kLong * 4)
+                    for (int c : {kLong, 1, 12}) { if (!same(flown(t, *t.over, tick, kLong, c), flown(t, {}, tick, kLong, c))) { steps = kLong; change = c; alike = false; break; } }
+                if (alike) { ++r.renamed; continue; }
+            }
+            const auto right = flown(t, {}, tick, steps, change);
+            auto differs = [&](std::span<std::pair<int, uint64_t> const> words) { return !same(flown(t, words, tick, steps, change), right); };
+            const std::span<std::pair<int, uint64_t> const> all(*t.over);
+            std::vector<int> found;
+            for (size_t i = 0; i < all.size(); ++i) if (differs(all.subspan(i, 1))) found.push_back(all[i].first);
+            if (found.empty() && differs(all)) { // only together: the one that makes the difference when they are put in one after the other
+                size_t lo = 0, hi = all.size();
+                while (hi - lo > 1) { const size_t mid = (lo + hi) / 2; (differs(all.first(mid)) ? hi : lo) = mid; }
+                found.push_back(all[hi - 1].first);
+            }
+            if (stopped()) return false;
+            bool fresh = false;
+            for (int w : found) if (m_sim.game->tell(w)) { fresh = true; r.learned.push_back(m_sim.game->called(w)); }
+            if (fresh) { r.why = "more tells plays apart than was known"; r.again = true; return false; }
+            ++r.puzzling; // the same step has ended in two ways
+        }
+        return true;
+    }
     Regions r;
 
     // Steps of the game that hold for every place where nothing can be touched.
@@ -361,6 +469,7 @@ class Search {
     std::unordered_map<uint64_t, float> m_goes; float m_ahead = 0; // where they are after this step; how far the last one went
     float goes(Manner const& m, bool button) const { const auto it = m_goes.find(along(m.state, button)); return it != m_goes.end() ? it->second : m.state.p1.x + m_ahead; }
     struct End { float y; State state; int to; };
+    std::vector<Over> m_heldOver;
     std::vector<State> m_held; std::unordered_map<uint64_t, int> m_kinds; // of this step, for lines
     struct Job { int from; bool button; Range at; std::vector<Sample> samples, more; int touch = 2; uint64_t key = 0, shape = 0; bool done = false; std::vector<End> ends; float by = 0;
         float moves = 0; bool sure = false; // how far it goes, see `aim`
@@ -457,8 +566,9 @@ class Search {
         const uint64_t key = keyOf(s, loose, behind, s.shot->course(tick));
         return settle(std::move(s), loose, behind, key, tick);
     }
-    int settle(State&& s, uint64_t loose, uint64_t behind, uint64_t key, int tick) {
+    int settle(State&& s, uint64_t loose, uint64_t behind, uint64_t key, int tick, bool* first = nullptr) {
         const auto [at, fresh] = place(key, tick);
+        if (first) *first = fresh;
         if (fresh) { auto& m = m_next[at]; m.clicks = !s.p1.button; m.loose = loose; m.behind = behind; m.stance = s.shot->stance(); m.origin = s.shot; m.state = std::move(s); }
         return at;
     }
@@ -477,8 +587,8 @@ class Search {
             auto& m = m_next[at];
             m.clicks = !s.p1.button; m.loose = part.loose; m.behind = behind; m.stance = part.stance; m.origin = from.origin; m.example = part.after; m.now = first.after;
             m.since = button == from.state.p1.button ? from.since : std::make_shared<Game::Trail const>(tick, button, from.since);
-            s.shot.reset(); m.state = std::move(s);
-        }
+            s.shot.reset(); m.state = std::move(s); m.over = from.over; m.met = 0;
+        } else if (!m_next[at].over) m_next[at].over = from.over;
         return at;
     }
     // This manner at a height, for the game.
@@ -535,12 +645,13 @@ class Search {
                 ++r.asked;
                 Ask& a = m_asks[first + k]; State& s = w.state;
                 a.info = infoOf(w.info); a.at = s.p1.y;
+                const Over over = goesOn(m_now[a.from], a.y, *w.from, s, a.button, w.info, s.dead() ? 0 : w.key);
                 if (s.dead()) continue;
                 m_goes[along(m_now[a.from].state, a.button)] = s.p1.x; m_ahead = s.p1.x - m_now[a.from].state.p1.x;
                 s.p1.strain = s.p1.wait = 0;
                 if (m_now[a.from].lined || !plain(s)) {
                     a.to = kLoose + m_kinds.try_emplace(w.key, (int)m_kinds.size()).first->second;
-                    a.held = (int)m_held.size(); m_held.push_back(std::move(s));
+                    a.held = (int)m_held.size(); m_held.push_back(std::move(s)); m_heldOver.push_back(over);
                     continue;
                 }
                 if (a.job && a.job->key) {
@@ -551,7 +662,8 @@ class Search {
                     }
                     if (!m_table.contains(a.job->key)) a.job->ends.push_back({a.y, s, kDead});
                 }
-                a.to = settle(std::move(s), w.loose, w.behind, w.key, tick + 1);
+                { const ShotPtr shot = s.shot; const float y = s.p1.y; bool fresh;
+                a.to = settle(std::move(s), w.loose, w.behind, w.key, tick + 1, &fresh); joins(m_next[a.to], fresh, shot, y, over); }
                 if (a.job && !a.job->ends.empty() && a.job->ends.back().y == a.y) a.job->ends.back().to = a.to;
             }
         }
@@ -613,7 +725,9 @@ class Search {
         if (fixed) moves = s.dual ? 5 : 1;
         const int lead = std::countr_zero((unsigned)moves);
         const float from = placesOf(s)[lead], to = placesOf(m_held[b.held])[lead];
+        const ShotPtr shot = s.shot; const size_t known = m_next.size();
         const int next = plain(s) && moves == 1 ? settle(std::move(s), tick + 1) : settle(s, moves, tick + 1);
+        if (auto& m = m_next[next]; m.lined) { if ((size_t)next >= known || !m.met) { m.over = m_heldOver[a.held]; m.met = 1; } else joins(m, false, shot, from, m_heldOver[a.held]); } else if (!m.over) m.over = m_heldOver[a.held];
         return {a.y, b.y, fixed ? (from + to) / 2 : (float)(((double)from - a.y + to - b.y) / 2), next, a.info, fixed};
     }
 
@@ -629,7 +743,7 @@ class Search {
         std::vector<Job> jobs; std::vector<Zone> parts;
         forget();
         if (m_moved.size() > 200'000) m_moved.clear();
-        m_first.clear(); m_goes.clear(); m_held.clear(); m_kinds.clear();
+        m_first.clear(); m_goes.clear(); m_held.clear(); m_heldOver.clear(); m_kinds.clear(); m_twins.clear(); m_shown.clear();
         // Of each group that moves on alike, one is asked first; it answers for the time and the way along the level.
         for (int i = 0; i < (int)m_now.size(); ++i) {
             Manner& m = m_now[i];
@@ -715,7 +829,7 @@ class Search {
             for (size_t i = 1; i < all.size(); ++i) if (const float gap = all[i].lo - all[i - 1].hi; gap > 0 && gap < kNext) all[i].lo = all[i - 1].hi = all[i - 1].hi + gap / 2;
         }
         if (Game::study && !check(jobs, tick)) return false;
-        return true;
+        return twins(tick);
     }
     bool rested(Tired const& t) const { return m_sim.clickCost <= 0 || (t.wait == 0 && t.strain <= 2 * m_sim.clickCost); }
     // Where all of this step leads for a finger, once its pieces are known.
@@ -1374,7 +1488,7 @@ class Search {
 
     // A way with real steps: held or let go for as long as that leads into a region, and away from its edges.
     void fly() {
-        struct Stage { State s; char tried = 0; };
+        struct Stage { State s; char tried = 0; int as = -1; };      // `as`: the manner that the regions say it is
         std::vector<Stage> stages; stages.push_back({m_sec.start}); std::vector<char> buttons;
         std::unordered_set<uint64_t> lost;                            // from here there is none
         auto here = [&](State const& s) {
@@ -1410,7 +1524,11 @@ class Search {
                     if (close) all.push_back({i, u});
                 }
             }
-            float best[2] = {-1, -1};
+            if (at.as >= 0 && std::none_of(all.begin(), all.end(), [&](auto const& o) { return (int)o.first == at.as; })) {
+                auto const* l = layer.lines(at.as);
+                all.push_back({(size_t)at.as, l ? placesOf(at.s)[l->line.lead()] : at.s.p1.y});
+            }
+            float best[2] = {-1, -1}; int leads[2] = {-1, -1};
             auto look = [&](size_t i, float y) {
                 for (int b = 0; b < 2; ++b) {
                     if (at.tried >> b & 1) continue;
@@ -1421,7 +1539,7 @@ class Search {
                         if (y < p.lo - off || y > p.hi + off) continue;
                         if (p.to == kDead) continue;
                         const auto [good, room] = inside(m_layers[t + 1].winsOf(p.to), p.at(y), s.p1, off);
-                        if (good) best[b] = std::max(best[b], std::max(room, 0.f));
+                        if (good && std::max(room, 0.f) > best[b]) { best[b] = std::max(room, 0.f); leads[b] = p.to; }
                     }
                 }
             };
@@ -1451,7 +1569,7 @@ class Search {
                 if (most) { for (auto& g : stages) r.path.push_back(std::move(g.s)); r.path.push_back(std::move(s)); }
                 return;
             }
-            stages.push_back({std::move(s)});
+            stages.push_back({std::move(s), 0, leads[b]});
         }
     }
 
@@ -1742,11 +1860,17 @@ Regions regions(Simulator const& sim, Section const& section, float further, std
     // what was expected. Then the search goes on from the real one: from where that happened, or earlier if there is no way from there.
     std::vector<State> path; std::vector<char> buttons; int back = 0, last = 0, resumed = 0;
     const bool bounded = most < 0; most = std::max(most, 0);
+    std::vector<std::string> learned; int anew = 0; long long twins = 0, renamed = 0, puzzling = 0;
     for (;;) {
         Section part = section;
         if (!path.empty()) { part.start = path.back(); part.startTick += (int)buttons.size(); }
         auto r = std::make_unique<Search>(sim, part, further, cancel, progress)->begin(most, bounded, live, (int)buttons.size());
         r.resumed = resumed;
+        learned.insert(learned.end(), r.learned.begin(), r.learned.end()); twins += r.twins; renamed += r.renamed; puzzling += r.puzzling;
+        r.learned = learned; r.anew = anew; r.twins = twins; r.renamed = renamed; r.puzzling = puzzling;
+        if (r.again && !(cancel && *cancel)) { // plays have been taken for the same that are not, so all of it is void
+            ++anew; path.clear(); buttons.clear(); back = last = 0; continue;
+        }
         if (most && r.through && !r.buttons.empty()) { // flown step by step, so nothing that was assumed matters any more
             r.buttons.insert(r.buttons.begin(), buttons.begin(), buttons.end());
             if (!path.empty()) r.path.insert(r.path.begin(), path.begin(), path.end() - 1);
@@ -1790,6 +1914,11 @@ std::string Regions::text() const {
     std::string where;
     for (size_t i = 0; i < spent.size(); ++i) if (spent[i].first) { std::snprintf(part, sizeof part, "%s %lld/%lld", kinds[i], spent[i].second, spent[i].first); where += (where.empty() ? " (" : ", ") + std::string(part); }
     if (!where.empty()) out.insert(out.rfind("; manners"), "; steps/ranges" + where + "), one step enough for " + std::to_string(held) + " of " + std::to_string(tried) + "; told by two others " + std::to_string(told) + " with " + std::to_string(toldAsked) + " steps, " + std::to_string(untold) + " not so" + (unseen ? "; died in the open " + std::to_string(unseen) : "") + (turned ? "; turned otherwise in " + std::to_string(turned) + " steps of the way" : ""));
+    if (twins) { // what has been taken for the same, tried in the game
+        std::string more = "; plays taken for the same tried again " + std::to_string(twins) + " times, " + std::to_string(puzzling) + " of them otherwise without a reason, " + std::to_string(renamed) + " only named otherwise, begun anew " + std::to_string(anew) + " times";
+        for (auto const& n : learned) more += (&n == &learned[0] ? ": " : ", ") + n;
+        out.insert(out.rfind("; manners"), more);
+    }
     if (broken) out.insert(out.rfind("; manners"), "; the end did not lead back to the start " + std::to_string(broken) + " times, last at step " + std::to_string(brokeAt));
     if (resumed) out.insert(out.rfind("; manners"), "; went on from the real play " + std::to_string(resumed) + " times");
     out.insert(out.rfind("; manners"), "; at most " + std::to_string(table) + " known and " + std::to_string(waited) + " waiting");

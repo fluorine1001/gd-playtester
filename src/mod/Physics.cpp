@@ -174,6 +174,9 @@ void play::writeBlock(GJBaseGameLayer* layer, std::vector<uint64_t> const& block
     scatter<kOwn>(&layer->m_gameState, block.data() + 2 * l.playerWords);
 }
 
+#define NAME(name) NAME_(name)
+#define NAME_(name) #name
+
 // How many steps something still lasts. They go on counting below zero, where nothing hangs on them any more.
 static bool counter(std::string_view name) {
     static const std::set<std::string_view> all = {"m_reverseRelated", "m_stateBoostX", "m_stateBoostY", "m_stateFlipGravity", "m_stateForce", "m_stateScale", "m_stateOnGround", "m_stateNoStickX", "m_stateNoStickY"};
@@ -193,6 +196,28 @@ static bool deciding(std::string_view name) {
         "m_portalY", "m_lastModeHeight", "m_isFreeMode", "m_isDualMode", "m_unlinkDualGravity", "m_gravityRelated"};
     return all.contains(name);
 }
+
+// Words of the block, without where the player is and how it is turned.
+static std::vector<uint64_t> const& compared() {
+    static const auto all = [] {
+        auto const& l = layout();
+        std::vector<uint64_t> out(kWords, ~0ull);
+        auto leave = [&](int from, int size) { for (int i = from; i < from + size; ++i) out[i / 8] &= ~(0xFFull << (i % 8 * 8)); };
+        for (int k = 0; k < 2; ++k) {
+            const int at = 8 * k * l.playerWords;
+            leave(at, (int)offsetof(Nodes, scaleX));
+            for (auto const& f : l.player) {
+                const std::string_view n = f.name;
+                if (n.find("osition") != n.npos || n.find("otation") != n.npos || n == NAME(LAST_POSITION) || n == NAME(LAST_ROTATION)) leave(at + f.at, f.size);
+            }
+        }
+        return out;
+    }();
+    return all;
+}
+// Those that have turned out to change how a play goes on, although nobody had said so. Lists that are no longer in use stay, as someone may still read them.
+static std::atomic<std::vector<int> const*> s_told{nullptr};
+static std::vector<int> const& told() { static const std::vector<int> none; auto const l = s_told.load(); return l ? *l : none; }
 
 std::array<uint64_t, 3> play::cores(std::vector<uint64_t> const& block) {
     // The ones of slopes and dashes keep their last values for ever and only count during one.
@@ -227,6 +252,7 @@ std::array<uint64_t, 3> play::cores(std::vector<uint64_t> const& block) {
     };
     auto const base = (char const*)(block.data() + 2 * l.playerWords);
     add(base, own);
+    for (int w : told()) { const uint64_t v = block[w] & compared()[w]; mix(h, v); mix(e, v); mix(q, v); }
     // The portal it has flown into decides where the floor and the ceiling are, and also from which moment on. Plays that walk leave the
     // camera there, which counts for nothing.
     static const int middle = [&] { for (auto const& f : l.own) if (std::string_view(f.name) == "m_unkInt14" || std::string_view(f.name) == "m_flyCameraTargetY") return f.at; return -1; }();
@@ -541,7 +567,47 @@ bool Physics::usual(gdp::State const& before, gdp::State const& after, int) cons
     unpack(f, common(), a); unpack(g, common(), b);
     static const std::vector<Field> own = [] { std::vector<Field> out; for (auto const& f : layout().own) if (deciding(f.name)) out.push_back(f); return out; }(); // the others are taken from whoever is as far along
     auto const p = (char const*)(a.data() + 2 * layout().playerWords), q = (char const*)(b.data() + 2 * layout().playerWords);
+    if (std::any_of(told().begin(), told().end(), [&](int w) { return w >= layout().playerWords && (a[w] ^ b[w]) & compared()[w]; })) return false;
     return std::all_of(own.begin(), own.end(), [&](Field const& f) { return !std::memcmp(p + f.at, q + f.at, f.size); });
+}
+
+void Physics::differs(gdp::Shot const& a, gdp::Shot const& b, Words& out) const {
+    static thread_local std::vector<uint64_t> one, two;
+    unpack(static_cast<Flight const&>(a), common(), one); unpack(static_cast<Flight const&>(b), common(), two);
+    auto const& mask = compared(); out.clear();
+    for (int w = 0; w < kWords; ++w) if ((one[w] ^ two[w]) & mask[w]) out.push_back({w, two[w] & mask[w]});
+}
+
+void Physics::kept(gdp::Shot const& before, gdp::Shot const& after, Words& io) const {
+    static thread_local std::vector<uint64_t> one, two;
+    unpack(static_cast<Flight const&>(before), common(), one); unpack(static_cast<Flight const&>(after), common(), two);
+    auto const& mask = compared();
+    std::erase_if(io, [&](auto const& o) { const int w = o.first; return ((one[w] ^ two[w]) & mask[w]) || (two[w] & mask[w]) == o.second; });
+}
+
+gdp::ShotPtr Physics::overlaid(gdp::Shot const& s, std::pair<int, uint64_t> const* words, size_t count) const {
+    auto const& f = static_cast<Flight const&>(s);
+    std::vector<uint64_t> block; unpack(f, common(), block);
+    auto const& mask = compared();
+    for (size_t i = 0; i < count; ++i) { auto const [w, v] = words[i]; block[w] = (block[w] & ~mask[w]) | (v & mask[w]); }
+    auto shot = std::const_pointer_cast<gdp::Shot>(pack(block, common(), f.extra));
+    static_cast<Flight&>(*shot).level = f.level; static_cast<Flight&>(*shot).presses = f.presses;
+    return shot;
+}
+
+bool Physics::tell(int word) {
+    static std::mutex busy; std::lock_guard lock(busy);
+    if (std::find(told().begin(), told().end(), word) != told().end()) return false;
+    auto more = std::make_unique<std::vector<int>>(told()); more->push_back(word);
+    s_told = more.release();
+    return true;
+}
+
+std::string Physics::called(int word) const {
+    auto const& l = layout(); std::string out;
+    const bool ours = word >= 2 * l.playerWords; const int from = 8 * (ours ? word - 2 * l.playerWords : word % l.playerWords);
+    for (auto const& f : ours ? l.own : l.player) if (f.at < from + 8 && f.at + f.size > from) out += (out.empty() ? "" : "/") + std::string(f.name);
+    return (ours ? "" : word >= l.playerWords ? "second " : "") + (out.empty() ? "node" : out);
 }
 
 gdp::ShotPtr Physics::made(gdp::Shot const& origin, gdp::State const& example, gdp::State const& now, float y, Trail const* since) const {
@@ -570,6 +636,7 @@ gdp::ShotPtr Physics::made(gdp::Shot const& origin, gdp::State const& example, g
     unpack(static_cast<Flight const&>(*example.shot), common(), block); unpack(static_cast<Flight const&>(*now.shot), common(), there);
     auto const at = (char*)block.data(); auto const other = (char const*)there.data();
     Nodes n, m; std::memcpy(&n, at, sizeof n); std::memcpy(&m, other, sizeof m);
+    std::vector<uint64_t> own; for (int w : told()) own.push_back(block[w]);
     const double up = (double)y - n.y;
     n.x = m.x; n.y = y; std::memcpy(at, &n, sizeof n);
     for (auto const& p : lists.points) {
@@ -582,6 +649,7 @@ gdp::ShotPtr Physics::made(gdp::Shot const& origin, gdp::State const& example, g
     std::memcpy(at + second, other + second, second);
     for (int k = 0; k < 2; ++k) { std::memcpy(at + k * second + kSnapped, &from.snapped[k], 8); std::memcpy(at + k * second + kApart, &from.apart[k], 8); }
     for (auto const& p : lists.own) std::memcpy(at + 2 * second + p.at, other + 2 * second + p.at, p.size);
+    for (size_t i = 0; i < own.size(); ++i) { const int w = told()[i]; const uint64_t mask = compared()[w]; block[w] = (block[w] & ~mask) | (own[i] & mask); }
     auto shot = std::const_pointer_cast<gdp::Shot>(pack(block, common(), from.extra));
     auto& out = static_cast<Flight&>(*shot);
     out.level = from.level; out.presses = from.presses;

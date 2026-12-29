@@ -30,7 +30,7 @@ struct Atlas {
 };
 
 // A player as the game keeps it. What has been tried from here before is remembered.
-struct Shot {
+struct Shot : std::enable_shared_from_this<Shot> {
     virtual ~Shot();
     virtual uint64_t course(int tick) const { (void)tick; return 0; } // tells apart plays for which the level goes on differently
     // Tells apart any two that can go on differently: everything the game keeps about the play.
@@ -99,6 +99,15 @@ public:
     virtual ShotPtr made(Shot const& origin, State const& example, State const& now, float y, Trail const* since) const {
         (void)origin; (void)example; (void)now; (void)y; (void)since; return nullptr;
     }
+
+    // What plays that are taken for the same differ in, without knowing what it is for: numbered pieces of what the game keeps about a player.
+    // Where the player is and how it is turned is not among them. The search tries in the game whether they change anything (Region.cpp).
+    using Words = std::vector<std::pair<int, uint64_t>>;
+    virtual void differs(Shot const& a, Shot const& b, Words& out) const { (void)a; (void)b; out.clear(); } // as they are in `b`
+    virtual void kept(Shot const& before, Shot const& after, Words& io) const { (void)before; (void)after; io.clear(); } // what this step has not written over
+    virtual ShotPtr overlaid(Shot const& s, std::pair<int, uint64_t> const* words, size_t count) const { (void)s; (void)words; (void)count; return nullptr; }
+    virtual bool tell(int word) { (void)word; return false; }  // from now on plays that differ in it are never the same; false if that was so already
+    virtual std::string called(int word) const { return std::to_string(word); }
 
     // For the thread of the game: works until `until`, and waits for more to do as long as there is time.
     void serve(std::chrono::steady_clock::time_point until);

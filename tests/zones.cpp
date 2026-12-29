@@ -15,24 +15,8 @@ struct Level {
     }
     void wall(float x, float y0, float y1) { for (float y = y0; y <= y1; ++y) add(Kind::Solid, x, y, 30, 30); }
 };
-static Section section(float endBlock, Mode m = Mode::Cube) {
-    Section s; s.start.p1.y = 105; s.start.p1.grounded = true; s.start.p1.mode = m;
-    if (m != Mode::Cube) Simulator::corridor(s.start.p1, 240, false, false);
-    s.endX = endBlock * 30; return s;
-}
-static SearchResult search(Level l, Section const& s, std::vector<Zone> const& zones, std::vector<float> const& percent = {}) {
-    place(zones, l.w, percent); l.w.build();
-    Simulator sim(l.w); return findPlays(sim, s);
-}
-static bool hits(World const& w, Player p, int tick = 1) { // a dead stop: does the simulator see a zone here?
-    bool hit = false;
-    w.nearby(p.x, p.half() + 2, tick, {}, false, [&](Object const& o) {
-        World one; one.objects = {o}; one.build();
-        Simulator sim(one); for (float& v : sim.physics.xSpeed) v = 0;
-        State s; s.p1 = p; s.p1.floor = -1e9f; s.p1.grounded = false; s.p1.dashing = true; // keeps it from falling
-        sim.step(s, false, tick); hit |= s.dead();
-    });
-    return hit;
+static bool hits(World const& w, Player const& p, int tick = 1) {
+    State s; s.p1 = p; return Simulator(w).forbidden(s, tick) != 0;
 }
 
 int main() {
@@ -42,7 +26,7 @@ int main() {
     auto random = [&](int corners) { Ring r; for (int i = 0; i < corners; ++i) r.push_back({real(0, 150), real(100, 250)}); return r; };
     auto zoneOf = [](Rings shape) { Zone z; z.shape = std::move(shape); return z; };
 
-    // The pieces given to the simulator cover exactly the drawn shape, whatever it looks like.
+    // The pieces that are tested cover exactly the drawn shape, whatever it looks like.
     int inside = 0, total = 0, differ = 0;
     for (int k = 0; k < 400; ++k) {
         Zone z = zoneOf({random(3 + k % 7)});                                             // also crosses itself
@@ -105,33 +89,22 @@ int main() {
         Level s; s.add(Kind::Slope, 4, 0, 30, 30); s.w.objects[0].slopeUp = true;
         auto up = gap(s.w.objects, {110, 200}, 160, 90, 300); CHECK(touches(up, 125, 97, 0) && !touches(up, 145, 113, 0) && touches(up, 145, 117, 0), "slope");
     }
-    { // two ways around a block for a ship: each can be ruled out, and both
+    { // drawing again replaces what was there, without another scan
         Level l; l.wall(10, 4, 5); l.wall(11, 4, 5);
-        auto s = section(16, Mode::Ship); s.start.p1.grounded = false;
         Zone over = zoneOf(rectangle({300, 270}, {360, 400})), under = zoneOf(stroke({{310, 95}, {330, 150}, {350, 205}}, 8)); // slanted
-        auto ways = [&](SearchResult const& r) { int w = 0; for (auto& g : r.groups) for (auto& p : g.path) if (std::fabs(p.x - 330) < 2) w |= p.y > 240 ? 1 : 2; return w; };
-        CHECK(ways(search(l, s, {})) == 3, "both ways");
-        CHECK(ways(search(l, s, {over})) == 2, "only below"); CHECK(ways(search(l, s, {under})) == 1, "only above");
-        auto none = search(l, s, {over, under}); CHECK(!none.reachable && none.groups.empty(), "none");
-        over.on = false; CHECK(ways(search(l, s, {over, under})) == 1, "switched off");
-        // Only counts while the player is between the two percentages: 0.1 % per step here.
-        over.on = true; std::vector<float> percent; for (int t = 0; t < 1000; ++t) percent.push_back(t * .1f);
-        auto when = [&](float from, float to) { over.from = from; over.to = to; return ways(search(l, s, {over}, percent)); };
-        CHECK(when(0, 5) == 3, "over before"); CHECK(when(60, 100) == 3, "not yet"); CHECK(when(10, 40) == 2, "during");
-        CHECK(when(0, 40) == 2, "from the start"); CHECK(when(10, 100) == 2, "until the end");
-        // Drawing again replaces what was there, without another scan.
-        over.from = 0; over.to = 100;
-        place({over}, l.w, {}); l.w.build(); place({under}, l.w, {}); l.w.build(); Simulator sim(l.w);
-        CHECK(ways(findPlays(sim, s)) == 1, "replaced"); place({}, l.w, {}); l.w.build(); CHECK(l.w.objects.size() == 4, "removed");
+        Player high, low; high.x = low.x = 330; high.y = 300; low.y = 150;
+        auto closed = [&](std::vector<Zone> const& zones) { place(zones, l.w, {}); l.w.build(); return hits(l.w, high) + 2 * hits(l.w, low); };
+        CHECK(closed({}) == 0, "none"); CHECK(closed({over}) == 1, "above"); CHECK(closed({under}) == 2, "below"); CHECK(closed({over, under}) == 3, "both");
+        over.on = false; CHECK(closed({over, under}) == 2, "switched off");
+        CHECK(closed({}) == 0 && l.w.objects.size() == 4, "removed");
     }
     { // one of the two icons
         Zone z = zoneOf(rectangle({0, 100}, {900, 130})); World w;
         for (int who : {1, 2, 3}) {
             z.players = (uint8_t)who; place({z}, w, {}); w.build(); Simulator sim(w);
-            State s; s.dual = true; s.p1 = section(1, Mode::Ship).start.p1; s.p2 = s.p1; s.p1.x = s.p2.x = 300; s.p1.y = s.p2.y = 200;
+            State s; s.dual = true; s.p1.x = s.p2.x = 300; s.p1.y = s.p2.y = 200;
             State a = s, b = s; a.p1.y = 115; b.p2.y = 115;
-            sim.step(a, false, 0); sim.step(b, false, 0);
-            CHECK(a.dead() == ((who & 1) != 0), "first, zone for %d", who); CHECK(b.dead() == ((who & 2) != 0), "second, zone for %d", who);
+            CHECK((sim.forbidden(a, 0) != 0) == ((who & 1) != 0), "first, zone for %d", who); CHECK((sim.forbidden(b, 0) != 0) == ((who & 2) != 0), "second, zone for %d", who);
         }
     }
     { // what is drawn on screen is what counts

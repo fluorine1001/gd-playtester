@@ -122,12 +122,14 @@ Shape shapeAt(std::vector<PathPoint> const& path, int tick, bool second, double 
     return s;
 }
 
-// The input everybody knows: a jump from flat ground at normal speed.
-Shape plainJump(Physics const& physics, double around) {
+// The input everybody knows: a jump from flat ground at normal speed, as it was recorded in the game.
+Shape plainJump(DifficultyOptions const& o) {
     Shape s;
     for (int i = 0; i < 2 * Shape::kSide; ++i) {
-        const double frames = Shape::offset(i, around) * 60, up = std::max(0.0, frames);
-        s.at[i] = {(float)(physics.xSpeed[1] * frames), (float)(0.9 * (physics.jump[1] * up - physics.gravity[1] * up * up / 2))};
+        const int t = o.jumpAt + (int)std::lround(Shape::offset(i, o.around) * kTps);
+        if (t < 0) { s.from = i + 1; continue; }
+        if (t >= (int)o.jump.size()) { s.to = std::min(s.to, i); break; }
+        s.at[i] = {o.jump[t][0] - o.jump[o.jumpAt][0], o.jump[t][1] - o.jump[o.jumpAt][1]};
     }
     return s;
 }
@@ -158,7 +160,7 @@ double passChance(Difficulty const& d, double c, DifficultyOptions const& o) {
     return std::exp(sum);
 }
 
-Difficulty rate(Group const& g, SearchResult const& result, Physics const& physics, DifficultyOptions const& o) {
+Difficulty rate(Group const& g, SearchResult const& result, Speeds const& speeds, DifficultyOptions const& o) {
     Difficulty d;
     const int steps = std::min(g.steps, (int)g.path.size() - 1);
 
@@ -169,7 +171,7 @@ Difficulty rate(Group const& g, SearchResult const& result, Physics const& physi
     std::vector<Change> changes;
     for (int t = 0; t < steps; ++t) if (g.path[t].transitions) changes.push_back({(double)t / kTps, 1 - std::exp(-bendOfPath(g.path, t, o))});
 
-    const Shape known = plainJump(physics, o.around);
+    const Shape known = plainJump(o); const double before = o.jump.empty() ? 0 : o.before;
     std::array<std::vector<Shape>, 2> earlier; // of releases and presses
     const double pi = std::acos(-1.0), kernel = 0.29; // s; as wide as counting half a second to both sides
 
@@ -194,7 +196,7 @@ Difficulty rate(Group const& g, SearchResult const& result, Physics const& physi
         const double worse = gap * (1 + o.unevenRhythm * uneven);
 
         // Reading: how long the situation has been in view, from the screen edge or, as far as it changed the movement, a portal.
-        const double sight = 330.0 / (physics.xSpeed[here.speed] * 60), clear = viewSpread(sight, o);
+        const double sight = 330.0 / (speeds.x[here.speed] * 60), clear = viewSpread(sight, o);
         double view = clear * clear;
         for (auto const& c : changes) if (c.time <= l.time) view += c.amount * (std::pow(viewSpread(std::min(sight, l.time - c.time), o), 2) - clear * clear);
         view = std::sqrt(view);
@@ -206,14 +208,14 @@ Difficulty rate(Group const& g, SearchResult const& result, Physics const& physi
         // Unusual: how unlike a plain jump and the earlier inputs this one is. Someone who knows nothing still
         // presses or not with an even chance of being right.
         const Shape shape = shapeAt(g.path, in.tick, false, o.around);
-        double familiar = o.before * std::exp(-distance(shape, known, o.block)), weights = o.before;
+        double familiar = before > 0 ? before * std::exp(-distance(shape, known, o.block)) : 0, weights = before;
         auto& shapes = earlier[in.press];
         double fast = o.learnFast, slow = o.learnSlow;
         for (size_t j = shapes.size(); j-- > 0; fast *= o.keepFast, slow *= o.keepSlow) {
             familiar += (fast + slow) * std::exp(-distance(shape, shapes[j], o.block));
             weights += fast + slow;
         }
-        l.unusual = -std::log((1 + familiar / weights) / 2);
+        l.unusual = -std::log((1 + (weights > 0 ? familiar / weights : 0)) / 2);
         shapes.push_back(shape);
 
         // A second icon is a second task as far as it moves differently.

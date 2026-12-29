@@ -377,7 +377,7 @@ private:
     // Forgets everything from the layer that contains `tick` on.
     void rewind(int tick) {
         int t = std::max(0, layerAt(tick));
-        if (m_sim.game) { // to where the game can go on from
+        { // to where the game can go on from
             auto it = std::prev(m_shots.upper_bound(m_layers[t].tick));
             t = layerAt(it->first);
             m_shots.erase(std::next(it), m_shots.end());
@@ -412,7 +412,7 @@ private:
             m_layers[0].length = layerLength(first);
             m_guideAt.assign(1, std::vector<int>(m_guides.size(), 0));
             m_shots.clear();
-            if (m_sim.game) m_shots[0] = {m_sec.start.shot};
+            m_shots[0] = {m_sec.start.shot};
         }
         // What every state of the layer comes to with either input; worked out on all threads, then merged in order.
         // Only what the merging needs is kept together, the rest would only be in the way.
@@ -424,7 +424,7 @@ private:
         struct Fresh { int from; uint8_t strain, wait; };     // a new state: the outcome it was, and the shortest click pause of those merged into it
         std::vector<Fresh> fresh;
         const float distance = std::fabs(m_sec.endX - m_sec.start.p1.x);
-        const float speed = m_sim.physics.xSpeed[m_sec.start.p1.speed] * 60 / kTps;
+        const float speed = m_sim.speeds.x[m_sec.start.p1.speed] * 60 / kTps;
         const float expected = std::max(60.f, distance / speed);
         const int usual = (int)std::clamp(m_opt.maxNodes / expected, (float)m_opt.minLayer, (float)m_opt.maxLayer);
         int room = m_opt.maxNodes, fewer = 1;
@@ -476,19 +476,9 @@ private:
                 for (int n = cur.begin + a; n < cur.begin + b; ++n) { m_nodes[n].label[0] = m_nodes[n].label[1] = 0; m_nodes[n].hops = 0; }
                 for (int i = 2 * a; i < 2 * b; ++i) {
                     prepare(i);
-                    if (m_sim.game) continue;
-                    const bool input = i & 1; State& s = states[i];
-                    for (int k = 0; k < cur.length; ++k) {
-                        if (input && !s.p1.button && !m_sim.rested(s.p1)) outcomes[i].killer = -1;
-                        StepInfo info;
-                        const bool held = input && s.p1.button;
-                        m_sim.step(s, input, m_sec.startTick + cur.tick + k, &info);
-                        if (!note(i, held, info)) break;
-                    }
-                    conclude(i);
                 }
             });
-            if (m_sim.game) {
+            {
                 auto const& shots = m_shots.at(cur.tick);
                 tries.clear(); whose.clear();
                 for (int i = 0; i < total; ++i) {
@@ -602,7 +592,7 @@ private:
             }
             for (int c = 0; c < (int)fresh.size(); ++c) if (State const& s = states[fresh[c].from]; s.dual || s.acts.count) setRest(next.begin + c, s);
             next.end = (int)m_nodes.size();
-            if (m_sim.game) {
+            {
                 auto& shots = m_shots[next.tick]; shots.resize(fresh.size());
                 for (size_t c = 0; c < fresh.size(); ++c) shots[c] = states[fresh[c].from].shot; // a guide and a cell can come from the same one
                 // Only now and then one is kept, to be able to come back.
@@ -828,7 +818,7 @@ private:
             const int first = nodes[order[i].i];
             Player const& p = second ? m_seconds[m_nodes[first].second] : m_nodes[first].p1;
             const float middle = (order[i].x + order[j - 1].x) / 2;
-            const float step = m_sim.physics.xSpeed[p.speed] * 60 / kTps * std::max(l.length, 1) / 2 + kHalfStep;
+            const float step = m_sim.speeds.x[p.speed] * 60 / kTps * std::max(l.length, 1) / 2 + kHalfStep;
             const float reach = (order[j - 1].x - order[i].x) / 2 + step;
             walls.clear();
             m_sim.world->nearby(middle, reach, m_sec.startTick + l.tick, m_acts[m_nodes[first].acts], p.sideways, [&](Object const& o) {
@@ -2257,9 +2247,9 @@ class Alongside {
     SearchResult m_result;
     double m_spent[4] = {}; long long m_steps[4] = {}; // on the windows, going on from their plays, leading the others on, timings
     template <class F> auto during(int what, F&& f) {
-        const auto begin = std::chrono::steady_clock::now(); const long long steps = m_sim.game ? m_sim.game->steps() : 0;
+        const auto begin = std::chrono::steady_clock::now(); const long long steps = m_sim.game->steps();
         struct End { std::function<void()> f; ~End() { f(); } } end{[&] {
-            m_spent[what] += std::chrono::duration<double>(std::chrono::steady_clock::now() - begin).count(); if (m_sim.game) m_steps[what] += m_sim.game->steps() - steps; }};
+            m_spent[what] += std::chrono::duration<double>(std::chrono::steady_clock::now() - begin).count(); m_steps[what] += m_sim.game->steps() - steps; }};
         return f();
     }
 
@@ -2482,7 +2472,9 @@ static SearchResult findIn(Simulator const& sim, Section const& section, SearchO
 
 SearchResult findPlays(Simulator const& sim, Section const& section, SearchOptions const& options,
                        Progress const& progress, std::atomic<bool> const* cancel) {
-    if (!options.atlas || !sim.game || options.every > 0 || options.regions || options.look > 0) return findIn(sim, section, options, progress, cancel, nullptr);
+    // Only the game knows what a step leads to.
+    if (!sim.game || !section.start.shot) { Simulator::lost = true; return {}; }
+    if (!options.atlas || options.every > 0 || options.regions || options.look > 0) return findIn(sim, section, options, progress, cancel, nullptr);
     // Everything the game would say first, and then the search in that.
     float shown = 0;
     const Regions all = regions(sim, section, options.beyondEnd, cancel, [&](float f) { if (progress) progress(shown = std::max(shown, 0.7f * f)); }, -1, options.live.get());
@@ -2541,10 +2533,10 @@ static SearchResult findIn(Simulator const& sim, Section const& section, SearchO
     ReachResult way; std::vector<State> path; // the states of the way: as long as they are there, the game does not have to fly it again
     if (known && known->through && !known->buttons.empty()) { way.verdict = ReachResult::Verdict::Found; way.buttons = known->buttons; way.further = known->further; }
     else {
-        // In the real game, whole ranges at once; without it, or where that cannot be put into ranges, play by play.
+        // Whole ranges at once; where that cannot be put into ranges, play by play.
         Regions all;
         if (known) all = *known;
-        else if (sim.game && options.look <= 0) all = regions(sim, section, options.beyondEnd, cancel, tell, kTogether, options.live.get());
+        else if (options.look <= 0) all = regions(sim, section, options.beyondEnd, cancel, tell, kTogether, options.live.get());
         way.seconds = all.forward + all.backward + all.flight; way.states = all.manners; way.course = all.why.empty() ? all.text() : "";
         if (all.through && !all.buttons.empty()) { way.verdict = ReachResult::Verdict::Found; way.buttons = all.buttons; way.further = all.further; path = std::move(all.path); }
         else if (all.complete && !all.through) {
@@ -2568,7 +2560,7 @@ static SearchResult findIn(Simulator const& sim, Section const& section, SearchO
             Simulator tireless = sim; tireless.clickCost = 0;
             ReachOptions quick; quick.tries = 3'000'000;
             from = shown; share = 1 - from;
-            if (sim.game) { const Regions r = regions(tireless, section, 0, cancel, tell, kTogether); none.tooFast = r.through && !r.buttons.empty(); none.seconds += r.forward + r.backward + r.flight; if (r.complete) { return none; } }
+            { const Regions r = regions(tireless, section, 0, cancel, tell, kTogether); none.tooFast = r.through && !r.buttons.empty(); none.seconds += r.forward + r.backward + r.flight; if (r.complete) { return none; } }
             const ReachResult r = reach(tireless, section, quick, cancel, tell);
             none.tooFast = r.verdict == ReachResult::Verdict::Found; none.seconds += r.seconds;
         }
@@ -2586,7 +2578,7 @@ static SearchResult findIn(Simulator const& sim, Section const& section, SearchO
     const float beyond = way.further ? options.beyondEnd : 0;
     s.endX += s.endLeft ? -beyond : beyond;
     SearchOptions all = options; all.beyondEnd = beyond; all.quietDistance = options.quietDistance + beyond;
-    if (sim.game) all.maxNodes = std::min(all.maxNodes, 2'000'000); // a step of the game takes some 20 us, and there is only one game
+    all.maxNodes = std::min(all.maxNodes, 2'000'000); // a step of the game takes some 20 us, and there is only one game
     if (all.maxSeconds <= 0) all.maxSeconds = std::numeric_limits<double>::infinity();
     if ((int)way.buttons.size() > all.whole) {
         SearchResult result = Alongside(sim, s, all, cancel, way.buttons, std::move(path)).run(tell);

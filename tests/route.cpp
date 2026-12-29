@@ -18,8 +18,10 @@ static std::vector<Sign> folded() {
     again.what.exitX = 120; again.what.exitY = 705; again.what.reverse = true;
     return {up, again, sign(Kind::Ship, 700, 405), sign(Kind::Wave, 700, 705), sign(Kind::Ball, 200, 105)};
 }
+// Any speeds will do here: these are places on straight lines, not plays.
+static Journey journey(float length, double seconds = 0) { Journey j; j.speeds.x = {4.186f, 5.193f, 6.457f, 7.8f, 9.6f}; j.length = length; j.seconds = seconds; return j; }
 static Route walked(std::vector<Sign> const& signs, float length, double seconds = 0) {
-    Route r; Journey j; j.length = length; j.seconds = seconds; walk(r, signs, j); return r;
+    Route r; walk(r, signs, journey(length, seconds)); return r;
 }
 
 static const ZoneEdit::Keys kShift{true, false, false};
@@ -62,7 +64,7 @@ int main() {
     }
     { // flown places are kept and the rest is added
         Route r; for (int i = 0; i < 50; ++i) { Place p; p.x = i * 10.f; p.y = 200; p.time = i / 30.; p.flown = true; p.mode = Mode::Ufo; r.push_back(p); }
-        Journey j; j.length = 1000; walk(r, {}, j);
+        walk(r, {}, journey(1000));
         CHECK(r[20].flown && !r.back().flown && r.back().mode == Mode::Ufo && r.back().y == 200 && r.back().x >= 1000, "continued");
     }
     { // only what can really be played is shown
@@ -71,7 +73,7 @@ int main() {
         Zone z; z.shape = rectangle({600, 90}, {630, 120}); CHECK(playableUntil(r, {z}, 0) == 117 && playableUntil(r, {z}, 150) == 300, "until the area: %d", playableUntil(r, {z}, 0));
         z.from = 50; CHECK(playableUntil(r, {z}, 0) == 300, "an area for later"); z.from = 0; z.players = 2; CHECK(playableUntil(r, {z}, 0) == 300, "for the other icon"); z.players = 3; z.on = false; CHECK(playableUntil(r, {z}, 0) == 300, "off");
         lose(r); const int end = playableUntil(r, {}, 0); CHECK(end >= 238 && end <= 240, "without the way to the death: %d", end);
-        Journey j; j.length = 3000; walk(r, {}, j); CHECK(playableUntil(r, {}, 0) == end && !r.back().lost && playableUntil(r, {}, 400) == 400, "a guess is no play");
+        walk(r, {}, journey(3000)); CHECK(playableUntil(r, {}, 0) == end && !r.back().lost && playableUntil(r, {}, 400) == 400, "a guess is no play");
         auto two = walked({sign(Kind::Ship, 600, 105), sign(Kind::Wave, 600, 225)}, 2000), one = walked({sign(Kind::Ship, 600, 105), sign(Kind::Ship, 600, 225)}, 2000);
         CHECK(two.back().unsure && !two[10].unsure && !one.back().unsure, "a choice of portals");
     }

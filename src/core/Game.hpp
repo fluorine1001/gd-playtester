@@ -1,11 +1,10 @@
 // The game's own physics, for the search to go on with.
 //
-// Simulator only imitates the game, and among millions of tried states even the smallest difference is found and
-// made use of. So where a Game is there, it decides what a step leads to: the mod restores a real player, runs the
-// game's own functions for one step and keeps the result. The rest of the search does not have to know.
+// What a step leads to is never worked out here: among millions of tried states even the smallest difference to the game would be
+// found and made use of. The mod restores a real player, runs the game's own functions for one step and keeps the result.
 //
 // The game can only be used on its own thread. Other threads hand in what they want to try and wait, while the
-// game's thread works through all of it in `serve`. tests/native.cpp has a Game without the game.
+// game's thread works through all of it in `serve`.
 #pragma once
 #include "Sim.hpp"
 #include <atomic>

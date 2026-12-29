@@ -11,8 +11,8 @@ void Screen::draw(int object, int tick, float clear) {
     if (keys.empty() || keys.back().second != clear) keys.push_back({tick, clear});
 }
 
-Sight::Sight(World const& world, Physics const& physics, Section const& section, std::vector<PathPoint> const& path, Screen const* screen, SightOptions const& options)
-    : m_world(world), m_physics(physics), m_section(section), m_path(path), m_screen(screen), m_options(options) {
+Sight::Sight(World const& world, Speeds const& speeds, Section const& section, std::vector<PathPoint> const& path, Screen const* screen, SightOptions const& options)
+    : m_world(world), m_speeds(speeds), m_section(section), m_path(path), m_screen(screen), m_options(options) {
     for (size_t i = 0; i < world.objects.size(); ++i) m_index.push_back({world.objects[i].uid, (int)i});
     std::sort(m_index.begin(), m_index.end());
 }
@@ -26,7 +26,7 @@ View Sight::viewAt(int tick) const {
     auto const& icon = m_path[std::clamp(tick, 0, (int)m_path.size() - 1)];
     auto const& p = m_section.start.p1;
     // Before the part starts the player is taken to have come at the same speed.
-    const float back = std::min(tick, 0) * m_physics.xSpeed[icon.speed] * 60 / kTps * p.ahead();
+    const float back = std::min(tick, 0) * m_speeds.x[icon.speed] * 60 / kTps * p.ahead();
     const float x = icon.x + (p.sideways ? 0 : back), y = icon.y + (p.sideways ? back : 0);
     if (!m_screen || m_screen->views.empty()) {
         // Only the direction of the movement is known to matter here.

@@ -41,7 +41,7 @@ int Game::under(Player const& p, int tick, Activations const& acts) const {
 }
 
 void Game::single(State& s, bool button, int tick, bool keep, StepInfo& info) {
-    // Nothing here comes from the simulation. What the game does not show stays as it was.
+    // All of this comes from the game. What the game does not show stays as it was.
     Seen seen;
     seen.p1 = s.p1; seen.p2 = s.p2;
     seen.p1.button = seen.p2.button = button;

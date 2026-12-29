@@ -43,7 +43,7 @@ struct Zone {
     bool always() const { return from <= 0 && to >= 100; }
 };
 
-// The zone as boxes and circles the simulator can test.
+// The zone as boxes and circles the search can test.
 std::vector<Object> pieces(Zone const& zone);
 // Puts the zones into the world, in place of the ones put there before. `percent` is the level percentage
 // at every step since `startTick`. Call it before World::build.

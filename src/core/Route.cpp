@@ -74,7 +74,9 @@ void walk(Route& route, std::vector<Sign> const& signs, Journey const& journey) 
     for (int step = 0; step < 60 * 900; ++step) {
         Place next = p;
         const float ahead = p.left ? -1.f : 1.f;
-        (p.sideways ? next.y : next.x) += ahead * journey.xSpeed[std::min<int>(p.speed, 4)];
+        const float speed = journey.speeds.x[std::min<int>(p.speed, 4)];
+        if (speed <= 0) break;
+        (p.sideways ? next.y : next.x) += ahead * speed;
         next.time += 1 / 60.;
         // Signs work as soon as the icon touches them.
         const float from = p.along() + ahead * 15, to = next.along() + ahead * 15;

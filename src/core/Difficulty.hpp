@@ -51,6 +51,8 @@ struct DifficultyOptions {
     // with the two rates at which people learn movements (Smith et al. 2006, PMC1463025).
     double learnFast = 0.21, keepFast = 0.59, learnSlow = 0.02, keepSlow = 0.992; // per input
     double before = 1.0;            // assumed: weight of what every player knows, a plain jump
+    std::vector<std::array<float, 2>> jump; int jumpAt = 0; // that jump as the game has it: x and y at every step, and the step of the
+                                    // click. Empty until it has been recorded: then only earlier inputs of the play are familiar
     double block = 30;              // assumed: units of path difference that make one unit of distance
     double around = 0.25;           // s, assumed: how much of the path belongs to an input
     // Nerves: precision falls by exp(-nerve * seconds since the level started), NaN GD's form. His
@@ -86,7 +88,7 @@ struct Difficulty {
     float peak = 0; int peakTick = 0;
 };
 
-Difficulty rate(Group const& group, SearchResult const& result, Physics const& physics, DifficultyOptions const& options = {});
+Difficulty rate(Group const& group, SearchResult const& result, Speeds const& speeds, DifficultyOptions const& options = {});
 // Chance to pass in one attempt for a player with precision c.
 double passChance(Difficulty const& d, double c, DifficultyOptions const& options = {});
 

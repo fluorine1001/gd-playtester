@@ -59,7 +59,7 @@ struct Part {
 struct Sign { Object what; int order = 0, channel = -1, mirror = -1; }; // -1: does not change it
 
 struct Journey {
-    float xSpeed[5] = {4.186f, 5.193f, 6.457f, 7.8f, 9.6f}; // units per 1/60 s
+    Speeds speeds;              // from the game; without them nothing is worked out
     float length = 0;           // x at which the level ends
     double seconds = 0;         // percentages are shares of this time; 0: of the length
 };

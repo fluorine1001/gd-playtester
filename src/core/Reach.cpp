@@ -104,88 +104,6 @@ uint64_t flags(Player const& p) {
         | (uint64_t)p.noHold << 22 | (uint64_t)p.whirls << 23;
 }
 
-// Whether something that never moves shuts the section off from floor to ceiling. This is a proof and no guess: it lets
-// the player do far more than possible (any height within `rise` at every step) and only counts places as closed where the
-// middle of the player surely dies. Without it an impossible section would be tried in every way there is.
-bool walled(Simulator const& sim, Section const& section) {
-    constexpr float kCell = 2; constexpr int kSpan = 2; // columns that a step can cross at most
-    World const& world = *sim.world; State const& start = section.start;
-    if (start.p1.left || start.p1.sideways || section.endLeft || section.endSideways || section.endTurns) return false;
-    if (*std::max_element(std::begin(sim.physics.xSpeed), std::end(sim.physics.xSpeed)) * 60 / kTps > kSpan * kCell) return false;
-    const float left = start.p1.x, right = section.endX;
-    if (right - left < 4 * kCell) return false;
-    std::vector<char> loose(world.objects.size());       // moves or can be switched
-    for (size_t i = 0; i < world.tracks.size() && i < loose.size(); ++i) loose[i] |= !world.tracks[i].keys.empty();
-    for (size_t i = 0; i < world.effects.size() && i < loose.size(); ++i) loose[i] |= !world.effects[i].empty();
-    bool mini = start.p1.mini, open = false, leaps = start.p1.mode == Mode::Spider;
-    float low = start.p1.floor, high = start.p1.ceil;
-    std::vector<Object const*> odd;                      // near these, solids do not always kill
-    for (auto const& o : world.objects) {
-        if (std::fabs(o.x - (left + right) / 2) > (right - left) / 2 + o.w + 60) continue;
-        switch (o.kind) {
-            case Kind::Teleport: case Kind::TeleportOrb: case Kind::Rotate: case Kind::Reverse: return false;
-            case Kind::Slope: case Kind::SlideBlock: case Kind::HeadBlock: case Kind::FlipBlock: odd.push_back(&o); break;
-            case Kind::SizeMini: mini = true; break;
-            case Kind::Spider: case Kind::SpiderOrb: case Kind::SpiderPad: leaps = open = true; break;
-            case Kind::Cube: case Kind::Ship: case Kind::Ball: case Kind::Ufo: case Kind::Wave: case Kind::Robot: case Kind::Swing: case Kind::Dual: case Kind::Solo: open = true; break;
-            default: break;
-        }
-        if (o.reverse) return false;
-    }
-    if (open) low = std::min(low, kGroundY);
-    low += 4; high -= 4; // the middle never gets closer to them
-    if (open || high > 1e4f) { // no limit to rely on: above everything there is always a way
-        high = start.p1.y;
-        for (auto const& o : world.objects) high = std::max(high, o.y + o.h / 2 + 60);
-    }
-    if (!(high > low) || high - low > 20000) return false;
-    const int columns = (int)std::ceil((right - left) / kCell) + 1, rows = (int)std::ceil((high - low) / kCell) + 1;
-    std::vector<char> closed((size_t)columns * rows);
-    for (size_t i = 0; i < world.objects.size(); ++i) {
-        Object const& o = world.objects[i];
-        if (loose[i] || o.held || !(o.players & 1) || o.w <= 0) continue;
-        float w = o.w / 2, h = o.h / 2;
-        if (o.kind == Kind::Solid && !o.oneWay && !o.oriented) {
-            if (std::any_of(odd.begin(), odd.end(), [&](Object const* s) { return std::fabs(s->x - o.x) < (s->w + o.w) / 2 + 60 && std::fabs(s->y - o.y) < (s->h + o.h) / 2 + 60; })) continue;
-            w += 1.5f; h += mini ? -2 : 1.5f; // deeper than from where one still gets onto it
-        } else if (o.kind == Kind::Forbidden) w += 4, h += 4;
-        else if (o.kind == Kind::Hazard && o.radius <= 0) {}
-        else continue;
-        const float reach = o.oriented ? std::hypot(w, h) : w, tall = o.oriented ? reach : h;
-        const int a = std::max(0, (int)std::ceil((o.x - reach - left) / kCell)), b = std::min(columns - 1, (int)std::floor((o.x + reach - left) / kCell) - 1);
-        const int c = std::max(0, (int)std::ceil((o.y - tall - low) / kCell)), d = std::min(rows - 1, (int)std::floor((o.y + tall - low) / kCell) - 1);
-        const float cosine = std::cos(o.angle), sine = std::sin(o.angle);
-        for (int x = a; x <= b; ++x) for (int y = c; y <= d; ++y) {
-            if (o.oriented) { // all four corners inside
-                bool in = true;
-                for (int k = 0; k < 4 && in; ++k) {
-                    const float dx = left + (x + (k & 1)) * kCell - o.x, dy = low + (y + (k >> 1)) * kCell - o.y;
-                    in = std::fabs(dx * cosine + dy * sine) <= w && std::fabs(dy * cosine - dx * sine) <= h;
-                }
-                if (!in) continue;
-            }
-            closed[(size_t)x * rows + y] = 1;
-        }
-    }
-    const int rise = leaps ? rows : (int)(24 / kCell);
-    std::vector<char> at((size_t)columns * rows);
-    auto spread = [&](int from, int to) { // whatever is within `rise` of what was reached
-        char const* a = &at[(size_t)from * rows]; char* b = &at[(size_t)to * rows]; char const* shut = &closed[(size_t)to * rows];
-        std::vector<int> count(rows + 1);
-        for (int y = 0; y < rows; ++y) count[y + 1] = count[y] + a[y];
-        for (int y = 0; y < rows; ++y) if (!shut[y] && !b[y]) b[y] = count[std::min(rows, y + rise + 1)] > count[std::max(0, y - rise)];
-    };
-    at[std::clamp((int)((start.p1.y - low) / kCell), 0, rows - 1)] = 1;
-    for (int x = 0; x < columns; ++x) {
-        for (int back = kSpan; back > 0; --back) if (x >= back) spread(x - back, x);
-        for (int again = 0; again < 4; ++again) spread(x, x); // the slowest player takes a few steps within a column
-        bool any = false;
-        for (int back = 0; back < kSpan && back <= x; ++back) any |= std::find(&at[(size_t)(x - back) * rows], &at[(size_t)(x - back) * rows] + rows, 1) != &at[(size_t)(x - back) * rows] + rows;
-        if (!any) return true;
-    }
-    return false;
-}
-
 class Search {
 public:
     Search(Simulator const& sim, Section const& section, ReachOptions const& options, std::atomic<bool> const* cancel, std::function<void(float)> const& progress)
@@ -194,10 +112,10 @@ public:
     ReachResult run() {
         const auto begin = std::chrono::steady_clock::now();
         const float distance = std::max(60.f, std::fabs(m_section.endX - m_section.start.p1.x));
-        m_usual = (int)(1.5f * distance / (m_sim.physics.xSpeed[0] * 60 / kTps)) + 10 * kTps;
+        const float slowest = *std::min_element(m_sim.speeds.x.begin(), m_sim.speeds.x.end()) * 60 / kTps;
+        m_usual = (slowest > 0 ? (int)(1.5f * distance / slowest) : 0) + 10 * kTps;
         m_limit = 4 * m_usual;
         State start = m_section.start;
-        if (!m_sim.game) start.shot.reset();
         add(start, -1, false, 0, 0);
         while (m_result.verdict == ReachResult::Verdict::Stopped) {
             if (m_cancel && *m_cancel) break;
@@ -218,7 +136,7 @@ public:
             }
             if (m_alone) alone(m_batch[0]); else expand();
         }
-        if (m_sim.game && m_sim.game->closed() && m_result.verdict == ReachResult::Verdict::Impossible) m_result.verdict = ReachResult::Verdict::Stopped;
+        if (m_sim.game->closed() && m_result.verdict == ReachResult::Verdict::Impossible) m_result.verdict = ReachResult::Verdict::Stopped;
         if (m_result.verdict != ReachResult::Verdict::Found) m_result.buttons = inputsOf(m_furthest);
         int most = 0;
         for (auto const& [uid, count] : m_killers) if (count > most) { most = count; m_result.blocker = uid; }
@@ -334,13 +252,13 @@ private:
 
     int store(Player const& p, ShotPtr shot) {
         int slot;
-        if (m_free.empty()) { slot = (int)m_slots.size(); m_slots.push_back(p); if (m_sim.game) m_shots.push_back(std::move(shot)); }
-        else { slot = m_free.back(); m_free.pop_back(); m_slots[slot] = p; if (m_sim.game) m_shots[slot] = std::move(shot); }
+        if (m_free.empty()) { slot = (int)m_slots.size(); m_slots.push_back(p); m_shots.push_back(std::move(shot)); }
+        else { slot = m_free.back(); m_free.pop_back(); m_slots[slot] = p; m_shots[slot] = std::move(shot); }
         return slot;
     }
     void drop(int n) {
         Node& node = m_nodes[n];
-        for (int* slot : {&node.slot, &node.second}) if (*slot >= 0) { if (m_sim.game) m_shots[*slot].reset(); m_free.push_back(*slot); *slot = -1; }
+        for (int* slot : {&node.slot, &node.second}) if (*slot >= 0) { m_shots[*slot].reset(); m_free.push_back(*slot); *slot = -1; }
     }
     // The state of a node. If it was given up, the inputs since the last one that is still there lead to it again.
     State stateOf(int n) {
@@ -350,14 +268,14 @@ private:
         Node const& node = m_nodes[at];
         State s; s.p1 = m_slots[node.slot]; s.turns = node.turns; s.acts = m_acts[node.acts];
         if (node.second >= 0) { s.dual = true; s.p2 = m_slots[node.second]; }
-        if (m_sim.game) s.shot = m_shots[node.slot];
+        s.shot = m_shots[node.slot];
         for (size_t k = inputs.size(); k-- > 0;) m_sim.step(s, inputs[k], m_section.startTick + m_nodes[n].tick - (int)k - 1);
         return s;
     }
 
     // ---- memory ------------------------------------------------------------------------------------
     size_t used() const {
-        return m_nodes.size() * (sizeof(Node) + 2 * sizeof(int)) + (m_slots.size() - m_free.size()) * (sizeof(Player) + (m_sim.game ? 1400 : 0)) + m_keys.bytes() + m_seen.bytes() + m_acts.size() * (sizeof(Activations) + 48);
+        return m_nodes.size() * (sizeof(Node) + 2 * sizeof(int)) + (m_slots.size() - m_free.size()) * (sizeof(Player) + 1400) + m_keys.bytes() + m_seen.bytes() + m_acts.size() * (sizeof(Activations) + 48);
     }
     void relieve() {
         ++m_result.relieved;
@@ -407,8 +325,7 @@ private:
         auto inputOf = [&](int i) { return (i & 1) != m_button[i / 2]; }; // first the button as it is
         for (int i = 0; i < count; ++i) m_button[i] = states[2 * i].p1.button;
         m_result.states += count;
-        if (!m_sim.game) for (int i = 0; i < 2 * count; ++i) { m_sim.step(states[i], inputOf(i), now, &infos[i]); lives[i] = !states[i].dead(); }
-        else {
+        {
             Game::Try tries[2 * kBatch]; int whose[2 * kBatch], n = 0;
             // Where every step is known, so is what gets through; without a play to come back to, how far the others get is of interest, too.
             auto const* atlas = states[0].shot->atlas(); const bool through = m_options.along && atlas && atlas->clickCost == m_sim.clickCost;
@@ -517,7 +434,7 @@ private:
             if (const double cost = 3.0 * l + 4.0 * late / m_usual; cost < least) { least = cost; best = l; at = late; }
         }
         auto& list = m_waiting[best][at];
-        const int count = m_alone ? 1 : std::min<int>(m_sim.game ? kBatch : 1, (int)list.size());
+        const int count = m_alone ? 1 : std::min<int>(kBatch, (int)list.size());
         m_batch.assign(list.end() - count, list.end());
         list.resize(list.size() - count); m_open -= count;
         m_count[best] -= count; m_expanded[best] += count;
@@ -528,22 +445,17 @@ private:
 } // namespace
 
 ReachResult reach(Simulator const& sim, Section const& section, ReachOptions const& options, std::atomic<bool> const* cancel, std::function<void(float)> const& progress) {
-    // The proof knows how the simulation treats solids, not how the game does.
-    if (sim.game || !walled(sim, section)) return Search(sim, section, options, cancel, progress).run();
-    ReachOptions some = options; // only to show how far one gets
-    some.tries = options.tries ? std::min(options.tries, 200'000LL) : 200'000; 
-    ReachResult r = Search(sim, section, some, cancel, progress).run();
-    if (r.verdict == ReachResult::Verdict::Stopped && !(cancel && *cancel)) r.verdict = ReachResult::Verdict::Impossible;
-    return r;
+    if (!sim.game || !section.start.shot) { Simulator::lost = true; return {}; }
+    return Search(sim, section, options, cancel, progress).run();
 }
 
 Every every(Simulator const& sim, Section const& section, int most, std::atomic<bool> const* cancel) {
+    if (!sim.game || !section.start.shot) { Simulator::lost = true; return {}; }
     const auto begin = std::chrono::steady_clock::now();
     constexpr int kDead = -1, kThere = -2;
     struct Next { int to[2]; };
     std::vector<std::vector<Next>> graph;
     std::vector<State> now{section.start}, next;
-    if (!sim.game) now[0].shot.reset();
     Every r;
     for (int tick = 0; !now.empty(); ++tick) {
         r.width.push_back((int)now.size());
@@ -555,12 +467,11 @@ Every every(Simulator const& sim, Section const& section, int most, std::atomic<
             State states[32]; bool lives[32]; Game::Try tries[32]; int n = 0;
             for (int i = 0; i < 2 * count; ++i) {
                 states[i] = now[first + i / 2];
-                if (!sim.game) { sim.step(states[i], i & 1, section.startTick + tick); continue; }
                 bool button = i & 1;
                 if ((lives[i] = sim.press(states[i], button, section.startTick + tick))) tries[n++] = {&states[i], button, section.startTick + tick, 1, true};
                 else states[i].p1.dead = true;
             }
-            if (sim.game) sim.game->fly(tries, n, [](size_t, int, StepInfo const&) { return true; });
+            sim.game->fly(tries, n, [](size_t, int, StepInfo const&) { return true; });
             r.steps += 2 * count;
             for (int i = 0; i < 2 * count; ++i) {
                 State& s = states[i]; int& to = links[first + i / 2].to[i & 1];

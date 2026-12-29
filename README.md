@@ -22,7 +22,7 @@ play through a part of a level, lets you watch each one, and rates how hard it i
    flies them one after the other at a speed one can watch; those that got through turn green.
 5. If there is no way through, the window says where every play ends, at which object, and whether it is only a
    matter of clicking faster than the limit. **Watch furthest try** shows how far one gets. A report of the part
-   is saved in the mod's folder `reports` (**Open report**); `tests/replay.cpp` repeats the search from it.
+   is saved in the mod's folder `reports` (**Open report**).
 
 ## Keeping results
 
@@ -94,13 +94,14 @@ area closes them.
 
 ## How it works
 
-`src/core` has no game code and is tested on its own (`tests/`).
+`src/core` has no game code. `tests/` has checks of the parts that have nothing to do with how a player moves: drawing, files, the way through the editor, the overall rating.
+Whether the search is right is only ever judged in the game.
 
-* **Sim** - player physics at 240 steps per second.
+* **Sim** - the level and what is known about a player in it. It does not know how a player moves: a step without the game stops the search with an error.
 * **Reach** - looks for one way through and misses none, see *Why no way is missed*.
 * **Search** - once there is a way, looks for the other types: explores reachable states step by step and merges practically equal ones, removes states
   that cannot reach the end, and splits the rest into types. Where the way is lost, it goes back and looks again in
-  finer detail, down to single steps. Every listed play is simulated again from start to end without merging.
+  finer detail, down to single steps. Every listed play is flown again by the game's functions from start to end without merging.
 * **Types** - what makes two plays different is the way they take, not their clicks. They are of the same type if
   * they pass every obstacle on the same side. An empty space counts as an obstacle where a row of three blocks would
     fit in between; so do places from which there is no way to the end.
@@ -113,7 +114,7 @@ area closes them.
 * **Region** - all passing inputs at once, as regions instead of plays (`src/core/Region.hpp`): one step of the game answers for
   a whole range of heights, and what gets through is worked out backwards from the end. With two players or turned gameplay, for
   a line through all their coordinates. Still being compared with the game; until then the search above is what the window uses.
-* **Game** - the game's own physics in place of **Sim**, see below. The search threads hand in what they want to try.
+* **Game** - what a step leads to, from the game itself, see below. The search threads hand in what they want to try.
 * **Locked controls** - where the level switches the controls off (Options trigger), the scan records it, and no play
   clicks there.
 * **Click limit** - 15 clicks per second kept up; two or three may come faster, as in a double click. The limit is
@@ -148,11 +149,7 @@ mod are the game's own, and for clicks up to the chosen limit on steps of 1/240 
 possible in theory. And it is about one way: the **list of types** comes from the merging search, starts from the way that was found
 and says when it is not complete.
 
-In the mod nothing of this rests on the simulation in `Sim.cpp`: every step is one of the game, and two states only count as equal if
-everything the game keeps about the play is. The simulation is for tests without the game.
-
-`tests/reach.cpp` compares it with trying every input there is on 400 short parts, and with parts built around one
-narrow way, also with very little memory.
+Every step is one of the game, and two states only count as equal if everything the game keeps about the play is.
 
 ## The rating
 
@@ -168,7 +165,7 @@ condition is met; events are only counted as terms of the sums. With skill `s` (
 
 | Symbol | Formula | Source | What is still assumed |
 | --- | --- | --- | --- |
-| w | timing window, measured in the simulator | | |
+| w | timing window, measured with the game's functions | | |
 | D cues | 1/D² = 1/P² + 1/V² | Lee & Oulasvirta, CHI 2016 (tested on Flappy Bird); Lee et al., CHI 2018; Intermittent Click Planning, arXiv 1806.02973 | that their numbers hold for practised Geometry Dash play |
 | P rhythm | gap * (1 + sin²(pi log2(gap / gap before))) | the cue model; regular, doubled and halved gaps can be foreseen | the shape and strength |
 | V view | V(t) = 1/(e^(22.8 t) - 1) + 0.40; after portals V² = V(screen)² + sum of (1 - e^-d) (V(t since)² - V(screen)²) | the cue model | the mixing |
@@ -179,7 +176,7 @@ condition is met; events are only counted as terms of the sums. With skill `s` (
 | 0.0256 | odds of a 2.5 % mistake rate | Wichmann & Hill 2001 (0-5 % for trained observers) | the value inside that range, and that it shrinks with skill |
 | I information | -ln(1 - trap) - ln((1 + familiar) / 2) | log odds add up information | that both parts count fully |
 | trap | share of the ways of playing that still look fine here but are lost | measured in the search | |
-| familiar | weighted mean of e^-d to a plain jump and all earlier inputs | e^-distance: Shepard 1987; weights 0.21 * 0.59^k + 0.02 * 0.992^k: Smith et al. 2006, PMC1463025 | weight 1 for the plain jump |
+| familiar | weighted mean of e^-d to a plain jump and all earlier inputs | e^-distance: Shepard 1987; weights 0.21 * 0.59^k + 0.02 * 0.992^k: Smith et al. 2006, PMC1463025 | weight 1 for the plain jump, which counts only once it has been recorded in the game (`DifficultyOptions::jump`) |
 | n | 1 for a press, e^(-w / 0.1 s) for a release, which also happens by itself | | the 0.1 s |
 
 `level(x) = x / (1 + x^8)^(1/8)` and `rise(x) = (1 + x^8)^(1/8)` are a rise that levels off and one that sets in at 1.
@@ -220,7 +217,7 @@ that can be reached. Tap a mark to see it over the part. The marks stand apart f
 Nothing is added or taken off for a condition that is met. Each mark is 10 times the mean, over all clicks, of a formula
 between 0 and 1. Most are chances: that a player with ordinary eyes and hands sees it, reaches it or survives it.
 Counts only appear as variables, such as clicks per second. No formula looks at the name of a game mode; what the button
-does in a mode comes out of the simulation.
+does in a mode comes out of the game.
 
 Φ is the normal distribution, G(x) = 1 - exp(-x²), W the timing window of a click, a the gap before it.
 
@@ -251,7 +248,7 @@ are assumed.** Decoration, bugs, the wrong gravity after a dual and what other l
 ### What is on the screen
 
 A click depends on the place where it is made, on the orb it uses, and on the obstacles that end the play when it comes
-just too early or just too late. The simulation finds them. A later click that could still save the play takes them out
+just too early or just too late. The game's functions find them. A later click that could still save the play takes them out
 again, as far as it does anything. For each, *seen* adds up how long and how clearly it was shown beforehand. A release
 is treated the same way, by its effect. So an obstacle that is switched on, fades in, jumps in or enters the camera
 shortly before the click lowers the mark smoothly. One that comes steadily towards its place does not.
@@ -259,13 +256,7 @@ shortly before the click lowers the mark smoothly. One that comes steadily towar
 The camera (position, zoom, rotation) and the opacity of the objects are recorded during the scan. If a play is higher
 or lower than the scan flight, the picture is moved with it to keep the icon 90 units from the edge. Many levels hide the
 obstacles and draw decoration in their place, so for each obstacle 1 - Π(1 - fit · opacity) over the objects drawn there
-counts, with fit = shared area / √(area · area). One course from `tests/gameplay.cpp`, spikes shown some time before
-they are reached (the click itself comes up to 0.27 s earlier):
-
-| | 1.2 s | 0.8 s | 0.5 s | 0.3 s | 0.1 s |
-| --- | --- | --- | --- | --- | --- |
-| Switched on: Readability | 9.8 | 8.7 | 5.0 | 1.7 | 0.0 |
-| Faded in: Readability | 9.8 | 9.5 | 7.3 | 4.2 | 1.1 |
+counts, with fit = shared area / √(area · area).
 
 Not seen by this: obstacles covered by decoration in front of them, colours too close to the background, flashes and
 shaders, and what fades only because the player set off a trigger.
@@ -286,16 +277,7 @@ shaders, and what fades only because the player set off a trigger.
 The swing divides players because its delay is good or bad depending on the part. After a click it drifts on the old way,
 and as each click turns the pull around, the button means "up" one time and "down" the next (H = 1; 0 for ship, UFO and
 wave). In a big arc the player sees the turn long before the next click, and the delay is what bends the arc. In a
-straight corridor the next click is due before the last one shows. `tests/gameplay.cpp` compares such pairs:
-
-| | Good | Bad |
-| --- | --- | --- |
-| Swing, big arcs / straight corridor of 2.5 blocks: Control | 10.0 | 0.7 |
-| The same corridor, ship / swing: Control | 7.4 | 0.7 |
-| UFO, gates that fit the hop / one block off: Control | 9.8 | 5.3 |
-| Spider, time to look / at once: Readability | 9.8 | 4.1 |
-| Robot, free hops / micro clicks: Flow | 9.6 | 0.1 |
-| Dual, mirrored / different modes: Readability | 9.9 | 6.6 |
+straight corridor the next click is due before the last one shows.
 
 Sources: GD Creator School, [Using Gamemodes](https://www.gdcreatorschool.com/docs/guides/gameplay-1/using-gamemodes/),
 [Making Duals](https://www.gdcreatorschool.com/docs/guides/gameplay-1/making-duals/),
@@ -403,8 +385,7 @@ and the result is stored: whether the player lives, and every member of the play
   bit. If a single step comes out differently, nothing is searched, and the report file says where and in what.
 * While steps are only tried, everything else the game would do is held back: deaths, sounds, effects, items, triggers.
 
-The simulation in `src/core/Sim.cpp` decides nothing any more. It fills in what the game does not show but the search
-uses to tell states and types apart, and it stands in for the game in `tests/`.
+Nothing stands in for the game, not in tests either.
 
 ## Limits
 
@@ -415,9 +396,8 @@ uses to tell states and types apart, and it stands in for the game in `tests/`.
   With 2.2091 they are not held still.
 * The more triggers can be set off at different moments, the more flights are needed. After 2000 the rest is left out, and
   the window says so.
-* Not simulated: platformer mode, rotated gameplay or reversing set off by other triggers, triggers used
+* Not supported: platformer mode, rotated gameplay or reversing set off by other triggers, triggers used
   more than once, more than 8 triggers in one play. The window names what it finds.
-* In the simulation, slopes are approximate. Plays that the game disagrees with are repaired or left out.
 
 ## Build
 

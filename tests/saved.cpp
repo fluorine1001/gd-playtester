@@ -10,21 +10,22 @@ using namespace gdp;
 static int fails = 0;
 #define CHECK(c, ...) do { if (!(c)) { ++fails; printf("FAIL %s:%d %s  ", __FILE__, __LINE__, #c); printf(__VA_ARGS__); puts(""); } } while (0)
 
-// A corridor with a few spikes and an orb, searched and rated like in the game.
+// A few plays with something in every field. They are written down here and were never played.
 static Saved analysis() {
-    World world;
-    auto add = [&](Kind kind, float x, float y, float w, float h) { Object o; o.uid = (int)world.objects.size() + 1; o.kind = kind; o.x = x; o.y = y; o.w = w; o.h = h; world.objects.push_back(o); };
-    for (float x : {400.f, 700.f, 1000.f}) add(Kind::Hazard, x, 105, 6, 12);
-    add(Kind::YellowOrb, 850, 150, 36, 36);
-    world.build();
-    Simulator sim(world);
-    Section section;
-    section.start.p1.x = 100; section.start.p1.y = 105; section.start.p1.grounded = true; section.endX = 1200;
-    const auto result = findPlays(sim, section);
+    std::mt19937 rng(7);
+    auto real = [&](double a, double b) { return std::uniform_real_distribution<double>(a, b)(rng); };
+    std::vector<Group> made;
+    for (int n = 0; n < 4; ++n) {
+        Group g; g.steps = 900; g.clicks = 3 + n; g.exact = n % 2;
+        for (int t = 0; t <= g.steps; ++t) g.path.push_back({100 + t * 1.3f, (float)real(105, 200), 0, 0, (Mode)(n % 8), n == 3, t % 50 < 10, n == 1, n == 2, (uint8_t)(n % 5), t == 300});
+        for (int k = 0; k < g.clicks; ++k) { g.inputs.push_back({100 + 100 * k, true, 3 + n, 4, false}); g.inputs.push_back({140 + 100 * k, false, 9, 9, k == 1}); }
+        g.type = {{EventKind::Orb, 4 + n}, {EventKind::Route, -n}}; g.events = g.type; g.eventTicks = {200, 300};
+        made.push_back(std::move(g));
+    }
     Saved s;
-    for (auto const& g : result.groups) {
-        RatedGroup r{g, rate(g, result, sim.physics), {}};
-        r.gameplay = judge(g, result, r.difficulty, sim, section, {.5, 1, 1.5, 2, 2.5, 3});
+    for (auto const& g : made) {
+        RatedGroup r{g, rate(g, {}, {}), {}};
+        for (auto& m : r.gameplay.marks) { m.known = true; m.value = real(0, 10); for (int t = 0; t <= g.steps; t += Gameplay::kStride) m.curve.push_back((float)real(0, 10)); }
         r.check = s.groups.size() % 2 ? RatedGroup::Check::Died : RatedGroup::Check::Passed; r.checkPercent = 12.5f; r.drift = .25f; r.counted = s.groups.size() != 1;
         s.groups.push_back(std::move(r));
     }

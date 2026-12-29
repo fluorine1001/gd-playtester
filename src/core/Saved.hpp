@@ -16,7 +16,7 @@ namespace gdp {
 
 // Raise this when the ratings of single plays (Difficulty, Gameplay) mean something else than before.
 // Files from before can still be read; the window says that they are rated the old way.
-constexpr int kRatingVersion = 1;
+constexpr int kRatingVersion = 2;
 
 struct RatedGroup {
     Group play;
@@ -24,7 +24,7 @@ struct RatedGroup {
     Gameplay gameplay;
     enum class Check { None, Passed, Died } check = Check::None;
     float checkPercent = 0;     // where the game's own physics killed the play
-    float drift = 0;            // largest height difference between simulation and game
+    float drift = 0;            // largest height difference between the play as it was found and as it was flown
     bool counted = true;        // takes part in the overall rating
 };
 

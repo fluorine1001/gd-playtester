@@ -32,7 +32,7 @@ struct Target { int object = -1; float x = 0, y = 0; int tick = 0; };
 
 class Sight {
 public:
-    Sight(World const& world, Physics const& physics, Section const& section, std::vector<PathPoint> const& path, Screen const* screen, SightOptions const& options = {});
+    Sight(World const& world, Speeds const& speeds, Section const& section, std::vector<PathPoint> const& path, Screen const* screen, SightOptions const& options = {});
     // 0-1: how much a look at step `tick` tells about the target.
     double clear(Target const& target, int tick, Activations const& acts) const;
     // Seconds the target has been seen until step `tick`, each moment weighted with clear().
@@ -40,7 +40,7 @@ public:
     int indexOf(int uid) const;
 private:
     View viewAt(int tick) const;
-    World const& m_world; Physics const& m_physics; Section const& m_section; std::vector<PathPoint> const& m_path;
+    World const& m_world; Speeds const& m_speeds; Section const& m_section; std::vector<PathPoint> const& m_path;
     Screen const* m_screen; SightOptions m_options;
     std::vector<std::pair<int, int>> m_index;                  // uid, index; sorted
 };

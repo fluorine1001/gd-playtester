@@ -1,8 +1,9 @@
-// Fast, game-independent simulation of a Geometry Dash player (240 steps per second).
-// Coordinates are the game's own: the ground is at y = 90.
+// A level and a player in it as the search sees them, 240 steps per second. Nothing here knows how a player moves or what
+// touching something does: only the game says that (Game.hpp). Coordinates are its own: the ground is at y = 90.
 #pragma once
 #include <algorithm>
 #include <array>
+#include <atomic>
 #include <cmath>
 #include <cstdint>
 #include <memory>
@@ -271,7 +272,7 @@ struct State {
     bool dual = false;
     uint8_t turns = 0;             // how often the direction of movement has changed
     Activations acts;
-    ShotPtr shot;                  // the same player as the game keeps it, if the game does the steps
+    ShotPtr shot;                  // the same player as the game keeps it; no step goes on without it
     bool dead() const { return p1.dead || (dual && p2.dead); }
 };
 
@@ -289,42 +290,27 @@ struct StepInfo {
     void add(EventKind k, int id) { if (count < (int)events.size()) events[count++] = {k, id}; }
 };
 
-struct Physics {
-    float jump[5]    = {10.62f, 11.180032f, 11.42f, 11.23f, 11.23f};
-    float gravity[5] = {0.9422f, 0.958199f, 0.955556f, 0.96f, 0.96f};
-    float xSpeed[5]  = {4.186f, 5.193f, 6.457f, 7.8f, 9.6f}; // units per 1/60 s
-    bool hangs = false; // upside down cubes and balls can still jump just after leaving a ceiling (levels without "fix gravity bug")
-};
+// How far a player gets in 1/60 s at every speed. Read from the game; 0 as long as it has not been asked.
+struct Speeds { std::array<float, 5> x{}; };
 
 class Simulator {
 public:
     World const* world;
-    Physics physics;
-    Game* game = nullptr;          // does the steps in place of the simulation, for states with a `shot`
+    Speeds speeds;
+    Game* game = nullptr;          // does the steps
+    static inline std::atomic<bool> lost{false}; // a step was asked for without the game: whatever has come of the search is worth nothing
     // Fastest clicking a player can keep up, as steps per click; 0 = no limit. Two or three clicks may
     // come faster than that, as in a double click. A click that comes too soon counts as a failed play.
     int clickCost = kTps / 15;
     bool rested(Player const& p) const { return p.wait == 0 && p.strain <= 2 * clickCost; }
     explicit Simulator(World const& w) : world(&w) {}
-    // Advances one step with the button up or down during it. `tick` is the absolute step index.
+    // One step of the game with the button up or down during it. `tick` is the absolute step index. Without a game or a
+    // `shot` there is no answer: `lost` is set.
     void step(State& s, bool button, int tick, StepInfo* info = nullptr) const;
     // What comes before a step: clicks are counted, and the button may not get through. False if that ends the play.
     bool press(State& s, bool& button, int tick) const;
     // An area the user has ruled out and that one of the players touches; 0 if there is none.
     int forbidden(State const& s, int tick) const;
-    // Floor and ceiling a portal at height y creates for a mode.
-    static void corridor(Player& p, float portalY, bool noBounds, bool dual);
-
-private:
-    void advance(State& s, Player& p, bool button, int tick, StepInfo& info) const;
-    void jumpAndGravity(State& s, Player& p, bool clicked, int tick, StepInfo& info) const;
-    void collide(State& s, Player& p, int tick, StepInfo& info) const;
-    void orb(State& s, Player& p, Object const& o, int tick, StepInfo& info) const;
-    void pad(State& s, Player& p, Object const& o, int tick, StepInfo& info) const;
-    void portal(State& s, Player& p, Object const& o, StepInfo& info) const;
-    void spider(State& s, Player& p, int tick) const;
-    static void turnAround(State& s, Player& p);
-    void rotate(State& s, Player& p, Object const& o) const;
 };
 
 } // namespace gdp

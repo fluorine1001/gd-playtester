@@ -122,7 +122,7 @@ public:
 
 private:
     struct Job {
-        gdp::World world; gdp::Physics physics; gdp::Section section; int clickCost = 16; gdp::SearchOptions options; gdp::DifficultyOptions rating;
+        gdp::World world; gdp::Speeds speeds; gdp::Section section; int clickCost = 16; gdp::SearchOptions options; gdp::DifficultyOptions rating;
         gdp::SearchResult result; std::vector<gdp::Difficulty> difficulties; std::vector<gdp::Gameplay> gameplay;
         gdp::Screen screen;                     // what was visible during the plain scan
         std::string song; double songStart = 0; // file and second at which the part starts

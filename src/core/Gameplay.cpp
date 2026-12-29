@@ -19,7 +19,7 @@ const char* elementName(Element e) {
 namespace {
 
 // README.md explains the formulas under the same names. Nothing here depends
-// on the name of a game mode: what the button does in a mode comes out of the simulation.
+// on the name of a game mode: what the button does in a mode comes out of the game.
 
 struct Sample { int tick; double value, weight; };
 
@@ -244,7 +244,7 @@ std::vector<Sample> controlOf(std::vector<Press> const& presses, std::vector<Sta
                 if (std::fabs(b.x - p.x) > p.half() + b.w / 2) return;
                 if (b.y > p.y) up = std::min(up, (double)(b.y - b.h / 2 - p.y - p.half())); else down = std::min(down, (double)(p.y - p.half() - b.y - b.h / 2));
             });
-            if (up + down < a.room) { a.room = std::max(1.0, up + down); a.across = sim.physics.xSpeed[p.speed] * 60; }
+            if (up + down < a.room) { a.room = std::max(1.0, up + down); a.across = sim.speeds.x[p.speed] * 60; }
         }
         return std::vector<double>{a.late, a.up, a.error, a.room, a.across};
         });
@@ -542,7 +542,6 @@ Gameplay judge(Group const& g, SearchResult const& result, Difficulty const& d, 
     std::vector<InputTiming const*> inputs;
     std::vector<int> ticks;
     for (auto const& in : g.inputs) if (in.tick < steps) { inputs.push_back(&in); ticks.push_back(in.tick); }
-    if (!sim.game) memory = nullptr;
     const auto all = flown(g, sim, section, steps);
     const auto states = statesBefore(ticks, all);
     // How much an input does: what becomes of the path if it comes a little late.
@@ -553,7 +552,7 @@ Gameplay judge(Group const& g, SearchResult const& result, Difficulty const& d, 
         const int delay = std::clamp(room - 2, 1, slip), end = std::min(steps, ticks[k] + kTps / 2);
         return grown(remembered(memory, keyOf('e', states[k], g, section, ticks[k], ticks[k], end + 1).add(delay), [&] { return std::vector<double>{shifted(states[k], g, sim, section, ticks[k], delay, end)}; })[0] / o.visible);
     };
-    const Sight sight(*sim.world, sim.physics, section, g.path, screen);
+    const Sight sight(*sim.world, sim.speeds, section, g.path, screen);
     std::vector<int> earlier; // the step before the earliest possible one, but not before the input that precedes
     for (size_t k = 0; k < inputs.size(); ++k) earlier.push_back(std::max(ticks[k] - inputs[k]->early - 1, k ? ticks[k - 1] : 0));
     const auto earlyStates = statesBefore(earlier, all);

@@ -18,13 +18,30 @@ using gdp::Kind;
 namespace {
 
 constexpr const char* kNotExact = "The game's steps could not be repeated exactly, so nothing was searched. The report says where";
+constexpr const char* kNoGame = "A step was asked for without the game, so the search was given up. It says nothing about whether there is a way";
 constexpr float kRad = 0.017453292f;
 
+constexpr float kSpeedValues[] = {0.7f, 0.9f, 1.1f, 1.3f, 1.6f}; // of the speeds, as the game calls them
 int speedIndex(float speed) {
-    static const float values[] = {0.7f, 0.9f, 1.1f, 1.3f, 1.6f};
     int best = 1;
-    for (int i = 0; i < 5; ++i) if (std::fabs(values[i] - speed) < std::fabs(values[best] - speed)) best = i;
+    for (int i = 0; i < 5; ++i) if (std::fabs(kSpeedValues[i] - speed) < std::fabs(kSpeedValues[best] - speed)) best = i;
     return best;
+}
+
+// How far a player gets at each speed: the game is asked once, with its own player, who is as before afterwards.
+gdp::Speeds const& speedsOf(PlayLayer* layer) {
+    static gdp::Speeds all;
+    if (all.x[0] > 0) return all;
+    auto p = layer->m_player1;
+    auto held = p->m_holdingButtons.find(1);
+    std::vector<uint64_t> before;
+    play::readBlock(layer, before, held != p->m_holdingButtons.end() && held->second);
+    for (int i = 0; i < 5; ++i) {
+        p->updateTimeMod(kSpeedValues[i], true);
+        all.x[i] = (float)(p->m_playerSpeed * p->m_speedMultiplier);
+    }
+    play::writeBlock(layer, before); play::keep(layer);
+    return all;
 }
 
 gdp::Mode modeOf(PlayerObject* p) {
@@ -535,13 +552,7 @@ void Session::captureStart(PlayLayer* layer) {
     s.dual = layer->m_gameState.m_isDualMode;
     s.p1 = readPlayer(layer, layer->m_player1, s.dual);
     if (s.dual) s.p2 = readPlayer(layer, layer->m_player2, true);
-    // Use the live values of the current speed; the others come from the built-in table.
-    auto p = layer->m_player1;
-    auto& ph = m_job->physics;
-    ph.jump[s.p1.speed] = (float)p->m_yStart;
-    ph.gravity[s.p1.speed] = (float)p->m_gravity;
-    ph.xSpeed[s.p1.speed] = (float)(p->m_playerSpeed * p->m_speedMultiplier);
-    ph.hangs = !layer->m_levelSettings->m_fixGravityBug;
+    m_job->speeds = speedsOf(layer);
     m_startPercent = percentNow(layer);
     m_checkpoint = m_startAt ? nullptr : lastCheckpoint(layer);
     // The level's own start position may be somewhere else next time, and checkpoints are gone when the level is left.
@@ -932,7 +943,7 @@ bool Session::playerDied(PlayLayer* layer, GameObject* killer) {
         nextCheck();
     } else {
         if (phase == Phase::Checking) selected = 0;
-        else if (attempt || g.drift > 1) saveReport(); // how the game and the simulation came apart
+        else if (attempt || g.drift > 1) saveReport(); // how it went differently
         finish(layer);
     }
     return true;
@@ -946,7 +957,7 @@ std::string Session::saveReport() {
     if (auto layer = PlayLayer::get()) d.level = (int)layer->m_level->m_levelID;
     d.game = GEODE_GD_VERSION_STRING;
     d.from = m_startPercent; d.to = m_endPercent;
-    d.world = m_job->world; d.physics = m_job->physics; d.section = m_job->section; d.clickCost = m_job->clickCost;
+    d.world = m_job->world; d.speeds = m_job->speeds; d.section = m_job->section; d.clickCost = m_job->clickCost;
     d.flown = m_flown; d.note = message + (m_job->checked.empty() ? "" : " | game physics: " + m_job->checked);
     std::error_code ignored;
     std::filesystem::create_directories(reports(), ignored);
@@ -988,7 +999,7 @@ void Session::startSearch() {
             s.begin(layer, Phase::Searching);
         }
         if (s.takeOver()) { s.work(); return; }
-        // Anything else would only be an imitation.
+        // Without the game nothing can be searched.
         job->done = true;
         s.m_failed = s.message = kNotExact;
         job->game.reset();
@@ -1053,7 +1064,7 @@ std::string Session::around(PlayLayer* layer, int tick, float x, float y) const 
 bool Session::takeOver() {
     auto& job = *m_job;
     gdp::Simulator like(job.world);
-    like.physics = job.physics;
+    like.speeds = job.speeds;
     if (!job.plain->problem.empty()) { job.checked = job.plain->problem; return false; }
     job.game = std::make_unique<Physics>(PlayLayer::get(), like, job.world, job.plain);
     const bool plain = job.game->check(job.plain), other = job.game->check(job.other);
@@ -1123,7 +1134,7 @@ void Session::searchFrame(PlayLayer* layer, std::function<void()> const& run) {
 void Session::rateAll(Job& job) {
     const size_t count = job.result.groups.size();
     gdp::Simulator sim(job.world);
-    sim.physics = job.physics;
+    sim.speeds = job.speeds;
     sim.clickCost = job.clickCost;
     sim.game = job.game.get();
     std::atomic<size_t> next{0};
@@ -1135,7 +1146,7 @@ void Session::rateAll(Job& job) {
     auto rate = [&] {
         for (size_t i; !job.cancel && (i = next++) < count;) {
             auto const& play = job.result.groups[i];
-            job.difficulties[i] = gdp::rate(play, job.result, sim.physics, job.rating);
+            job.difficulties[i] = gdp::rate(play, job.result, sim.speeds, job.rating);
             job.gameplay[i] = gdp::judge(play, job.result, job.difficulties[i], sim, section, job.onsets, &job.screen, {}, &memory);
         }
     };
@@ -1153,7 +1164,8 @@ void Session::work() {
     m_thread = std::thread([job] {
         auto const& plays = job->result.groups;
         gdp::Simulator sim(job->world);
-        sim.physics = job->physics;
+        sim.speeds = job->speeds;
+        gdp::Simulator::lost = false;
         sim.clickCost = job->clickCost;
         sim.game = job->game.get();
         job->result = gdp::findPlays(sim, job->section, job->options, [&](float f) { job->progress = f * 0.96f; }, &job->cancel);
@@ -1170,6 +1182,7 @@ void Session::work() {
 bool Session::update() {
     if (phase != Phase::Searching || !m_job || !m_job->done) return false;
     if (m_thread.joinable()) m_thread.join();
+    if (gdp::Simulator::lost.exchange(false) && m_failed.empty()) { m_job->result = {}; m_failed = message = kNoGame; }
     if (!m_failed.empty()) {
         m_job->game.reset();
         saveReport();
@@ -1359,6 +1372,7 @@ gdp::Route Session::route(PlayLayer* layer) const {
         signs.push_back(sign);
     }
     gdp::Journey journey;
+    journey.speeds = speedsOf(layer);
     journey.length = layer->m_levelLength;
     if (layer->m_level->m_timestamp > 0) journey.seconds = layer->m_level->m_timestamp / (double)gdp::kTps;
     if (!head.empty()) {
@@ -1511,7 +1525,7 @@ bool Session::searchAgain() {
     setAside(layer);
     auto old = m_job;
     m_job = std::make_shared<Job>();
-    m_job->world = old->world; m_job->physics = old->physics; m_job->section = old->section; m_job->screen = old->screen;
+    m_job->world = old->world; m_job->speeds = old->speeds; m_job->section = old->section; m_job->screen = old->screen;
     m_job->plain = old->plain; m_job->other = old->other;
     m_job->rating = old->rating; m_job->song = old->song; m_job->songStart = old->songStart;
     groups.clear(); groupsChanged(); message.clear(); selected = 0; showOverall = true;

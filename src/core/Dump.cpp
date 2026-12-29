@@ -35,7 +35,7 @@ void save(std::ostream& out, Dump const& d) {
     out.precision(9);
     Writer f{out};
     out << "playtester 1\ngame " << d.game << "\nlevel " << d.level << ' ' << d.from << ' ' << d.to << "\nnote " << d.note << '\n';
-    out << "physics"; for (int i = 0; i < 5; ++i) { f(d.physics.jump[i]); f(d.physics.gravity[i]); f(d.physics.xSpeed[i]); } f(d.clickCost); f(d.physics.hangs); out << '\n';
+    out << "speeds"; for (float v : d.speeds.x) f(v); f(d.clickCost); out << '\n';
     auto const& s = d.section;
     out << "section"; f(s.startTick); f(s.endX); f(s.endSideways); f(s.endLeft); f(s.endTurns); f(s.start.dual); f(d.world.vertical); f(d.world.sawsByMiddle); out << '\n';
     out << "player"; each(f, s.start.p1); out << "\nplayer"; each(f, s.start.p2); out << '\n';
@@ -73,7 +73,7 @@ bool load(std::istream& in, Dump& d) {
         if (word == "game") row >> d.game;
         else if (word == "level") row >> d.level >> d.from >> d.to;
         else if (word == "note") std::getline(row >> std::ws, d.note);
-        else if (word == "physics") { for (int i = 0; i < 5; ++i) { f(d.physics.jump[i]); f(d.physics.gravity[i]); f(d.physics.xSpeed[i]); } f(d.clickCost); f(d.physics.hangs); }
+        else if (word == "speeds") { for (float& v : d.speeds.x) f(v); f(d.clickCost); }
         else if (word == "section") { auto& s = d.section; f(s.startTick); f(s.endX); f(s.endSideways); f(s.endLeft); f(s.endTurns); f(s.start.dual); f(d.world.vertical); f(d.world.sawsByMiddle); }
         else if (word == "player") each(f, players++ ? d.section.start.p2 : d.section.start.p1);
         else if (word == "lock") {

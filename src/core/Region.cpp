@@ -845,7 +845,7 @@ class Search {
                 if (j.touch && j.more.size() == 2 && !m.lined && !((bits(j.at.lo) ^ bits(j.at.hi)) & 1)) settle(j, {above(j.at.lo)});
                 if (j.touch && j.more.size() > 1 && !m.lined && nearGrid(j.at, std::fabs(m.state.p1.vy) / 4 + 6)) { // which way it is rounded beyond a power of two is shown by two next to each other
                     std::vector<float> ys{above(j.at.lo), below(j.at.hi)};
-                    edgesOfGrid(j.at, 0, [&](float y) { for (float at : {y, below(y), below(below(y)), above(y)}) ys.push_back(at); });
+                    edgesOfGrid(j.at, 0, [&](float y) { for (float at : {y, below(y), below(below(y)), below(below(below(y))), below(below(below(below(y)))), above(y)}) ys.push_back(at); /* what lies in the middle between two is rounded to the even one: four in a row show that */ });
                     settle(j, std::move(ys));
                 }
             }

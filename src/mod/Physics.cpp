@@ -216,7 +216,23 @@ static std::vector<uint64_t> const& compared() {
     return all;
 }
 // Those that have turned out to change how a play goes on, although nobody had said so. Lists that are no longer in use stay, as someone may still read them.
-struct Learned { int word; uint64_t mask; };
+// `most`: for the time at which something was, how long ago it may have been to count, in quarters of a step.
+struct Learned { int word; uint64_t mask, most = 0; };
+static bool moment(std::string_view name) { return name.ends_with("Time") && name.starts_with("m_") && name != "m_totalTime" && name != "m_scaleXRelatedTime"; }
+static int clockAt() { static const int at = [] { for (auto const& f : layout().player) if (std::string_view(f.name) == "m_totalTime") return f.at / 8; return -1; }(); return at; }
+static bool momentAt(int word) {
+    static const std::vector<char> all = [] {
+        std::vector<char> out(layout().playerWords);
+        for (auto const& f : layout().player) if (f.size == 8 && f.real && f.at % 8 == 0 && moment(f.name)) out[f.at / 8] = 1;
+        return out;
+    }();
+    return word < 2 * layout().playerWords && clockAt() >= 0 && all[word % layout().playerWords];
+}
+// How long ago that was. Never, and longer ago than there is a clock for, are the same as very long ago.
+static uint64_t ago(std::vector<uint64_t> const& block, int word, uint64_t then) {
+    const double at = std::bit_cast<double>(then), now = std::bit_cast<double>(block[word - word % layout().playerWords + clockAt()]);
+    return !(at > 0) || !(now - at < 1e6) ? 1'000'000'000 : (uint64_t)std::llround(std::max(0., now - at) * 960);
+}
 static std::atomic<std::vector<Learned> const*> s_told{nullptr};
 static std::vector<Learned> const& told() { static const std::vector<Learned> none; auto const l = s_told.load(); return l ? *l : none; }
 
@@ -253,7 +269,7 @@ std::array<uint64_t, 3> play::cores(std::vector<uint64_t> const& block) {
     };
     auto const base = (char const*)(block.data() + 2 * l.playerWords);
     add(base, own);
-    for (auto const& [w, mask] : told()) { const uint64_t v = block[w] & mask; mix(h, v); mix(e, v); mix(q, v); }
+    for (auto const& [w, mask, most] : told()) { const uint64_t v = most ? std::min(most, ago(block, w, block[w])) : block[w] & mask; mix(h, v); mix(e, v); mix(q, v); }
     // The portal it has flown into decides where the floor and the ceiling are, and also from which moment on. Plays that walk leave the
     // camera there, which counts for nothing.
     static const int middle = [&] { for (auto const& f : l.own) if (std::string_view(f.name) == "m_unkInt14" || std::string_view(f.name) == "m_flyCameraTargetY") return f.at; return -1; }();
@@ -590,12 +606,21 @@ std::vector<uint64_t> Physics::members(int word) const {
     return out;
 }
 
-bool Physics::tell(int word, uint64_t bits) {
+bool Physics::tell(int word, uint64_t bits, gdp::Shot const& s, uint64_t other) {
     static std::mutex busy; std::lock_guard lock(busy);
     bits &= compared()[word];
+    // When something was counts for a while, and nobody has said for how long. So at first for twice as long as the more recent of the two was
+    // ago; if it still counts after that, this is found like anything else, and it becomes longer. For ever only where even that does not tell.
+    uint64_t most = 0;
+    if (momentAt(word)) {
+        std::vector<uint64_t> block; unpack(static_cast<Flight const&>(s), common(), block);
+        const uint64_t a = ago(block, word, block[word]), b = ago(block, word, other);
+        if (a != b) most = std::max<uint64_t>(2 * std::min(a, b), 240); // a quarter of a second, as what is known of flips, modes and slopes has ended by then
+    }
     auto more = std::make_unique<std::vector<Learned>>(told());
     const auto it = std::find_if(more->begin(), more->end(), [&](Learned const& t) { return t.word == word; });
-    if (it == more->end()) { if (!bits) return false; more->push_back({word, bits}); }
+    if (it == more->end()) { if (!bits) return false; more->push_back({word, bits, most}); }
+    else if (it->most) { if (most && most <= it->most) return false; it->most = most; }
     else if (bits & ~it->mask) it->mask |= bits;
     else return false;
     s_told = more.release();
@@ -623,7 +648,7 @@ gdp::ShotPtr Physics::made(gdp::Shot const& origin, gdp::State const& example, g
             if (n == "m_totalTime") out.clock = field.at;
             if (n == "m_position" || n == "m_lastPosition" || n == TEXT(LAST_POSITION)) out.points.push_back({field.at, field.size});
             else if (n == "m_positionX" || n == "m_unmodifiedPositionX" || n == "m_totalTime" || n == "m_gravityMod" || n == "m_controlsDisabled") out.now.push_back({field.at, field.size});
-            else if (n == "m_slopeStartTime" || n == "m_slopeEndTime" || n == "m_dashStartTime") out.times.push_back({field.at, field.size});
+            else if (field.size == 8 && field.real && moment(n)) out.times.push_back({field.at, field.size});
             else if (n == "m_positionY" || n == "m_unmodifiedPositionY") out.heights.push_back({field.at, field.size});
         }
         // Which portal it has gone through and where that has put the floor and the ceiling belongs to the play, not to how far it is.
@@ -654,7 +679,7 @@ gdp::ShotPtr Physics::made(gdp::Shot const& origin, gdp::State const& example, g
     for (auto const& p : lists.own) std::memcpy(at + 2 * second + p.at, other + 2 * second + p.at, p.size);
     // What tells plays apart is this one's, except for the block it has snapped to, which is what `origin` has.
     for (size_t i = 0; i < own.size(); ++i) {
-        auto const [w, mask] = told()[i]; const int inside = w % l.playerWords;
+        auto const [w, mask, most] = told()[i]; const int inside = w % l.playerWords;
         if (w < 2 * l.playerWords && (inside == kSnapped / 8 || inside == kApart / 8)) continue;
         block[w] = (block[w] & ~mask) | (own[i] & mask);
     }

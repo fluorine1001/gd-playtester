@@ -295,7 +295,7 @@ public:
     void kept(gdp::Shot const& before, gdp::Shot const& after, Words& io) const override;
     gdp::ShotPtr overlaid(gdp::Shot const& s, std::pair<int, uint64_t> const* words, size_t count, uint64_t only) const override;
     std::vector<uint64_t> members(int word) const override;
-    bool tell(int word, uint64_t bits) override;
+    bool tell(int word, uint64_t bits, gdp::Shot const& s, uint64_t other) override;
     std::string called(int word, uint64_t bits) const override;
     gdp::ShotPtr made(gdp::Shot const& origin, gdp::State const& example, gdp::State const& now, float y, Trail const* since) const override;
 protected:

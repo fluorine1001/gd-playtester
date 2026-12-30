@@ -467,21 +467,22 @@ class Search {
             const auto right = flown(t, {}, tick, steps, change);
             auto differs = [&](std::span<std::pair<int, uint64_t> const> words, uint64_t only = ~0ull) { return !same(flown(t, words, tick, steps, change, only), right); };
             const std::span<std::pair<int, uint64_t> const> all(*t.over);
-            std::vector<std::pair<int, uint64_t>> found; // and which bits of it
+            struct Found { int word; uint64_t bits, other; }; // `bits`: which of it
+            std::vector<Found> found;
             for (size_t i = 0; i < all.size(); ++i) if (differs(all.subspan(i, 1))) {
                 // Several members may share a word. Only those that make the difference by themselves, or all if none does.
                 uint64_t bits = 0; const auto members = m_sim.game->members(all[i].first);
                 if (members.size() > 1) for (uint64_t m : members) if (differs(all.subspan(i, 1), m)) bits |= m;
-                found.push_back({all[i].first, bits ? bits : ~0ull});
+                found.push_back({all[i].first, bits ? bits : ~0ull, all[i].second});
             }
             if (found.empty() && differs(all)) { // only together: the one that makes the difference when they are put in one after the other
                 size_t lo = 0, hi = all.size();
                 while (hi - lo > 1) { const size_t mid = (lo + hi) / 2; (differs(all.first(mid)) ? hi : lo) = mid; }
-                found.push_back({all[hi - 1].first, ~0ull});
+                found.push_back({all[hi - 1].first, ~0ull, all[hi - 1].second});
             }
             if (stopped()) return false;
             bool fresh = false;
-            for (auto const& [w, bits] : found) if (m_sim.game->tell(w, bits)) { fresh = true; r.learned.push_back(m_sim.game->called(w, bits)); }
+            for (auto const& [w, bits, other] : found) if (m_sim.game->tell(w, bits, *t.from.shot, other)) { fresh = true; r.learned.push_back(m_sim.game->called(w, bits)); }
             if (fresh) { r.why = "more tells plays apart than was known"; r.again = true; return false; }
             ++r.puzzling; // the same step has ended in two ways
         }

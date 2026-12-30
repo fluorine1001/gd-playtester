@@ -107,7 +107,7 @@ public:
     virtual void kept(Shot const& before, Shot const& after, Words& io) const { (void)before; (void)after; io.clear(); } // what this step has not written over
     virtual ShotPtr overlaid(Shot const& s, std::pair<int, uint64_t> const* words, size_t count, uint64_t only = ~0ull) const { (void)s; (void)words; (void)count; (void)only; return nullptr; } // `only`: these bits of them
     virtual std::vector<uint64_t> members(int word) const { (void)word; return {}; } // which bits of it belong together
-    virtual bool tell(int word, uint64_t bits) { (void)word; (void)bits; return false; }  // from now on plays that differ in it are never the same; false if that was so already
+    virtual bool tell(int word, uint64_t bits, Shot const& s, uint64_t other) { (void)word; (void)bits; (void)s; (void)other; return false; } // seen in `s`, which goes otherwise with `other`;  // from now on plays that differ in it are never the same; false if that was so already
     virtual std::string called(int word, uint64_t bits) const { (void)bits; return std::to_string(word); }
 
     // For the thread of the game: works until `until`, and waits for more to do as long as there is time.

@@ -294,6 +294,9 @@ public:
     void differs(gdp::Shot const& a, gdp::Shot const& b, Words& out) const override;
     void kept(gdp::Shot const& before, gdp::Shot const& after, Words& io) const override;
     gdp::ShotPtr overlaid(gdp::Shot const& s, std::pair<int, uint64_t> const* words, size_t count, uint64_t only) const override;
+    // What has been learned so far about what tells plays apart, by name, and taken up again. It is only quicker: what is missing is found anew.
+    static std::string learned();
+    static void recall(std::string const& from);
     std::vector<uint64_t> members(int word) const override;
     bool tell(int word, uint64_t bits, gdp::Shot const& s, uint64_t other) override;
     std::string called(int word, uint64_t bits) const override;

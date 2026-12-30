@@ -8,6 +8,7 @@
 #include <cstddef>
 #include <deque>
 #include <set>
+#include <sstream>
 #include <utility>
 #include <xmmintrin.h>
 
@@ -606,8 +607,38 @@ std::vector<uint64_t> Physics::members(int word) const {
     return out;
 }
 
+static std::mutex s_telling;
+std::string Physics::learned() {
+    auto const& l = layout(); std::string out;
+    for (auto const& [word, mask, most] : told()) {
+        const bool ours = word >= 2 * l.playerWords; const int whose = ours ? 2 : word / l.playerWords, from = 8 * (ours ? word - 2 * l.playerWords : word % l.playerWords);
+        for (auto const& f : ours ? l.own : l.player) if (f.at < from + 8 && f.at + f.size > from && (mask >> (8 * std::max(0, f.at - from)) & 0xFF))
+            out += std::to_string(whose) + " " + f.name + " " + std::to_string(from / 8 - f.at / 8) + " " + std::to_string(most) + "\n"; // which word of it
+    }
+    return out;
+}
+void Physics::recall(std::string const& from) {
+    std::lock_guard lock(s_telling);
+    auto const& l = layout(); auto all = std::make_unique<std::vector<Learned>>(told());
+    std::istringstream in(from); int whose = 0, part = 0; std::string name; uint64_t most = 0;
+    while (in >> whose >> name >> part >> most) {
+        if (whose < 0 || whose > 2 || part < 0) continue;
+        for (auto const& f : whose == 2 ? l.own : l.player) if (name == f.name) {
+            const int at = part ? (f.at / 8 + part) * 8 : f.at, end = std::min(f.at + f.size, at / 8 * 8 + 8);
+            if (at >= f.at + f.size) break;
+            uint64_t mask = 0; for (int i = at; i < end; ++i) mask |= 0xFFull << (i % 8 * 8);
+            const int word = at / 8 + whose * l.playerWords; mask &= compared()[word];
+            if (!mask || (most && !momentAt(word))) break;
+            const auto it = std::find_if(all->begin(), all->end(), [&](Learned const& t) { return t.word == word; });
+            if (it == all->end()) all->push_back({word, mask, most}); else { it->mask |= mask; if (it->most) it->most = most ? std::max(it->most, most) : 0; }
+            break;
+        }
+    }
+    s_told = all.release();
+}
+
 bool Physics::tell(int word, uint64_t bits, gdp::Shot const& s, uint64_t other) {
-    static std::mutex busy; std::lock_guard lock(busy);
+    std::lock_guard lock(s_telling);
     bits &= compared()[word];
     // When something was counts for a while, and nobody has said for how long. So at first for twice as long as the more recent of the two was
     // ago; if it still counts after that, this is found like anything else, and it becomes longer. For ever only where even that does not tell.

@@ -1066,6 +1066,7 @@ bool Session::takeOver() {
     gdp::Simulator like(job.world);
     like.speeds = job.speeds;
     if (!job.plain->problem.empty()) { job.checked = job.plain->problem; return false; }
+    static const bool recalled = [] { Physics::recall(Mod::get()->getSavedValue<std::string>("learned", "")); return true; }(); (void)recalled;
     job.game = std::make_unique<Physics>(PlayLayer::get(), like, job.world, job.plain);
     const bool plain = job.game->check(job.plain), other = job.game->check(job.other);
     job.checked = job.game->summary();
@@ -1182,6 +1183,7 @@ void Session::work() {
 bool Session::update() {
     if (phase != Phase::Searching || !m_job || !m_job->done) return false;
     if (m_thread.joinable()) m_thread.join();
+    if (auto learned = Physics::learned(); learned != Mod::get()->getSavedValue<std::string>("learned", "")) Mod::get()->setSavedValue<std::string>("learned", learned);
     if (gdp::Simulator::lost.exchange(false) && m_failed.empty()) { m_job->result = {}; m_failed = message = kNoGame; }
     if (!m_failed.empty()) {
         m_job->game.reset();

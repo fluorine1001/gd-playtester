@@ -1298,11 +1298,21 @@ class Search {
             Sample const& a = j.samples[i]; bool still = true;
             for (end = i + 1; end < j.samples.size() && alike(j.samples[end - 1], j.samples[end]); ++end) still &= j.samples[end].to == a.to;
             if (a.next == kDead || end - i < 2 || still) continue;
-            const double fine = std::fabs((double)above(a.y) - a.y), coarse = std::fabs((double)above(a.to) - a.to);
-            const int all = (int)std::clamp(2 * coarse / fine, 1., 16.);
-            uint32_t seen = 0; for (size_t k = i; k < end; ++k) seen |= 1u << (bits(j.samples[k].y) & (uint32_t)(all - 1));
-            float y = a.y;
-            for (int k = 1; k < all && std::popcount(seen) < all; ++k) { y = above(y); if (y >= j.samples[end - 1].y) break; if (!(seen >> (bits(y) & (uint32_t)(all - 1)) & 1)) { seen |= 1u << (bits(y) & (uint32_t)(all - 1)); j.more.push_back({y, 0, 0}); } }
+            // Beyond a power of two, of where they are or where they get to, the last bits stand for something else: each stretch by itself.
+            const float last = j.samples[end - 1].y, by = a.to - a.y;
+            std::vector<float> starts{a.y};
+            edgesOfGrid({a.y, last}, 0, [&](float y) { if (y > a.y && y < last) starts.push_back(y); });
+            edgesOfGrid({a.y + by, last + by}, 0, [&](float to) { const float y = above(above(to - by)); if (y > a.y && y < last) starts.push_back(y); });
+            std::sort(starts.begin(), starts.end());
+            for (size_t n = 0; n < starts.size(); ++n) {
+                const float from = starts[n], upTo = n + 1 < starts.size() ? starts[n + 1] : last, to = from + by;
+                const double fine = std::fabs((double)above(from) - from), coarse = std::fabs((double)above(to) - to);
+                const int all = (int)std::clamp(2 * coarse / fine, 1., 16.);
+                auto bit = [&](float y) { return 1u << (bits(y) & (uint32_t)(all - 1)); };
+                uint32_t seen = 0; for (size_t k = i; k < end; ++k) if (const float y = j.samples[k].y; y >= from && (y < upTo || n + 1 == starts.size())) seen |= bit(y);
+                float y = from;
+                for (int k = 0; k < all && y < upTo && std::popcount(seen) < all; ++k, y = above(y)) if (!(seen & bit(y))) { seen |= bit(y); j.more.push_back({y, 0, 0}); }
+            }
         }
     }
     static void settle(Job& j, std::vector<float> ys) {

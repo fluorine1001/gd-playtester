@@ -596,15 +596,17 @@ gdp::ShotPtr Physics::made(gdp::Shot const& origin, gdp::State const& example, g
     auto const& from = static_cast<Flight const&>(origin);
     auto const& l = layout();
     struct Part { int at, size; };
-    struct Lists { std::vector<Part> points, heights, now, own; };
+    struct Lists { std::vector<Part> points, heights, now, own, times; int clock = -1; };
     static const Lists lists = [&] {
         Lists out;
 #define TEXT(name) TEXT_(name)
 #define TEXT_(name) #name
         for (auto const& field : l.player) {
             const std::string_view n = field.name;
+            if (n == "m_totalTime") out.clock = field.at;
             if (n == "m_position" || n == "m_lastPosition" || n == TEXT(LAST_POSITION)) out.points.push_back({field.at, field.size});
             else if (n == "m_positionX" || n == "m_unmodifiedPositionX" || n == "m_totalTime" || n == "m_gravityMod" || n == "m_controlsDisabled") out.now.push_back({field.at, field.size});
+            else if (n == "m_slopeStartTime" || n == "m_slopeEndTime" || n == "m_dashStartTime") out.times.push_back({field.at, field.size});
             else if (n == "m_positionY" || n == "m_unmodifiedPositionY") out.heights.push_back({field.at, field.size});
         }
         // Which portal it has gone through and where that has put the floor and the ceiling belongs to the play, not to how far it is.
@@ -618,6 +620,8 @@ gdp::ShotPtr Physics::made(gdp::Shot const& origin, gdp::State const& example, g
     unpack(static_cast<Flight const&>(*example.shot), common(), block); unpack(static_cast<Flight const&>(*now.shot), common(), there);
     auto const at = (char*)block.data(); auto const other = (char const*)there.data();
     Nodes n, m; std::memcpy(&n, at, sizeof n); std::memcpy(&m, other, sizeof m);
+    double was = 0, is = 0; if (lists.clock >= 0) { std::memcpy(&was, at + lists.clock, 8); std::memcpy(&is, other + lists.clock, 8); }
+    const double later = is - was;
     std::vector<uint64_t> own; for (int w : told()) own.push_back(block[w]);
     const double up = (double)y - n.y;
     n.x = m.x; n.y = y; std::memcpy(at, &n, sizeof n);
@@ -631,7 +635,14 @@ gdp::ShotPtr Physics::made(gdp::Shot const& origin, gdp::State const& example, g
     std::memcpy(at + second, other + second, second);
     for (int k = 0; k < 2; ++k) { std::memcpy(at + k * second + kSnapped, &from.snapped[k], 8); std::memcpy(at + k * second + kApart, &from.apart[k], 8); }
     for (auto const& p : lists.own) std::memcpy(at + 2 * second + p.at, other + 2 * second + p.at, p.size);
-    for (size_t i = 0; i < own.size(); ++i) { const int w = told()[i]; const uint64_t mask = compared()[w]; block[w] = (block[w] & ~mask) | (own[i] & mask); }
+    // What tells plays apart is this one's, except for the block it has snapped to, which is what `origin` has.
+    for (size_t i = 0; i < own.size(); ++i) {
+        const int w = told()[i], inside = w % l.playerWords; const uint64_t mask = compared()[w];
+        if (w < 2 * l.playerWords && (inside == kSnapped / 8 || inside == kApart / 8)) continue;
+        block[w] = (block[w] & ~mask) | (own[i] & mask);
+    }
+    // When something has begun is remembered as the time of then. The example may be from an earlier step.
+    for (auto const& p : lists.times) { double v; std::memcpy(&v, at + p.at, 8); if (v > 0) v += later; std::memcpy(at + p.at, &v, 8); }
     auto shot = std::const_pointer_cast<gdp::Shot>(pack(block, common(), from.extra));
     auto& out = static_cast<Flight&>(*shot);
     out.level = from.level; out.presses = from.presses;

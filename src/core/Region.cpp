@@ -375,8 +375,16 @@ class Search {
         Game::Words left = *m.over; m_sim.game->kept(before, *s.shot, left);
         return left.size() == m.over->size() ? m.over : left.empty() ? Over{} : std::make_shared<Game::Words const>(std::move(left));
     }
-    // What the game would be given for a manner, apart from where it is.
-    static Shot const* face(Manner const& m) { return m.state.shot ? m.state.shot.get() : m.example ? m.example->shot.get() : nullptr; }
+    // What the game is given for a manner. One that is put together is made only once in a step; where it is does not matter here.
+    std::unordered_map<Manner const*, ShotPtr> m_faces;
+    std::unordered_map<int, ShotPtr> m_nextFaces;
+    Shot const* face(Manner const& m) {
+        if (m.state.shot) return m.state.shot.get();
+        const bool next = !m_next.empty() && &m >= m_next.data() && &m < m_next.data() + m_next.size();
+        auto& known = next ? m_nextFaces[(int)(&m - m_next.data())] : m_faces[&m];
+        if (!known) known = shotOf(m, m.state.p1.y);
+        return known.get();
+    }
     std::unordered_map<uint64_t, Over> m_overs;                    // of this step: most manners have the same as others
     static constexpr size_t kMostWords = 96;
     // `more` on top of what `over` has. Of each, one other value is enough: it is tried again and again.
@@ -405,14 +413,15 @@ class Search {
         std::vector<int> out; for (auto const& o : all) out.push_back(o.first);
         return out;
     }
+    static Game::Words own(Over const& over) { return over ? *over : Game::Words{}; }
     // A step that is taken over from another play leaves this one with what that one had. So whatever it had itself, and the step does not write, is one of the values to be tried.
-    Over taken(Known::Part const& part, Manner const& from) {
+    Over taken(Known::Part const& part, Manner const& from, Manner const& to) {
         auto written = [&](auto const& o) { return std::binary_search(part.wrote.begin(), part.wrote.end(), o.first); };
         Over over = from.over;
         if (over && std::any_of(over->begin(), over->end(), written)) { Game::Words left = *over; std::erase_if(left, written); over = left.empty() ? Over{} : with({}, std::move(left)); }
-        Shot const* mine = face(from);
-        if (!mine || mine == part.after->shot.get()) return over;
-        Game::Words more; m_sim.game->differs(*part.after->shot, *mine, more); std::erase_if(more, written);
+        Shot const *mine = face(from), *other = face(to);
+        if (!mine || !other) return over;
+        Game::Words more; m_sim.game->differs(*other, *mine, more); std::erase_if(more, written);
         // Its own values come first: what they were joined with is less likely to be what the game has in the end.
         if (more.size() >= kMostWords || !over) return with({}, std::move(more));
         return with(over, std::move(more));
@@ -616,8 +625,8 @@ class Search {
             auto& m = m_next[at];
             m.clicks = !s.p1.button; m.loose = part.loose; m.behind = behind; m.stance = part.stance; m.origin = from.origin; m.example = part.after; m.now = first.after;
             m.since = button == from.state.p1.button ? from.since : std::make_shared<Game::Trail const>(tick, button, from.since);
-            s.shot.reset(); m.state = std::move(s); m.over = taken(part, from); m.met = 0;
-        } else joins(m_next[at], false, *part.after->shot, taken(part, from));
+            s.shot.reset(); m.state = std::move(s); m.met = 0; m.over = taken(part, from, m);
+        } else m_next[at].over = with(m_next[at].over, own(taken(part, from, m_next[at])));
         return at;
     }
     // This manner at a height, for the game.
@@ -772,7 +781,7 @@ class Search {
         std::vector<Job> jobs; std::vector<Zone> parts;
         forget();
         if (m_moved.size() > 200'000) m_moved.clear();
-        m_first.clear(); m_goes.clear(); m_held.clear(); m_heldOver.clear(); m_kinds.clear(); m_twins.clear(); m_shown.clear(); m_overs.clear();
+        m_first.clear(); m_goes.clear(); m_held.clear(); m_heldOver.clear(); m_kinds.clear(); m_twins.clear(); m_shown.clear(); m_overs.clear(); m_faces.clear(); m_nextFaces.clear();
         // Of each group that moves on alike, one is asked first; it answers for the time and the way along the level.
         for (int i = 0; i < (int)m_now.size(); ++i) {
             Manner& m = m_now[i];
@@ -914,7 +923,7 @@ class Search {
         if (j.touch == 2 || m_table.contains(j.key)) return;
         Known k;
         for (Piece const& p : piecesOf(j, tick)) {
-            if (p.to == kDead) { k.parts.push_back({p, {}}); continue; }
+            if (p.to == kDead) { k.parts.push_back({p, {}, 0, 0, {}}); continue; }
             const auto end = std::find_if(j.ends.begin(), j.ends.end(), [&](auto const& e) { return e.to == p.to && e.y >= p.lo && e.y <= p.hi; });
             if (end == j.ends.end()) return;
             State before = m_now[j.from].state;

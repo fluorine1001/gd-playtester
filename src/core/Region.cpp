@@ -1888,7 +1888,8 @@ class Search {
                 int from = std::max(0, (broke >= 0 ? broke : last) - back); while (from > 0 && m_waiting[from].empty()) --from;
                 if (m_waiting[from].empty()) { from = 0; while (from <= last && from < (int)m_waiting.size() && m_waiting[from].empty()) ++from; }
                 if (from > last || from >= (int)m_waiting.size()) { if (lost) { r.why = "not everything could be kept"; r.dropped = true; } else m_goal = deep - 1; return !lost; }
-                ++r.sweeps; back = std::min(back * 2, 1 << 20); if (std::exchange(cut, false)) together = std::min(together * 2, kMostTogether); // else it was not for lack of room
+                ++r.sweeps; if (std::exchange(cut, false) && back >= 480) together = std::min(together * 2, kMostTogether); // before that, going back fills other gaps
+                back = std::min(back * 2, 1 << 20);
                 t = from; continue;
             }
             if (t > last && last >= 0) last = broke = -1; // past it

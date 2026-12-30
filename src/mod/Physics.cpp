@@ -270,7 +270,7 @@ std::array<uint64_t, 3> play::cores(std::vector<uint64_t> const& block) {
     };
     auto const base = (char const*)(block.data() + 2 * l.playerWords);
     add(base, own);
-    for (auto const& [w, mask, most] : told()) { const uint64_t v = most ? std::min(most, ago(block, w, block[w])) : block[w] & mask; mix(h, v); mix(e, v); mix(q, v); }
+    for (auto const& [w, mask, most] : told()) { const uint64_t v = most ? std::min(most, ago(block, w, block[w])) : block[w] & mask; mix(h, v); mix(e, v); if (!most) mix(q, v); } // how long ago something was makes plays different, but hardly in what they can do
     // The portal it has flown into decides where the floor and the ceiling are, and also from which moment on. Plays that walk leave the
     // camera there, which counts for nothing.
     static const int middle = [&] { for (auto const& f : l.own) if (std::string_view(f.name) == "m_unkInt14" || std::string_view(f.name) == "m_flyCameraTargetY") return f.at; return -1; }();
@@ -697,7 +697,7 @@ bool Physics::tell(int word, uint64_t bits, gdp::Shot const& s, uint64_t other) 
     if (momentAt(word)) {
         std::vector<uint64_t> block; unpack(static_cast<Flight const&>(s), common(), block);
         const uint64_t a = ago(block, word, block[word]), b = ago(block, word, other);
-        if (a != b) most = std::max<uint64_t>(2 * std::min(a, b), 240); // a quarter of a second, as what is known of flips, modes and slopes has ended by then
+        if (a != b) most = std::max<uint64_t>(2 * std::min(a, b), 194); // 0.2 seconds, after which what is known of flips and modes has ended
     }
     auto more = std::make_unique<std::vector<Learned>>(told());
     const auto it = std::find_if(more->begin(), more->end(), [&](Learned const& t) { return t.word == word; });

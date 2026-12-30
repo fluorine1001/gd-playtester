@@ -1719,7 +1719,8 @@ class Search {
         now.swap(m_now); m_now.clear();
         m_waiting.resize(1); m_done.resize(1); m_loose.resize(1);
         now[0].ready = true; now[0].tired = {{now[0].at[0].lo, now[0].at[0].hi, m_sec.start.p1.strain, m_sec.start.p1.wait}}; describe(m_layers[0], now, start);
-        int back = 60, together = most, last = -1, deep = 0, broke = -1;
+        constexpr int kPast = 120; // so many steps further on, what has ended before is no longer the reason
+        int back = 60, together = most, last = -1, deep = 0, broke = -1, hard = -1;
         for (int t = 0;;) {
             // Those that come from before, and those that wait here.
             if ((int)m_waiting.size() <= t + 1) { m_waiting.resize(t + 2); m_done.resize(t + 2); m_loose.resize(t + 2); }
@@ -1809,14 +1810,16 @@ class Search {
             }
             if (m_now.empty()) {
                 // Nothing goes on from here. Back to where others wait, further each time.
-                last = std::max(last, t); deep = std::max(deep, t);
+                last = std::max(last, t); deep = std::max(deep, t); hard = std::max(hard, last);
                 int from = std::max(0, (broke >= 0 ? broke : last) - back); while (from > 0 && m_waiting[from].empty()) --from;
                 if (m_waiting[from].empty()) { from = 0; while (from <= last && from < (int)m_waiting.size() && m_waiting[from].empty()) ++from; }
                 if (from > last || from >= (int)m_waiting.size()) { if (lost) { r.why = "not everything could be kept"; r.dropped = true; } else m_goal = deep - 1; return !lost; }
                 ++r.sweeps; back = std::min(back * 2, 1 << 20); if (std::exchange(cut, false)) together = std::min(together * 2, kMostTogether); // else it was not for lack of room
                 t = from; continue;
             }
-            if (t > last && last >= 0) { last = broke = -1; back = 60; together = most; } // past it
+            if (t > last && last >= 0) last = broke = -1; // past it
+            // One that ends a few steps later has most likely the same reason, so it is not looked for from close by once more.
+            if (hard >= 0 && t > hard + kPast) { hard = -1; back = 60; together = most; }
             while ((int)r.width.size() <= t) r.width.push_back(0);
             r.width[t] = std::max(r.width[t], (int)m_now.size()); r.manners += (long long)m_now.size();
             { size_t more = done.size(); for (auto const& m : m_now) more += m.tired.size(); done.reserve(more); } // there are many steps, so no room to spare

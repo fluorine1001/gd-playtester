@@ -537,7 +537,7 @@ class Search {
     struct End { float y; State state; int to; };
     std::vector<Over> m_heldOver;
     std::vector<State> m_held; std::unordered_map<uint64_t, int> m_kinds; // of this step, for lines
-    struct Job { int from; bool button; Range at; std::vector<Sample> samples, more; int touch = 2; uint64_t key = 0, shape = 0; bool done = false; std::vector<End> ends; float by = 0;
+    struct Job { int from; bool button; Range at; std::vector<Sample> samples, more; int touch = 2; uint64_t key = 0, shape = 0; bool done = false; uint64_t id = 0; std::vector<End> ends; float by = 0;
         float moves = 0; bool sure = false; // how far it goes, see `aim`
         bool told = false;    // by two others, see `tell`
         bool begun = false;   // it is known where to look for edges
@@ -552,6 +552,7 @@ class Search {
     };
     struct Ask { int from; bool button; float y; int to = kDead; float at = 0; Job* job = nullptr; int info = 0, held = -1; };
     std::vector<Ask> m_asks;
+    uint64_t m_jobs = 0; // each has a number of its own: the place in the memory is soon used by another one
     Crew m_crew{std::min(3, spareCores())};
 
     // Objects that are turned meet the player's box as that is turned. So before one can be reached plays only go on as one if they are turned
@@ -714,7 +715,7 @@ class Search {
                 a.info = infoOf(w.info); a.at = s.p1.y;
                 const Over over = goesOn(m_now[a.from], a.y, *w.from, s, a.button, w.info, s.dead() ? 0 : w.key, !a.job
                     // Of a range the ends and the first with each outcome; those in between only tell where that changes.
-                    || (!a.job->tried && (a.y == a.job->at.lo || (a.y == a.job->at.hi && a.job->touch) || m_shown.insert(mix(mix((uint64_t)(uintptr_t)a.job, s.dead() ? (uint64_t)(uint32_t)w.info.killer : w.key), 0x99)).second)));
+                    || (!a.job->tried && (a.y == a.job->at.lo || (a.y == a.job->at.hi && a.job->touch) || m_shown.insert(mix(mix(a.job->id ? a.job->id : a.job->id = ++m_jobs, s.dead() ? (uint64_t)(uint32_t)w.info.killer : w.key), 0x99)).second)));
                 if (s.dead()) continue;
                 m_goes[along(m_now[a.from].state, a.button)] = s.p1.x; m_ahead = s.p1.x - m_now[a.from].state.p1.x;
                 s.p1.strain = s.p1.wait = 0;

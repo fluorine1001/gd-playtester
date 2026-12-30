@@ -154,7 +154,8 @@ void play::readBlock(GJBaseGameLayer* layer, std::vector<uint64_t>& block, bool 
     for (int k = 0; k < 2; ++k) {
         auto p = playerOf(layer, k);
         auto at = block.data() + k * l.playerWords;
-        const Nodes n{p->getPositionX(), p->getPositionY(), p->getRotationX(), p->getRotationY(), p->getScaleX(), p->getScaleY(), holds(p), down};
+        // A mini portal lets the picture shrink little by little, by the computer's clock. What counts is the size it ends with.
+        const Nodes n{p->getPositionX(), p->getPositionY(), p->getRotationX(), p->getRotationY(), std::copysign(p->m_vehicleSize, p->getScaleX()), std::copysign(p->m_vehicleSize, p->getScaleY()), holds(p), down};
         std::memcpy(at, &n, sizeof n);
         gather<kPlayer>(p, at);
     }
@@ -209,7 +210,8 @@ static std::vector<uint64_t> const& compared() {
             leave(at, (int)offsetof(Nodes, scaleX));
             for (auto const& f : l.player) {
                 const std::string_view n = f.name;
-                if (n.find("osition") != n.npos || n.find("otation") != n.npos || n == NAME(LAST_POSITION) || n == NAME(LAST_ROTATION)) leave(at + f.at, f.size);
+                if (n.find("osition") != n.npos || n.find("otation") != n.npos || n == NAME(LAST_POSITION) || n == NAME(LAST_ROTATION)
+                    || n == "m_lastJumpTime") leave(at + f.at, f.size); // that one is by the computer's clock, not by the level's, so it is never the same
             }
         }
         return out;
@@ -888,12 +890,17 @@ void Recording::clear(Recording const& like) {
 void Recording::step(PlayLayer* layer, int tick, bool button) {
     m_tick = tick;
     if (!problem.empty()) return;
-    if (tick == 0) for (int k = 0; k < 2; ++k) { // a restart leaves this clock running, so every flight would have another time
-        auto& time = playerOf(layer, k)->m_totalTime;
-        if (shared->clocked) time = shared->clock[k]; else shared->clock[k] = time;
+    if (tick == 0) { // a restart leaves this clock running, and how long it has been before the first one is never the same: so every flight, and every launch, would have another time, rounded otherwise
+        constexpr double kClock = 4; // long enough ago for what has been before
+        for (int k = 0; k < 2; ++k) {
+            auto p = playerOf(layer, k); const double by = kClock - p->m_totalTime; if (by == 0) continue;
+            for (auto const& f : layout().player) if (f.real && f.size == 8 && moment(f.name) && std::string_view(f.name) != "m_lastJumpTime") { // what was just now stays just now
+                double at; std::memcpy(&at, (char*)p + f.from, 8); if (at > 0) { at = std::max(0., at + by); std::memcpy((char*)p + f.from, &at, 8); }
+            }
+            p->m_totalTime = shared->clock[k] = kClock;
+        }
+        layer->m_gameState.m_totalTime = shared->levelClock = kClock; shared->clocked = true; // the players take theirs over from the level at the next step
     }
-    // The players take theirs over from the level at the next step.
-    if (tick == 0) { auto& time = layer->m_gameState.m_totalTime; if (shared->clocked) time = shared->levelClock; else shared->levelClock = time; shared->clocked = true; }
     const bool store = keep || (expected && tick == expectedAt);
     if (store) {
         std::vector<uint64_t> block; readBlock(layer, block, button);

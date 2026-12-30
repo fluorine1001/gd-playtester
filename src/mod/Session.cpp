@@ -1066,7 +1066,8 @@ bool Session::takeOver() {
     gdp::Simulator like(job.world);
     like.speeds = job.speeds;
     if (!job.plain->problem.empty()) { job.checked = job.plain->problem; return false; }
-    static const bool recalled = [] { Physics::recall(Mod::get()->getSavedValue<std::string>("learned", "")); return true; }(); (void)recalled;
+    // The first ones have been found by the search in levels that have been tried. Anything else it finds as it goes.
+    static const bool recalled = [] { Physics::recall("0 m_isOutOfBounds 0 0\n0 m_lastFlipTime 0 194\n0 m_slopeStartTime 0 194\n2 m_unkInt14 0 0\n"); Physics::recall(Mod::get()->getSavedValue<std::string>("learned", "")); return true; }(); (void)recalled;
     job.game = std::make_unique<Physics>(PlayLayer::get(), like, job.world, job.plain);
     const bool plain = job.game->check(job.plain), other = job.game->check(job.other);
     job.checked = job.game->summary();

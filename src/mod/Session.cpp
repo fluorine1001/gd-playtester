@@ -224,8 +224,10 @@ gdp::Player readPlayer(GJBaseGameLayer* layer, PlayerObject* p, bool dual) {
     gdp::Player out;
     out.sideways = p->m_isSideways;
     out.left = p->m_isGoingLeft;
-    out.x = out.sideways ? p->m_position.y : p->m_position.x;
-    out.y = out.anchor = out.sideways ? p->m_position.x : p->m_position.y;
+    // Not m_position: with several steps in one picture the game only brings that up to date after the last of them.
+    const CCPoint at = p->getPosition();
+    out.x = out.sideways ? at.y : at.x;
+    out.y = out.anchor = out.sideways ? at.x : at.y;
     out.vy = p->m_yVelocity;
     out.mode = modeOf(p);
     out.speed = (uint8_t)speedIndex(p->m_playerSpeed);
@@ -885,7 +887,7 @@ void Session::beforeStep(PlayLayer* layer) {
     const auto& path = g.play.path;
     if (m_tick < (int)path.size()) {
         if (phase == Phase::Playing) m_flown.push_back({path[m_tick].button, readPlayer(layer, layer->m_player1, layer->m_gameState.m_isDualMode), layer->m_gameState.m_isDualMode, readPlayer(layer, layer->m_player2, true)});
-        auto const& at = layer->m_player1->m_position;
+        const CCPoint at = layer->m_player1->getPosition(); // see `readPlayer`
         g.drift = std::max({g.drift, std::fabs(at.y - path[m_tick].y), std::fabs(at.x - path[m_tick].x)});
     }
     if (m_tick >= g.play.steps) {

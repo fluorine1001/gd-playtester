@@ -337,8 +337,8 @@ class Search {
 
     struct Known { struct Part { Piece piece; std::shared_ptr<State const> after; uint64_t loose = 0, stance = 0; std::vector<int> wrote; }; std::vector<Part> parts; mutable int used = 0;
         // Between which heights that holds where nothing is met: it has been asked at both. The game has limits of its own there, too, like how high up a level goes.
-        // `tried`: what has made no difference to it, in order.
-        float lo = 1, hi = 0; std::vector<int> tried; }; // `used`: when last
+        // `tried`: what sorts of differences have made none to it, in order, see Game::sorts.
+        float lo = 1, hi = 0; std::vector<uint64_t> tried; }; // `used`: when last
 
     // ---- whether plays taken for the same are the same -------------------------------------------------------
     //
@@ -392,8 +392,12 @@ class Search {
     }
     std::unordered_map<uint64_t, Over> m_overs;                    // of this step: most manners have the same as others
     static constexpr size_t kMostWords = 96;
-    // `more` on top of what `over` has. Of each, one other value is enough: it is tried again and again.
-    Over with(Over const& over, Game::Words more) {
+    // `more` on top of what `over` has. Of each member one other value is enough: it is tried again and again. `mine`: what the manner itself has.
+    Over with(Over over, Game::Words more, Shot const* mine = nullptr) {
+        if (over && mine && !more.empty()) {
+            Game::Words fuller = *over; m_sim.game->fill(*mine, fuller, more);
+            if (fuller != *over) over = std::make_shared<Game::Words const>(std::move(fuller));
+        }
         if (over) std::erase_if(more, [&](auto const& o) { return std::any_of(over->begin(), over->end(), [&](auto const& p) { return p.first == o.first; }); });
         if (more.empty() || (over && over->size() >= kMostWords)) return over;
         if (over) more.insert(more.end(), over->begin(), over->end());
@@ -411,7 +415,7 @@ class Search {
         if (!mine || (m.over && m.over->size() >= kMostWords)) return;
         Game::Words more; if (mine != &shot) m_sim.game->differs(*mine, shot, more);
         if (over && over != m.over) more.insert(more.end(), over->begin(), over->end());
-        m.over = with(m.over, std::move(more));
+        m.over = with(m.over, std::move(more), mine);
     }
     std::vector<int> wrote(Shot const& before, Shot const& after) const {
         Game::Words all; m_sim.game->differs(before, after, all);
@@ -429,7 +433,7 @@ class Search {
         Game::Words more; m_sim.game->differs(*other, *mine, more); std::erase_if(more, written);
         // Its own values come first: what they were joined with is less likely to be what the game has in the end.
         if (more.size() >= kMostWords || !over) return with({}, std::move(more));
-        return with(over, std::move(more));
+        return with(over, std::move(more), other);
     }
     // How a play goes on with some of these values put in, for `steps` steps with the button like that, and later the other way.
     std::vector<State> flown(Twin const& t, std::span<std::pair<int, uint64_t> const> words, int tick, int steps, int change, uint64_t only = ~0ull) {
@@ -638,7 +642,7 @@ class Search {
             m.clicks = !s.p1.button; m.loose = part.loose; m.behind = behind; m.stance = part.stance; m.origin = from.origin; m.example = part.after; m.now = first.after;
             m.since = button == from.state.p1.button ? from.since : std::make_shared<Game::Trail const>(tick, button, from.since);
             s.shot.reset(); m.state = std::move(s); m.met = 0; m.over = taken(part, from, m);
-        } else m_next[at].over = with(m_next[at].over, own(taken(part, from, m_next[at])));
+        } else m_next[at].over = with(m_next[at].over, own(taken(part, from, m_next[at])), face(m_next[at]));
         return at;
     }
     // This manner at a height, for the game.
@@ -795,7 +799,7 @@ class Search {
         std::vector<Job> jobs; std::vector<Zone> parts;
         forget();
         if (m_moved.size() > 200'000) m_moved.clear();
-        m_first.clear(); m_goes.clear(); m_held.clear(); m_heldOver.clear(); m_kinds.clear(); m_twins.clear(); m_shown.clear(); m_overs.clear(); m_faces.clear(); m_nextFaces.clear();
+        m_first.clear(); m_goes.clear(); m_held.clear(); m_heldOver.clear(); m_kinds.clear(); m_twins.clear(); m_shown.clear(); m_sorts.clear(); m_overs.clear(); m_faces.clear(); m_nextFaces.clear();
         // Of each group that moves on alike, one is asked first; it answers for the time and the way along the level.
         for (int i = 0; i < (int)m_now.size(); ++i) {
             Manner& m = m_now[i];
@@ -953,8 +957,16 @@ class Search {
         return (j.touch != 0 || (k.lo <= j.at.lo && j.at.hi <= k.hi)) && tried(j, k);
     }
     bool tried(Job const& j, Known const& k) const {
-        auto const& over = m_now[j.from].over;
-        return !over || std::all_of(over->begin(), over->end(), [&](auto const& o) { return std::binary_search(k.tried.begin(), k.tried.end(), o.first); });
+        auto const& all = sortsOf(m_now[j.from]);
+        return std::includes(k.tried.begin(), k.tried.end(), all.begin(), all.end());
+    }
+    mutable std::unordered_map<Manner const*, std::vector<uint64_t>> m_sorts; // of this step
+    std::vector<uint64_t> const& sortsOf(Manner const& m) const {
+        static const std::vector<uint64_t> none;
+        if (!m.over) return none;
+        const auto [it, fresh] = m_sorts.try_emplace(&m);
+        if (fresh) if (Shot const* mine = const_cast<Search*>(this)->face(m)) m_sim.game->sorts(*mine, *m.over, it->second);
+        return it->second;
     }
     // Makes it hold for this one as well, which has been asked. One that goes on otherwise is asked every time.
     void spread(Job const& j, int tick) {
@@ -969,7 +981,7 @@ class Search {
             ++r.spread;
             if (k.lo > k.hi) k.lo = j.at.lo, k.hi = j.at.hi; else k.lo = std::min(k.lo, j.at.lo), k.hi = std::max(k.hi, j.at.hi);
         }
-        if (m.over) for (auto const& [w, v] : *m.over) if (const auto at = std::lower_bound(k.tried.begin(), k.tried.end(), w); at == k.tried.end() || *at != w) k.tried.insert(at, w);
+        for (uint64_t w : sortsOf(m)) if (const auto at = std::lower_bound(k.tried.begin(), k.tried.end(), w); at == k.tried.end() || *at != w) k.tried.insert(at, w);
     }
     bool look(Job& j, Known const& k, First const& first, int tick) {
         use(k);

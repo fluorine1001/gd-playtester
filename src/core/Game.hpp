@@ -106,6 +106,9 @@ public:
     virtual void differs(Shot const& a, Shot const& b, Words& out) const { (void)a; (void)b; out.clear(); } // as they are in `b`
     virtual void kept(Shot const& before, Shot const& after, Words& io) const { (void)before; (void)after; io.clear(); } // what this step has not written over
     virtual ShotPtr overlaid(Shot const& s, std::pair<int, uint64_t> const* words, size_t count, uint64_t only = ~0ull) const { (void)s; (void)words; (void)count; (void)only; return nullptr; } // `only`: these bits of them
+    // What sort of difference each of these makes to `own`: which member, and roughly from what to what. In order.
+    virtual void sorts(Shot const& own, Words const& over, std::vector<uint64_t>& out) const { (void)own; out.clear(); for (auto const& o : over) out.push_back((uint64_t)o.first); }
+    virtual void fill(Shot const& own, Words& io, Words const& more) const { (void)own; (void)io; (void)more; } // members in which the words in `io` are like `own` take what `more` has
     virtual std::vector<uint64_t> members(int word) const { (void)word; return {}; } // which bits of it belong together
     virtual bool tell(int word, uint64_t bits, Shot const& s, uint64_t other) { (void)word; (void)bits; (void)s; (void)other; return false; } // seen in `s`, which goes otherwise with `other`;  // from now on plays that differ in it are never the same; false if that was so already
     virtual std::string called(int word, uint64_t bits) const { (void)bits; return std::to_string(word); }

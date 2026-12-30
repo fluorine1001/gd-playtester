@@ -607,6 +607,57 @@ std::vector<uint64_t> Physics::members(int word) const {
     return out;
 }
 
+// The members of each word, as above, and what they are.
+struct Member { uint64_t mask; int at, size; bool real, moment; };
+static std::vector<std::vector<Member>> const& membersOf() {
+    static const auto all = [] {
+        auto const& l = layout(); std::vector<std::vector<Member>> out(kWords);
+        for (int w = 0; w < kWords; ++w) {
+            const bool ours = w >= 2 * l.playerWords; const int from = 8 * (ours ? w - 2 * l.playerWords : w % l.playerWords); uint64_t rest = compared()[w];
+            for (auto const& f : ours ? l.own : l.player) if (f.at < from + 8 && f.at + f.size > from) {
+                uint64_t m = 0; for (int i = std::max(f.at, from); i < std::min(f.at + f.size, from + 8); ++i) m |= 0xFFull << ((i - from) * 8);
+                if (m &= rest) { out[w].push_back({m, std::max(f.at, from) - from, f.size, f.real, momentAt(w)}); rest &= ~m; }
+            }
+            if (rest) out[w].push_back({rest, 0, 0, false, false});
+        }
+        return out;
+    }();
+    return all;
+}
+// A flag has only two values, so each pair of them says it all. For times and other numbers it matters on which side of some limit they are, and nobody
+// has said where that is: so it is tried anew whenever one of the two is of another magnitude.
+void Physics::sorts(gdp::Shot const& own, Words const& over, std::vector<uint64_t>& out) const {
+    static thread_local std::vector<uint64_t> block; unpack(static_cast<Flight const&>(own), common(), block); out.clear();
+    for (auto const& [w, v] : over) for (auto const& m : membersOf()[w]) if ((block[w] ^ v) & m.mask) {
+        auto sort = [&, w = w](uint64_t word) -> uint64_t {
+            if (m.moment) return std::min<uint64_t>(std::bit_width(ago(block, w, word) / 16), 10);
+            const uint64_t is = word >> (8 * m.at);
+            if (m.real && (m.size == 4 || m.size == 8)) {
+                const double d = m.size == 4 ? (double)std::bit_cast<float>((uint32_t)is) : std::bit_cast<double>(is);
+                return !std::isfinite(d) ? 63 : d == 0 ? 0 : (uint64_t)(std::clamp(std::ilogb(d), -4, 20) + 5) << 1 | (uint64_t)(d < 0);
+            }
+            if (m.size == 1) return is & 0xFF;
+            if (m.size == 4) return (uint64_t)std::clamp((int32_t)(uint32_t)is, -1, 30) & 63;
+            return (word & m.mask) != 0;
+        };
+        out.push_back((uint64_t)w << 24 | (uint64_t)m.at << 20 | (sort(block[w]) & 0x3FF) << 10 | (sort(v) & 0x3FF));
+    }
+    std::sort(out.begin(), out.end());
+}
+void Physics::fill(gdp::Shot const& own, Words& io, Words const& more) const {
+    static thread_local std::vector<uint64_t> block; bool ready = false;
+    for (auto const& [w, v] : more) {
+        auto const& members = membersOf()[w];
+        if (members.size() < 2) continue;
+        const auto it = std::lower_bound(io.begin(), io.end(), w, [](auto const& o, int k) { return o.first < k; }); // they are in order
+        if (it != io.end() && it->first == w && it->second != v) {
+            uint64_t& u = it->second;
+            if (!std::exchange(ready, true)) unpack(static_cast<Flight const&>(own), common(), block);
+            for (auto const& m : members) if (!((u ^ block[w]) & m.mask)) u = (u & ~m.mask) | (v & m.mask);
+        }
+    }
+}
+
 static std::mutex s_telling;
 std::string Physics::learned() {
     auto const& l = layout(); std::string out;

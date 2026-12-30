@@ -297,6 +297,8 @@ public:
     // What has been learned so far about what tells plays apart, by name, and taken up again. It is only quicker: what is missing is found anew.
     static std::string learned();
     static void recall(std::string const& from);
+    void sorts(gdp::Shot const& own, Words const& over, std::vector<uint64_t>& out) const override;
+    void fill(gdp::Shot const& own, Words& io, Words const& more) const override;
     std::vector<uint64_t> members(int word) const override;
     bool tell(int word, uint64_t bits, gdp::Shot const& s, uint64_t other) override;
     std::string called(int word, uint64_t bits) const override;

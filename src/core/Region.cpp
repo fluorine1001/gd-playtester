@@ -96,7 +96,7 @@ struct Manner {
     std::vector<Range> at; std::vector<Tired> tired; // `tired`: only for one way
     std::vector<Piece> pieces[2];
     bool clicks = false;             // the button is not down yet
-    std::shared_ptr<Game::Words const> over; int met = 0; // what else those taken for the same with it had, see Search::twin; and how many there were
+    std::shared_ptr<Game::Words const> over; int met = 0; // what else those taken for the same with it had, see Search::twins; `met`: on a line, whether that is set
     int id = 0; bool ready = false;  // its place in the layer; `ready`: put together for this step
 };
 
@@ -335,6 +335,8 @@ class Search {
     }
     std::vector<Manner> m_now, m_next; std::unordered_map<uint64_t, int> m_known;
 
+    struct Known { struct Part { Piece piece; std::shared_ptr<State const> after; uint64_t loose = 0, stance = 0; std::vector<int> wrote; }; std::vector<Part> parts; mutable int used = 0; }; // `used`: when last
+
     // ---- whether plays taken for the same are the same -------------------------------------------------------
     //
     // Which of all the game keeps about a player decides how a play goes on is not known for sure, and what is missing in the keys
@@ -362,30 +364,58 @@ class Search {
         if (!s.dead()) h |= (uint64_t)s.p1.mode << 12 | (uint64_t)s.p1.grounded << 16 | (uint64_t)s.p1.onSlope << 17 | (uint64_t)s.p1.mini << 18 | (uint64_t)s.p1.flipped << 19 | (uint64_t)s.dual << 20 | (uint64_t)s.p1.dashing << 21
             | (uint64_t)s.p1.speed << 22 | (uint64_t)(bits(s.p1.floor) != bits(m.state.p1.floor)) << 26;
         for (int k = 0; k < info.count; ++k) h = mix(h, (uint64_t)info.events[k].kind << 1 | (uint64_t)(info.events[k].id < 0));
+        if (!s.dead() && s.p1.grounded && !m.state.p1.grounded) h = mix(h, (uint64_t)(uint32_t)s.p1.surface); // coming down on each block is something of its own
+        else if (s.dead()) h = mix(h, (uint64_t)(uint32_t)info.killer);
         if (m_shown.insert(mix(h, (uint64_t)(uintptr_t)m.over.get())).second) {
             bool wanted = false;
-            for (auto const& [w, v] : *m.over) wanted |= std::has_single_bit((unsigned)++m_shows[mix(h, (uint64_t)w)]);
+            for (auto const& [w, v] : *m.over) { const int n = ++m_shows[mix(h, (uint64_t)w)]; wanted |= n <= 3 || std::has_single_bit((unsigned)n); }
             if (wanted) { State from = m.state; if (m.lined) put(from, m.line.to(y)); else from.p1.y = y; from.shot = std::const_pointer_cast<Shot>(before.shared_from_this()); m_twins.push_back({std::move(from), s, button, m.lined || !plain(s), key, m.over}); }
         }
         if (s.dead()) return {};
         Game::Words left = *m.over; m_sim.game->kept(before, *s.shot, left);
         return left.size() == m.over->size() ? m.over : left.empty() ? Over{} : std::make_shared<Game::Words const>(std::move(left));
     }
-    // One more that is taken for the same as `m`, or the first one.
-    void joins(Manner& m, bool fresh, ShotPtr const& shot, float y, Over const& over) {
-        constexpr size_t kMostWords = 96;
-        if (fresh) { m.over = over; m.met = 0; return; }
-        if (++m.met > 3 && !std::has_single_bit((unsigned)m.met)) return;
-        const ShotPtr mine = m.state.shot ? m.state.shot : shotOf(m, y);
-        if (!mine || !shot || mine == shot) return;
-        Game::Words more; m_sim.game->differs(*mine, *shot, more);
-        if (over) for (auto const& o : *over) more.push_back(o);
-        if (m.over) std::erase_if(more, [&](auto const& o) { return std::any_of(m.over->begin(), m.over->end(), [&](auto const& p) { return p.first == o.first; }); });
+    // What the game would be given for a manner, apart from where it is.
+    static Shot const* face(Manner const& m) { return m.state.shot ? m.state.shot.get() : m.example ? m.example->shot.get() : nullptr; }
+    std::unordered_map<uint64_t, Over> m_overs;                    // of this step: most manners have the same as others
+    static constexpr size_t kMostWords = 96;
+    // `more` on top of what `over` has. Of each, one other value is enough: it is tried again and again.
+    Over with(Over const& over, Game::Words more) {
+        if (over) std::erase_if(more, [&](auto const& o) { return std::any_of(over->begin(), over->end(), [&](auto const& p) { return p.first == o.first; }); });
+        if (more.empty() || (over && over->size() >= kMostWords)) return over;
+        if (over) more.insert(more.end(), over->begin(), over->end());
         std::stable_sort(more.begin(), more.end(), [](auto const& a, auto const& b) { return a.first < b.first; });
         more.erase(std::unique(more.begin(), more.end(), [](auto const& a, auto const& b) { return a.first == b.first; }), more.end());
-        if (more.empty() || (m.over && m.over->size() >= kMostWords)) return;
-        if (m.over) more.insert(more.end(), m.over->begin(), m.over->end());
-        m.over = std::make_shared<Game::Words const>(std::move(more));
+        uint64_t h = more.size(); for (auto const& [w, v] : more) h = mix(mix(h, (uint64_t)w), v);
+        auto& known = m_overs[h];
+        if (!known) known = std::make_shared<Game::Words const>(std::move(more));
+        return known;
+    }
+    // One more that is taken for the same as `m`, or the first one.
+    void joins(Manner& m, bool fresh, Shot const& shot, Over const& over) {
+        if (fresh) { m.over = over; return; }
+        Shot const* mine = face(m);
+        if (!mine || (m.over && m.over->size() >= kMostWords)) return;
+        Game::Words more; if (mine != &shot) m_sim.game->differs(*mine, shot, more);
+        if (over && over != m.over) more.insert(more.end(), over->begin(), over->end());
+        m.over = with(m.over, std::move(more));
+    }
+    std::vector<int> wrote(Shot const& before, Shot const& after) const {
+        Game::Words all; m_sim.game->differs(before, after, all);
+        std::vector<int> out; for (auto const& o : all) out.push_back(o.first);
+        return out;
+    }
+    // A step that is taken over from another play leaves this one with what that one had. So whatever it had itself, and the step does not write, is one of the values to be tried.
+    Over taken(Known::Part const& part, Manner const& from) {
+        auto written = [&](auto const& o) { return std::binary_search(part.wrote.begin(), part.wrote.end(), o.first); };
+        Over over = from.over;
+        if (over && std::any_of(over->begin(), over->end(), written)) { Game::Words left = *over; std::erase_if(left, written); over = left.empty() ? Over{} : with({}, std::move(left)); }
+        Shot const* mine = face(from);
+        if (!mine || mine == part.after->shot.get()) return over;
+        Game::Words more; m_sim.game->differs(*part.after->shot, *mine, more); std::erase_if(more, written);
+        // Its own values come first: what they were joined with is less likely to be what the game has in the end.
+        if (more.size() >= kMostWords || !over) return with({}, std::move(more));
+        return with(over, std::move(more));
     }
     // How a play goes on with some of these values put in, for `steps` steps with the button like that, and later the other way.
     std::vector<State> flown(Twin const& t, std::span<std::pair<int, uint64_t> const> words, int tick, int steps, int change) {
@@ -444,7 +474,6 @@ class Search {
     Regions r;
 
     // Steps of the game that hold for every place where nothing can be touched.
-    struct Known { struct Part { Piece piece; std::shared_ptr<State const> after; uint64_t loose = 0, stance = 0; }; std::vector<Part> parts; mutable int used = 0; }; // `used`: when last
     std::unordered_map<uint64_t, Known> m_table; int m_turn = 0;
     void use(Known const& k) const { std::atomic_ref(k.used).store(m_turn, std::memory_order_relaxed); }
     // What nobody has needed for a while is asked again if it should be needed after all.
@@ -587,8 +616,8 @@ class Search {
             auto& m = m_next[at];
             m.clicks = !s.p1.button; m.loose = part.loose; m.behind = behind; m.stance = part.stance; m.origin = from.origin; m.example = part.after; m.now = first.after;
             m.since = button == from.state.p1.button ? from.since : std::make_shared<Game::Trail const>(tick, button, from.since);
-            s.shot.reset(); m.state = std::move(s); m.over = from.over; m.met = 0;
-        } else if (!m_next[at].over) m_next[at].over = from.over;
+            s.shot.reset(); m.state = std::move(s); m.over = taken(part, from); m.met = 0;
+        } else joins(m_next[at], false, *part.after->shot, taken(part, from));
         return at;
     }
     // This manner at a height, for the game.
@@ -662,8 +691,8 @@ class Search {
                     }
                     if (!m_table.contains(a.job->key)) a.job->ends.push_back({a.y, s, kDead});
                 }
-                { const ShotPtr shot = s.shot; const float y = s.p1.y; bool fresh;
-                a.to = settle(std::move(s), w.loose, w.behind, w.key, tick + 1, &fresh); joins(m_next[a.to], fresh, shot, y, over); }
+                { const ShotPtr shot = s.shot; bool fresh;
+                a.to = settle(std::move(s), w.loose, w.behind, w.key, tick + 1, &fresh); joins(m_next[a.to], fresh, *shot, over); }
                 if (a.job && !a.job->ends.empty() && a.job->ends.back().y == a.y) a.job->ends.back().to = a.to;
             }
         }
@@ -727,7 +756,7 @@ class Search {
         const float from = placesOf(s)[lead], to = placesOf(m_held[b.held])[lead];
         const ShotPtr shot = s.shot; const size_t known = m_next.size();
         const int next = plain(s) && moves == 1 ? settle(std::move(s), tick + 1) : settle(s, moves, tick + 1);
-        if (auto& m = m_next[next]; m.lined) { if ((size_t)next >= known || !m.met) { m.over = m_heldOver[a.held]; m.met = 1; } else joins(m, false, shot, from, m_heldOver[a.held]); } else if (!m.over) m.over = m_heldOver[a.held];
+        if (auto& m = m_next[next]; m.lined) { if ((size_t)next >= known || !m.met) { m.over = m_heldOver[a.held]; m.met = 1; } else joins(m, false, *shot, m_heldOver[a.held]); } else if (!m.over) m.over = m_heldOver[a.held];
         return {a.y, b.y, fixed ? (from + to) / 2 : (float)(((double)from - a.y + to - b.y) / 2), next, a.info, fixed};
     }
 
@@ -743,7 +772,7 @@ class Search {
         std::vector<Job> jobs; std::vector<Zone> parts;
         forget();
         if (m_moved.size() > 200'000) m_moved.clear();
-        m_first.clear(); m_goes.clear(); m_held.clear(); m_heldOver.clear(); m_kinds.clear(); m_twins.clear(); m_shown.clear();
+        m_first.clear(); m_goes.clear(); m_held.clear(); m_heldOver.clear(); m_kinds.clear(); m_twins.clear(); m_shown.clear(); m_overs.clear();
         // Of each group that moves on alike, one is asked first; it answers for the time and the way along the level.
         for (int i = 0; i < (int)m_now.size(); ++i) {
             Manner& m = m_now[i];
@@ -891,7 +920,7 @@ class Search {
             State before = m_now[j.from].state;
             before.shot = shotOf(m_now[j.from], end->y);
             if (!before.shot || !m_sim.game->usual(before, end->state, tick)) return;
-            k.parts.push_back({p, std::make_shared<State const>(end->state), end->state.shot->loose(), end->state.shot->stance()});
+            k.parts.push_back({p, std::make_shared<State const>(end->state), end->state.shot->loose(), end->state.shot->stance(), wrote(*before.shot, *end->state.shot)});
         }
         k.used = m_turn; m_table.emplace(j.key, std::move(k));
     }
@@ -930,7 +959,7 @@ class Search {
             State before = m_now[j.from].state;
             before.shot = shotOf(m_now[j.from], a.y);
             if (!before.shot || !m_sim.game->usual(before, end->state, tick)) continue;
-            Known k; k.parts.push_back({{0, 0, gone.by(), a.next, 0, false}, std::make_shared<State const>(end->state), end->state.shot->loose(), end->state.shot->stance()});
+            Known k; k.parts.push_back({{0, 0, gone.by(), a.next, 0, false}, std::make_shared<State const>(end->state), end->state.shot->loose(), end->state.shot->stance(), wrote(*before.shot, *end->state.shot)});
             k.used = m_turn; m_table.emplace(j.key, std::move(k));
             return;
         }

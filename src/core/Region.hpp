@@ -46,6 +46,7 @@ struct Regions {
     long long unseen = 0;            // plays that died where no object was expected
     long long tried = 0, held = 0;   // ranges for which one step was to be enough, as others had found no edge there; and was
     long long twins = 0, renamed = 0, puzzling = 0; // steps taken again with what others taken for the same had; those after which only the key was another; and those that ended otherwise without a reason to be found
+    long long spread = 0, unlike = 0; // what is known of the open asked at more heights: as often it held there, and did not
     std::vector<std::string> learned; bool again = false; int anew = 0; // what has turned out to tell plays apart; this search is void because of that; how often that was so
     int sweeps = 0;                  // with `most`: how often it had to go back for others
     bool dropped = false;            // with `most`: some that waited were given up, so nothing is proven

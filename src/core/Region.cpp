@@ -335,7 +335,10 @@ class Search {
     }
     std::vector<Manner> m_now, m_next; std::unordered_map<uint64_t, int> m_known;
 
-    struct Known { struct Part { Piece piece; std::shared_ptr<State const> after; uint64_t loose = 0, stance = 0; std::vector<int> wrote; }; std::vector<Part> parts; mutable int used = 0; }; // `used`: when last
+    struct Known { struct Part { Piece piece; std::shared_ptr<State const> after; uint64_t loose = 0, stance = 0; std::vector<int> wrote; }; std::vector<Part> parts; mutable int used = 0;
+        // Between which heights that holds where nothing is met: it has been asked at both. The game has limits of its own there, too, like how high up a level goes.
+        // `tried`: what has made no difference to it, in order.
+        float lo = 1, hi = 0; std::vector<int> tried; }; // `used`: when last
 
     // ---- whether plays taken for the same are the same -------------------------------------------------------
     //
@@ -691,9 +694,9 @@ class Search {
                 ++r.asked;
                 Ask& a = m_asks[first + k]; State& s = w.state;
                 a.info = infoOf(w.info); a.at = s.p1.y;
-                const Over over = goesOn(m_now[a.from], a.y, *w.from, s, a.button, w.info, s.dead() ? 0 : w.key, !a.job || (a.job->touch == 2
+                const Over over = goesOn(m_now[a.from], a.y, *w.from, s, a.button, w.info, s.dead() ? 0 : w.key, !a.job
                     // Of a range the ends and the first with each outcome; those in between only tell where that changes.
-                    && (a.y == a.job->at.lo || a.y == a.job->at.hi || m_shown.insert(mix(mix((uint64_t)(uintptr_t)a.job, s.dead() ? (uint64_t)(uint32_t)w.info.killer : w.key), 0x99)).second)));
+                    || (a.y == a.job->at.lo || a.y == a.job->at.hi || m_shown.insert(mix(mix((uint64_t)(uintptr_t)a.job, s.dead() ? (uint64_t)(uint32_t)w.info.killer : w.key), 0x99)).second));
                 if (s.dead()) continue;
                 m_goes[along(m_now[a.from].state, a.button)] = s.p1.x; m_ahead = s.p1.x - m_now[a.from].state.p1.x;
                 s.p1.strain = s.p1.wait = 0;
@@ -837,7 +840,8 @@ class Search {
                 if (j.done || !j.samples.empty() || (stage == 0 && j.touch == 2)) continue; // how far one goes in the open tells where to look for edges
                 Manner const& m = m_now[j.from];
                 const uint64_t group = j.touch < 2 ? along(m.state, j.button) : 0;
-                const auto known = j.touch < 2 ? m_table.find(j.key) : m_table.end();
+                auto known = j.touch < 2 ? m_table.find(j.key) : m_table.end();
+                if (known != m_table.end() && !holds(j, known->second)) known = m_table.end();
                 if (known != m_table.end() && stage > 0) {
                     auto const& first = m_first[group];
                     if (first.after && look(j, known->second, first, tick)) continue;
@@ -845,7 +849,7 @@ class Search {
                     if (!covered.try_emplace(group, true).second) continue;
                 }
                 if (j.touch < 2 && known == m_table.end()) covered.try_emplace(group, true);
-                if (j.touch == 0) j.more = {{j.at.lo, 0, 0}, {above(j.at.lo), 0, 0}};
+                if (j.touch == 0) { j.more = {{j.at.lo, 0, 0}, {above(j.at.lo), 0, 0}}; if (j.at.hi > above(j.at.lo)) j.more.push_back({j.at.hi, 0, 0}); }
                 else if (j.point()) j.more = {{j.at.lo, 0, 0}};
                 else j.more = {{j.at.lo, 0, 0}, {j.at.hi, 0, 0}};
                 if (j.touch && j.more.size() == 2 && !m.lined && !((bits(j.at.lo) ^ bits(j.at.hi)) & 1)) settle(j, {above(j.at.lo)});
@@ -856,10 +860,10 @@ class Search {
                 }
             }
             if (!ask(jobs, tick)) return false;
-            // Nobody dies where there is nothing. If one did, there is something after all, and it is looked for like anywhere else.
-            for (auto& j : jobs) if (j.touch == 0 && std::any_of(j.samples.begin(), j.samples.end(), [](Sample const& s) { return s.next == kDead; })) { j.touch = 2; j.key = 0; j.samples.clear(); j.ends.clear(); ++r.unseen; last = stage + 1; }
+            // Nobody dies where there is nothing, and all go on alike. If not, there is something after all, and it is looked for like anywhere else.
+            for (auto& j : jobs) if (j.touch == 0 && std::any_of(j.samples.begin(), j.samples.end(), [&](Sample const& s) { return s.next == kDead || !alike(j.samples[0], s) || !shifts(j.samples[0], s); })) { j.touch = 2; j.key = 0; j.samples.clear(); j.ends.clear(); ++r.unseen; last = stage + 1; }
             if (last < 1) last = 1;
-            if (stage == 0) for (auto& j : jobs) if (!j.samples.empty()) learn(j, tick);
+            for (auto& j : jobs) if (j.touch < 2 && !j.samples.empty()) { if (stage == 0) learn(j, tick); spread(j, tick); }
             if (stage == 0) for (auto& j : jobs) if (j.touch == 0 && !m_now[j.from].lined && (j.done || !j.samples.empty())) {
                 auto const& all = j.done ? m_now[j.from].pieces[j.button] : piecesOf(j, tick);
                 for (Piece const& p : all) if (p.to != kDead && !p.fixed && p.lo <= j.at.lo && j.at.lo <= p.hi) m_moved[movesOf(m_now[j.from], j.button)] = (float)p.by;
@@ -942,6 +946,27 @@ class Search {
             k.parts.push_back({p, std::make_shared<State const>(end->state), end->state.shot->loose(), end->state.shot->stance(), wrote(*before.shot, *end->state.shot)});
         }
         k.used = m_turn; m_table.emplace(j.key, std::move(k));
+    }
+    // Whether what is known can be taken for all of this one, with everything that it was joined with.
+    bool holds(Job const& j, Known const& k) const {
+        if (j.touch == 0 && !(k.lo <= j.at.lo && j.at.hi <= k.hi)) return false;
+        auto const& over = m_now[j.from].over;
+        return !over || std::all_of(over->begin(), over->end(), [&](auto const& o) { return std::binary_search(k.tried.begin(), k.tried.end(), o.first); });
+    }
+    // Makes it hold for this one as well, which has been asked. One that goes on otherwise is asked every time.
+    void spread(Job const& j, int tick) {
+        const auto it = m_table.find(j.key);
+        if (it == m_table.end() || j.touch == 2 || j.samples.empty()) return;
+        Known& k = it->second; Manner const& m = m_now[j.from];
+        if (j.touch == 0 && !(k.lo <= j.at.lo && j.at.hi <= k.hi)) {
+            const auto f = m_first.find(along(m.state, j.button));
+            if (k.parts.size() != 1 || k.parts[0].piece.to == kDead || f == m_first.end() || !f->second.after || m.origin->course(tick) != f->second.course) return;
+            const int to = freely({&k.parts[0], &f->second}, m, tick);
+            for (auto const& s : j.samples) if (s.next == kDead || s.next != to || s.to != k.parts[0].piece.at(s.y)) { ++r.unlike; return; }
+            ++r.spread;
+            if (k.lo > k.hi) k.lo = j.at.lo, k.hi = j.at.hi; else k.lo = std::min(k.lo, j.at.lo), k.hi = std::max(k.hi, j.at.hi);
+        }
+        if (m.over) for (auto const& [w, v] : *m.over) if (const auto at = std::lower_bound(k.tried.begin(), k.tried.end(), w); at == k.tried.end() || *at != w) k.tried.insert(at, w);
     }
     bool look(Job& j, Known const& k, First const& first, int tick) {
         use(k);
@@ -1976,7 +2001,7 @@ std::string Regions::text() const {
     for (size_t i = 0; i < spent.size(); ++i) if (spent[i].first) { std::snprintf(part, sizeof part, "%s %lld/%lld", kinds[i], spent[i].second, spent[i].first); where += (where.empty() ? " (" : ", ") + std::string(part); }
     if (!where.empty()) out.insert(out.rfind("; manners"), "; steps/ranges" + where + "), one step enough for " + std::to_string(held) + " of " + std::to_string(tried) + "; told by two others " + std::to_string(told) + " with " + std::to_string(toldAsked) + " steps, " + std::to_string(untold) + " not so" + (unseen ? "; died in the open " + std::to_string(unseen) : "") + (turned ? "; turned otherwise in " + std::to_string(turned) + " steps of the way" : ""));
     if (twins) { // what has been taken for the same, tried in the game
-        std::string more = "; plays taken for the same tried again " + std::to_string(twins) + " times, " + std::to_string(puzzling) + " of them otherwise without a reason, " + std::to_string(renamed) + " only named otherwise, begun anew " + std::to_string(anew) + " times";
+        std::string more = "; the open known at more heights " + std::to_string(spread) + " times, not so " + std::to_string(unlike) + " times; plays taken for the same tried again " + std::to_string(twins) + " times, " + std::to_string(puzzling) + " of them otherwise without a reason, " + std::to_string(renamed) + " only named otherwise, begun anew " + std::to_string(anew) + " times";
         for (auto const& n : learned) more += (&n == &learned[0] ? ": " : ", ") + n;
         out.insert(out.rfind("; manners"), more);
     }

@@ -216,8 +216,9 @@ static std::vector<uint64_t> const& compared() {
     return all;
 }
 // Those that have turned out to change how a play goes on, although nobody had said so. Lists that are no longer in use stay, as someone may still read them.
-static std::atomic<std::vector<int> const*> s_told{nullptr};
-static std::vector<int> const& told() { static const std::vector<int> none; auto const l = s_told.load(); return l ? *l : none; }
+struct Learned { int word; uint64_t mask; };
+static std::atomic<std::vector<Learned> const*> s_told{nullptr};
+static std::vector<Learned> const& told() { static const std::vector<Learned> none; auto const l = s_told.load(); return l ? *l : none; }
 
 std::array<uint64_t, 3> play::cores(std::vector<uint64_t> const& block) {
     // The ones of slopes and dashes keep their last values for ever and only count during one.
@@ -252,7 +253,7 @@ std::array<uint64_t, 3> play::cores(std::vector<uint64_t> const& block) {
     };
     auto const base = (char const*)(block.data() + 2 * l.playerWords);
     add(base, own);
-    for (int w : told()) { const uint64_t v = block[w] & compared()[w]; mix(h, v); mix(e, v); mix(q, v); }
+    for (auto const& [w, mask] : told()) { const uint64_t v = block[w] & mask; mix(h, v); mix(e, v); mix(q, v); }
     // The portal it has flown into decides where the floor and the ceiling are, and also from which moment on. Plays that walk leave the
     // camera there, which counts for nothing.
     static const int middle = [&] { for (auto const& f : l.own) if (std::string_view(f.name) == "m_unkInt14" || std::string_view(f.name) == "m_flyCameraTargetY") return f.at; return -1; }();
@@ -549,7 +550,7 @@ bool Physics::usual(gdp::State const& before, gdp::State const& after, int) cons
     unpack(f, common(), a); unpack(g, common(), b);
     static const std::vector<Field> own = [] { std::vector<Field> out; for (auto const& f : layout().own) if (deciding(f.name)) out.push_back(f); return out; }(); // the others are taken from whoever is as far along
     auto const p = (char const*)(a.data() + 2 * layout().playerWords), q = (char const*)(b.data() + 2 * layout().playerWords);
-    if (std::any_of(told().begin(), told().end(), [&](int w) { return w >= layout().playerWords && (a[w] ^ b[w]) & compared()[w]; })) return false;
+    if (std::any_of(told().begin(), told().end(), [&](Learned const& t) { return t.word >= layout().playerWords && (a[t.word] ^ b[t.word]) & t.mask; })) return false;
     return std::all_of(own.begin(), own.end(), [&](Field const& f) { return !std::memcmp(p + f.at, q + f.at, f.size); });
 }
 
@@ -567,28 +568,44 @@ void Physics::kept(gdp::Shot const& before, gdp::Shot const& after, Words& io) c
     std::erase_if(io, [&](auto const& o) { const int w = o.first; return ((one[w] ^ two[w]) & mask[w]) || (two[w] & mask[w]) == o.second; });
 }
 
-gdp::ShotPtr Physics::overlaid(gdp::Shot const& s, std::pair<int, uint64_t> const* words, size_t count) const {
+gdp::ShotPtr Physics::overlaid(gdp::Shot const& s, std::pair<int, uint64_t> const* words, size_t count, uint64_t only) const {
     auto const& f = static_cast<Flight const&>(s);
     std::vector<uint64_t> block; unpack(f, common(), block);
     auto const& mask = compared();
-    for (size_t i = 0; i < count; ++i) { auto const [w, v] = words[i]; block[w] = (block[w] & ~mask[w]) | (v & mask[w]); }
+    for (size_t i = 0; i < count; ++i) { auto const [w, v] = words[i]; const uint64_t m = mask[w] & only; block[w] = (block[w] & ~m) | (v & m); }
     auto shot = std::const_pointer_cast<gdp::Shot>(pack(block, common(), f.extra));
     static_cast<Flight&>(*shot).level = f.level; static_cast<Flight&>(*shot).presses = f.presses;
     return shot;
 }
 
-bool Physics::tell(int word) {
+// Bits outside of what is compared never count. What no member is known for goes together.
+std::vector<uint64_t> Physics::members(int word) const {
+    auto const& l = layout(); const bool ours = word >= 2 * l.playerWords; const int from = 8 * (ours ? word - 2 * l.playerWords : word % l.playerWords);
+    const uint64_t all = compared()[word]; uint64_t rest = all; std::vector<uint64_t> out;
+    for (auto const& f : ours ? l.own : l.player) if (f.at < from + 8 && f.at + f.size > from) {
+        uint64_t m = 0; for (int i = std::max(f.at, from); i < std::min(f.at + f.size, from + 8); ++i) m |= 0xFFull << ((i - from) * 8);
+        if (m &= rest) { out.push_back(m); rest &= ~m; }
+    }
+    if (rest) out.push_back(rest);
+    return out;
+}
+
+bool Physics::tell(int word, uint64_t bits) {
     static std::mutex busy; std::lock_guard lock(busy);
-    if (std::find(told().begin(), told().end(), word) != told().end()) return false;
-    auto more = std::make_unique<std::vector<int>>(told()); more->push_back(word);
+    bits &= compared()[word];
+    auto more = std::make_unique<std::vector<Learned>>(told());
+    const auto it = std::find_if(more->begin(), more->end(), [&](Learned const& t) { return t.word == word; });
+    if (it == more->end()) { if (!bits) return false; more->push_back({word, bits}); }
+    else if (bits & ~it->mask) it->mask |= bits;
+    else return false;
     s_told = more.release();
     return true;
 }
 
-std::string Physics::called(int word) const {
+std::string Physics::called(int word, uint64_t bits) const {
     auto const& l = layout(); std::string out;
     const bool ours = word >= 2 * l.playerWords; const int from = 8 * (ours ? word - 2 * l.playerWords : word % l.playerWords);
-    for (auto const& f : ours ? l.own : l.player) if (f.at < from + 8 && f.at + f.size > from) out += (out.empty() ? "" : "/") + std::string(f.name);
+    for (auto const& f : ours ? l.own : l.player) if (f.at < from + 8 && f.at + f.size > from && (bits >> (8 * std::max(0, f.at - from)) & 0xFF)) out += (out.empty() ? "" : "/") + std::string(f.name);
     return (ours ? "" : word >= l.playerWords ? "second " : "") + (out.empty() ? "node" : out);
 }
 
@@ -622,7 +639,7 @@ gdp::ShotPtr Physics::made(gdp::Shot const& origin, gdp::State const& example, g
     Nodes n, m; std::memcpy(&n, at, sizeof n); std::memcpy(&m, other, sizeof m);
     double was = 0, is = 0; if (lists.clock >= 0) { std::memcpy(&was, at + lists.clock, 8); std::memcpy(&is, other + lists.clock, 8); }
     const double later = is - was;
-    std::vector<uint64_t> own; for (int w : told()) own.push_back(block[w]);
+    std::vector<uint64_t> own; for (auto const& t : told()) own.push_back(block[t.word]);
     const double up = (double)y - n.y;
     n.x = m.x; n.y = y; std::memcpy(at, &n, sizeof n);
     for (auto const& p : lists.points) {
@@ -637,7 +654,7 @@ gdp::ShotPtr Physics::made(gdp::Shot const& origin, gdp::State const& example, g
     for (auto const& p : lists.own) std::memcpy(at + 2 * second + p.at, other + 2 * second + p.at, p.size);
     // What tells plays apart is this one's, except for the block it has snapped to, which is what `origin` has.
     for (size_t i = 0; i < own.size(); ++i) {
-        const int w = told()[i], inside = w % l.playerWords; const uint64_t mask = compared()[w];
+        auto const [w, mask] = told()[i]; const int inside = w % l.playerWords;
         if (w < 2 * l.playerWords && (inside == kSnapped / 8 || inside == kApart / 8)) continue;
         block[w] = (block[w] & ~mask) | (own[i] & mask);
     }

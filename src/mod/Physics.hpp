@@ -293,9 +293,10 @@ public:
     bool usual(gdp::State const& before, gdp::State const& after, int tick) const override;
     void differs(gdp::Shot const& a, gdp::Shot const& b, Words& out) const override;
     void kept(gdp::Shot const& before, gdp::Shot const& after, Words& io) const override;
-    gdp::ShotPtr overlaid(gdp::Shot const& s, std::pair<int, uint64_t> const* words, size_t count) const override;
-    bool tell(int word) override;
-    std::string called(int word) const override;
+    gdp::ShotPtr overlaid(gdp::Shot const& s, std::pair<int, uint64_t> const* words, size_t count, uint64_t only) const override;
+    std::vector<uint64_t> members(int word) const override;
+    bool tell(int word, uint64_t bits) override;
+    std::string called(int word, uint64_t bits) const override;
     gdp::ShotPtr made(gdp::Shot const& origin, gdp::State const& example, gdp::State const& now, float y, Trail const* since) const override;
 protected:
     bool ready(gdp::State const& s, bool button, int tick) override;

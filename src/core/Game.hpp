@@ -105,9 +105,10 @@ public:
     using Words = std::vector<std::pair<int, uint64_t>>;
     virtual void differs(Shot const& a, Shot const& b, Words& out) const { (void)a; (void)b; out.clear(); } // as they are in `b`
     virtual void kept(Shot const& before, Shot const& after, Words& io) const { (void)before; (void)after; io.clear(); } // what this step has not written over
-    virtual ShotPtr overlaid(Shot const& s, std::pair<int, uint64_t> const* words, size_t count) const { (void)s; (void)words; (void)count; return nullptr; }
-    virtual bool tell(int word) { (void)word; return false; }  // from now on plays that differ in it are never the same; false if that was so already
-    virtual std::string called(int word) const { return std::to_string(word); }
+    virtual ShotPtr overlaid(Shot const& s, std::pair<int, uint64_t> const* words, size_t count, uint64_t only = ~0ull) const { (void)s; (void)words; (void)count; (void)only; return nullptr; } // `only`: these bits of them
+    virtual std::vector<uint64_t> members(int word) const { (void)word; return {}; } // which bits of it belong together
+    virtual bool tell(int word, uint64_t bits) { (void)word; (void)bits; return false; }  // from now on plays that differ in it are never the same; false if that was so already
+    virtual std::string called(int word, uint64_t bits) const { (void)bits; return std::to_string(word); }
 
     // For the thread of the game: works until `until`, and waits for more to do as long as there is time.
     void serve(std::chrono::steady_clock::time_point until);

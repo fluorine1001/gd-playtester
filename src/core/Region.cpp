@@ -429,9 +429,9 @@ class Search {
         return with(over, std::move(more));
     }
     // How a play goes on with some of these values put in, for `steps` steps with the button like that, and later the other way.
-    std::vector<State> flown(Twin const& t, std::span<std::pair<int, uint64_t> const> words, int tick, int steps, int change) {
+    std::vector<State> flown(Twin const& t, std::span<std::pair<int, uint64_t> const> words, int tick, int steps, int change, uint64_t only = ~0ull) {
         std::vector<State> out; State s = t.from;
-        if (!words.empty()) s.shot = m_sim.game->overlaid(*s.shot, words.data(), words.size());
+        if (!words.empty()) s.shot = m_sim.game->overlaid(*s.shot, words.data(), words.size(), only);
         if (!s.shot) return out;
         bool button = t.button;
         for (int k = 0; k < steps && !stopped();) {
@@ -465,18 +465,23 @@ class Search {
                 if (alike) { ++r.renamed; continue; }
             }
             const auto right = flown(t, {}, tick, steps, change);
-            auto differs = [&](std::span<std::pair<int, uint64_t> const> words) { return !same(flown(t, words, tick, steps, change), right); };
+            auto differs = [&](std::span<std::pair<int, uint64_t> const> words, uint64_t only = ~0ull) { return !same(flown(t, words, tick, steps, change, only), right); };
             const std::span<std::pair<int, uint64_t> const> all(*t.over);
-            std::vector<int> found;
-            for (size_t i = 0; i < all.size(); ++i) if (differs(all.subspan(i, 1))) found.push_back(all[i].first);
+            std::vector<std::pair<int, uint64_t>> found; // and which bits of it
+            for (size_t i = 0; i < all.size(); ++i) if (differs(all.subspan(i, 1))) {
+                // Several members may share a word. Only those that make the difference by themselves, or all if none does.
+                uint64_t bits = 0; const auto members = m_sim.game->members(all[i].first);
+                if (members.size() > 1) for (uint64_t m : members) if (differs(all.subspan(i, 1), m)) bits |= m;
+                found.push_back({all[i].first, bits ? bits : ~0ull});
+            }
             if (found.empty() && differs(all)) { // only together: the one that makes the difference when they are put in one after the other
                 size_t lo = 0, hi = all.size();
                 while (hi - lo > 1) { const size_t mid = (lo + hi) / 2; (differs(all.first(mid)) ? hi : lo) = mid; }
-                found.push_back(all[hi - 1].first);
+                found.push_back({all[hi - 1].first, ~0ull});
             }
             if (stopped()) return false;
             bool fresh = false;
-            for (int w : found) if (m_sim.game->tell(w)) { fresh = true; r.learned.push_back(m_sim.game->called(w)); }
+            for (auto const& [w, bits] : found) if (m_sim.game->tell(w, bits)) { fresh = true; r.learned.push_back(m_sim.game->called(w, bits)); }
             if (fresh) { r.why = "more tells plays apart than was known"; r.again = true; return false; }
             ++r.puzzling; // the same step has ended in two ways
         }

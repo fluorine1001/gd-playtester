@@ -1679,6 +1679,8 @@ class Search {
     // each time it fails, and from further back. In the end that is every manner, so what is found to be impossible is.
     std::vector<std::vector<Manner>> m_waiting;                    // by step
     struct Done { float lo, hi; int id; uint16_t strain, wait; };
+    struct Been { uint64_t kind; float vy, y; };
+    std::vector<std::vector<Been>> m_been;                         // by step
     std::vector<std::vector<Done>> m_done;                         // by step: at which heights which manner has gone on already
     struct Loose { std::vector<Piece> pieces; std::vector<uint32_t> of; }; // `of`: 2 * manner + button
     std::vector<Loose> m_loose; int m_goal = -1; bool m_bounded = false; SearchLive* m_live = nullptr; int m_before = 0; size_t m_waits = 0;
@@ -1717,7 +1719,9 @@ class Search {
         }
     }
     // Which `most` of these go on. As different as possible, and of those much alike the one with the most room.
-    std::vector<char> choose(std::vector<Manner> const& all, size_t most) const {
+    // `been`: those that have gone on from this step before, and to no avail. What is much like one of them has its turn after all others.
+    uint64_t sortOf(Manner const& m, Tired const& g) const { return mix(mix(m.stance, m.origin ? m.origin->spent(m.state.p1.x) : m.behind), rested(g)); }
+    std::vector<char> choose(std::vector<Manner> const& all, size_t most, std::vector<Been> const& been = {}) const {
         std::vector<char> out(all.size(), all.size() <= most);
         if (all.size() <= most) return out;
         struct One { uint64_t kind; float vy, y, room; int from; };
@@ -1726,19 +1730,21 @@ class Search {
             Manner const& m = all[i];
             // Landing on blocks at different moments leaves plays a little further on or back than each other. That makes them different, but
             // hardly in what they can do, so of those only one goes on at first.
-            const uint64_t kind = mix(m.stance, m.origin ? m.origin->spent(m.state.p1.x) : m.behind);
-            for (Tired const& g : m.tired) ones.push_back({mix(kind, rested(g)), (float)m.state.p1.vy, (g.lo + g.hi) / 2, g.hi - g.lo - (float)g.strain, i});
+            for (Tired const& g : m.tired) ones.push_back({sortOf(m, g), (float)m.state.p1.vy, (g.lo + g.hi) / 2, g.hi - g.lo - (float)g.strain, i});
         }
         std::stable_sort(ones.begin(), ones.end(), [](One const& a, One const& b) { return a.room > b.room; });
         std::unordered_set<uint64_t> cells;
         for (float w = .01f; ; w *= 1.3f) {
             cells.clear(); size_t n = 0; std::fill(out.begin(), out.end(), 0);
-            for (One const& o : ones) {
-                uint64_t h = w < 100 ? o.kind : 0;
-                h = mix(mix(h, (uint64_t)(int64_t)std::floor(o.vy / w)), (uint64_t)(int64_t)std::floor(o.y / std::max(2.f, w * 60)));
-                if (cells.insert(h).second && !out[o.from]) { out[o.from] = 1; if (++n > most) break; }
+            auto cell = [&](uint64_t kind, float vy, float y) { return mix(mix(w < 100 ? kind : 0, (uint64_t)(int64_t)std::floor(vy / w)), (uint64_t)(int64_t)std::floor(y / std::max(2.f, w * 60))); };
+            for (Been const& b : been) cells.insert(cell(b.kind, b.vy, b.y));
+            for (One const& o : ones) if (cells.insert(cell(o.kind, o.vy, o.y)).second && !out[o.from]) { out[o.from] = 1; if (++n > most) break; }
+            if (n > most && w <= 1e6f) continue;
+            if (!been.empty() && n < most) { // where there is room left
+                cells.clear();
+                for (One const& o : ones) if (cells.insert(cell(o.kind, o.vy, o.y)).second && !out[o.from]) { out[o.from] = 1; if (++n >= most) break; }
             }
-            if (n <= most || w > 1e6f) return out;
+            return out;
         }
     }
     // Whether everything at once is more than what a search for one way and then along it would cost: by what has to be kept, and
@@ -1802,7 +1808,8 @@ class Search {
                 m_layers.emplace_back();
                 m_waiting[t].clear(); m_now.clear(); ended = true;
             }
-            auto chosen = choose(m_now, together);
+            if ((int)m_been.size() <= t) m_been.resize(t + 1);
+            auto chosen = choose(m_now, together, m_been[t]);
             // Plays that have gone faster or slower for a moment meet the level at other times, and each of these times has to be flown by the
             // game. So only those of a few times go on together: first the ones that need no flight, then the ones that are the most.
             if (const size_t most = std::max(3, together / 100); m_now.size() > 1) {
@@ -1815,7 +1822,7 @@ class Search {
                     std::sort(order.rbegin(), order.rend()); order.resize(most);
                     std::vector<Manner> some; std::vector<size_t> which;
                     for (size_t i = 0; i < m_now.size(); ++i) if (std::any_of(order.begin(), order.end(), [&](auto const& o) { return std::get<3>(o) == of(m_now[i]); })) { which.push_back(i); some.push_back(std::move(m_now[i])); }
-                    const auto kept = choose(some, together); chosen.assign(m_now.size(), 0);
+                    const auto kept = choose(some, together, m_been[t]); chosen.assign(m_now.size(), 0);
                     for (size_t i = 0; i < which.size(); ++i) { chosen[which[i]] = kept[i]; m_now[which[i]] = std::move(some[i]); }
                 }
             }
@@ -1863,6 +1870,7 @@ class Search {
             while ((int)r.width.size() <= t) r.width.push_back(0);
             r.width[t] = std::max(r.width[t], (int)m_now.size()); r.manners += (long long)m_now.size();
             { size_t more = done.size(); for (auto const& m : m_now) more += m.tired.size(); done.reserve(more); } // there are many steps, so no room to spare
+            for (auto const& m : m_now) for (Tired const& g : m.tired) m_been[t].push_back({sortOf(m, g), (float)m.state.p1.vy, (g.lo + g.hi) / 2});
             for (auto const& m : m_now) for (Tired const& g : m.tired) done.push_back({g.lo, g.hi, m.id, (uint16_t)g.strain, (uint16_t)g.wait});
             if (sweeps) {                                         // what has gone on piece by piece is kept as one
                 auto kind = [](Done const& d) { return std::tuple(d.id, d.strain, d.wait); };

@@ -343,7 +343,7 @@ class Search {
     // would only show where a level makes use of it. So nothing is taken for granted. When two plays become one manner, what they differ in is kept
     // with it for as long as no step writes over it. Whenever something new happens to such a manner, the game takes the step a second time, with those
     // values put in. If that goes otherwise, it is found out which of them it was; from then on it tells plays apart, and the search
-    // begins anew. How often it is tried for the same thing doubles each time, so in the long run it costs next to nothing.
+    // begins anew. In the open it is tried ever more rarely for the same thing.
     using Over = std::shared_ptr<Game::Words const>;
     struct Twin { State from, to; bool button, lined; uint64_t key; Over over; };
     std::vector<Twin> m_twins; std::unordered_set<uint64_t> m_shown; std::unordered_map<uint64_t, int> m_shows;
@@ -357,7 +357,7 @@ class Search {
     }
     uint64_t keyOfEnd(State const& s, bool lined, int tick) const { return s.dead() ? 0 : lined || !plain(s) ? kindOf(s, tick) : keyOf(s, tick); }
     // What `m` was joined with and still has after this step. If what happens in it is new for any of that, it is tried.
-    Over goesOn(Manner const& m, float y, Shot const& before, State const& s, bool button, StepInfo const& info, uint64_t key) {
+    Over goesOn(Manner const& m, float y, Shot const& before, State const& s, bool button, StepInfo const& info, uint64_t key, bool touching) {
         if (!m.over) return {};
         uint64_t h = (uint64_t)m.state.p1.mode | (uint64_t)button << 4 | (uint64_t)m.state.p1.button << 5 | (uint64_t)m.state.p1.grounded << 6 | (uint64_t)m.state.p1.onSlope << 7 | (uint64_t)m.state.p1.mini << 8
             | (uint64_t)m.state.p1.flipped << 9 | (uint64_t)m.state.dual << 10 | (uint64_t)s.dead() << 11;
@@ -366,8 +366,10 @@ class Search {
         for (int k = 0; k < info.count; ++k) h = mix(h, (uint64_t)info.events[k].kind << 1 | (uint64_t)(info.events[k].id < 0));
         if (!s.dead() && s.p1.grounded && !m.state.p1.grounded) h = mix(h, (uint64_t)(uint32_t)s.p1.surface); // coming down on each block is something of its own
         else if (s.dead()) h = mix(h, (uint64_t)(uint32_t)info.killer);
-        if (m_shown.insert(mix(h, (uint64_t)(uintptr_t)m.over.get())).second) {
-            bool wanted = false;
+        // Where something can be touched it is always tried: once it was only one in twenty such steps that showed the difference.
+        const uint64_t what = touching ? mix(mix((uint64_t)(uintptr_t)&m, (uint64_t)bits(y) << 1 | (uint64_t)button), 0x77) : h;
+        if (m_shown.insert(mix(what, (uint64_t)(uintptr_t)m.over.get())).second) {
+            bool wanted = touching;
             for (auto const& [w, v] : *m.over) { const int n = ++m_shows[mix(h, (uint64_t)w)]; wanted |= n <= 3 || std::has_single_bit((unsigned)n); }
             if (wanted) { State from = m.state; if (m.lined) put(from, m.line.to(y)); else from.p1.y = y; from.shot = std::const_pointer_cast<Shot>(before.shared_from_this()); m_twins.push_back({std::move(from), s, button, m.lined || !plain(s), key, m.over}); }
         }
@@ -683,7 +685,7 @@ class Search {
                 ++r.asked;
                 Ask& a = m_asks[first + k]; State& s = w.state;
                 a.info = infoOf(w.info); a.at = s.p1.y;
-                const Over over = goesOn(m_now[a.from], a.y, *w.from, s, a.button, w.info, s.dead() ? 0 : w.key);
+                const Over over = goesOn(m_now[a.from], a.y, *w.from, s, a.button, w.info, s.dead() ? 0 : w.key, !a.job || a.job->touch == 2);
                 if (s.dead()) continue;
                 m_goes[along(m_now[a.from].state, a.button)] = s.p1.x; m_ahead = s.p1.x - m_now[a.from].state.p1.x;
                 s.p1.strain = s.p1.wait = 0;

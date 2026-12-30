@@ -526,6 +526,7 @@ class Search {
         bool begun = false;   // it is known where to look for edges
         int quick = 0;        // one step was enough, as another one has told what the whole range does: 1 moves along, 2 all to one height, 3 dies
         std::vector<std::pair<float, float>> hints; // where an edge may be, and how exactly that is known
+        bool tried = false;   // what it was joined with has made no difference to this step before, only the heights are new
         bool leads = false;   // finds the edges for others
         int level = 0;        // how often edges have been looked for
         bool trusted = false; // that nothing changes in between other than where it did for another one
@@ -696,7 +697,7 @@ class Search {
                 a.info = infoOf(w.info); a.at = s.p1.y;
                 const Over over = goesOn(m_now[a.from], a.y, *w.from, s, a.button, w.info, s.dead() ? 0 : w.key, !a.job
                     // Of a range the ends and the first with each outcome; those in between only tell where that changes.
-                    || (a.y == a.job->at.lo || a.y == a.job->at.hi || m_shown.insert(mix(mix((uint64_t)(uintptr_t)a.job, s.dead() ? (uint64_t)(uint32_t)w.info.killer : w.key), 0x99)).second));
+                    || (!a.job->tried && (a.y == a.job->at.lo || (a.y == a.job->at.hi && a.job->touch) || m_shown.insert(mix(mix((uint64_t)(uintptr_t)a.job, s.dead() ? (uint64_t)(uint32_t)w.info.killer : w.key), 0x99)).second)));
                 if (s.dead()) continue;
                 m_goes[along(m_now[a.from].state, a.button)] = s.p1.x; m_ahead = s.p1.x - m_now[a.from].state.p1.x;
                 s.p1.strain = s.p1.wait = 0;
@@ -841,7 +842,7 @@ class Search {
                 Manner const& m = m_now[j.from];
                 const uint64_t group = j.touch < 2 ? along(m.state, j.button) : 0;
                 auto known = j.touch < 2 ? m_table.find(j.key) : m_table.end();
-                if (known != m_table.end() && !holds(j, known->second)) known = m_table.end();
+                if (known != m_table.end() && !holds(j, known->second)) { j.tried = tried(j, known->second); known = m_table.end(); }
                 if (known != m_table.end() && stage > 0) {
                     auto const& first = m_first[group];
                     if (first.after && look(j, known->second, first, tick)) continue;
@@ -861,7 +862,7 @@ class Search {
             }
             if (!ask(jobs, tick)) return false;
             // Nobody dies where there is nothing, and all go on alike. If not, there is something after all, and it is looked for like anywhere else.
-            for (auto& j : jobs) if (j.touch == 0 && std::any_of(j.samples.begin(), j.samples.end(), [&](Sample const& s) { return s.next == kDead || !alike(j.samples[0], s) || !shifts(j.samples[0], s); })) { j.touch = 2; j.key = 0; j.samples.clear(); j.ends.clear(); ++r.unseen; last = stage + 1; }
+            for (auto& j : jobs) if (j.touch == 0 && std::any_of(j.samples.begin(), j.samples.end(), [&](Sample const& s) { return s.next == kDead || !alike(j.samples[0], s) || !shifts(j.samples[0], s); })) { j.touch = 2; j.tried = false; j.key = 0; j.samples.clear(); j.ends.clear(); ++r.unseen; last = stage + 1; }
             if (last < 1) last = 1;
             for (auto& j : jobs) if (j.touch < 2 && !j.samples.empty()) { if (stage == 0) learn(j, tick); spread(j, tick); }
             if (stage == 0) for (auto& j : jobs) if (j.touch == 0 && !m_now[j.from].lined && (j.done || !j.samples.empty())) {
@@ -949,7 +950,9 @@ class Search {
     }
     // Whether what is known can be taken for all of this one, with everything that it was joined with.
     bool holds(Job const& j, Known const& k) const {
-        if (j.touch == 0 && !(k.lo <= j.at.lo && j.at.hi <= k.hi)) return false;
+        return (j.touch != 0 || (k.lo <= j.at.lo && j.at.hi <= k.hi)) && tried(j, k);
+    }
+    bool tried(Job const& j, Known const& k) const {
         auto const& over = m_now[j.from].over;
         return !over || std::all_of(over->begin(), over->end(), [&](auto const& o) { return std::binary_search(k.tried.begin(), k.tried.end(), o.first); });
     }

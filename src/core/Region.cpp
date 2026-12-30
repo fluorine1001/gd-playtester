@@ -464,9 +464,11 @@ class Search {
         return out;
     }
     static bool same(std::vector<State> const& a, std::vector<State> const& b) { return a.size() == b.size() && std::equal(a.begin(), a.end(), b.begin(), [](State const& p, State const& q) { return same(p, q); }); }
+    std::unordered_map<uint64_t, int> m_renames; Game::Words m_apart; // of this step
     // False if something has been learned from it.
     bool twins(int tick) {
         constexpr int kLong = 48;
+        m_renames.clear();
         for (Twin const& t : m_twins) {
             if (stopped()) return false;
             ++r.twins;
@@ -479,6 +481,10 @@ class Search {
             if (same(s, t.to)) {
                 if (keyOfEnd(s, t.lined, tick + 1) == t.key) continue;
                 // It has another name now, as what it has kept counts from here on. That may be more careful than it has to be.
+                // Seeing whether it is means long flights, so for much the same thing that is done ever more rarely.
+                uint64_t h = (uint64_t)s.p1.mode | (uint64_t)t.button << 4 | (uint64_t)s.p1.grounded << 5 | (uint64_t)s.p1.onSlope << 6 | (uint64_t)s.p1.mini << 7 | (uint64_t)s.p1.flipped << 8 | (uint64_t)s.dual << 9;
+                if (t.to.shot && s.shot) { m_sim.game->differs(*t.to.shot, *s.shot, m_apart); for (auto const& [w, v] : m_apart) h = mix(h, (uint64_t)w); }
+                if (const int n = ++m_renames[h]; n > 3 && !std::has_single_bit((unsigned)n)) { ++r.renamed; continue; }
                 bool alike = true;
                 if ((t.to.p1.x - m_sec.endX) * t.to.p1.ahead() < -kLong * 4)
                     for (int c : {kLong, 1, 12}) { if (!same(flown(t, *t.over, tick, kLong, c), flown(t, {}, tick, kLong, c))) { steps = kLong; change = c; alike = false; break; } }
@@ -1935,7 +1941,7 @@ public:
         if (most > 0) {
             r.complete = narrow(most); r.forward = took();
             if (r.through) m_loose.clear();
-            m_waiting.clear(); m_done.clear(); m_table.clear(); m_now.clear(); m_next.clear();
+            m_waiting.clear(); m_done.clear(); m_been.clear(); m_table.clear(); m_now.clear(); m_next.clear();
             if (r.through) fly();
             else if (m_goal > 0) { m_layers.resize(m_goal + 1); seal(0); backward(); fly(); }
             r.flight = took();

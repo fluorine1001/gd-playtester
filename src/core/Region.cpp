@@ -685,7 +685,9 @@ class Search {
                 ++r.asked;
                 Ask& a = m_asks[first + k]; State& s = w.state;
                 a.info = infoOf(w.info); a.at = s.p1.y;
-                const Over over = goesOn(m_now[a.from], a.y, *w.from, s, a.button, w.info, s.dead() ? 0 : w.key, !a.job || a.job->touch == 2);
+                const Over over = goesOn(m_now[a.from], a.y, *w.from, s, a.button, w.info, s.dead() ? 0 : w.key, !a.job || (a.job->touch == 2
+                    // Of a range the ends and the first with each outcome; those in between only tell where that changes.
+                    && (a.y == a.job->at.lo || a.y == a.job->at.hi || m_shown.insert(mix(mix((uint64_t)(uintptr_t)a.job, s.dead() ? (uint64_t)(uint32_t)w.info.killer : w.key), 0x99)).second)));
                 if (s.dead()) continue;
                 m_goes[along(m_now[a.from].state, a.button)] = s.p1.x; m_ahead = s.p1.x - m_now[a.from].state.p1.x;
                 s.p1.strain = s.p1.wait = 0;

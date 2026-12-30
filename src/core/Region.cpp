@@ -9,6 +9,7 @@
 #include <memory>
 #include <span>
 #include <tuple>
+#include <deque>
 #include <unordered_map>
 #include <unordered_set>
 #include <utility>
@@ -29,6 +30,18 @@ constexpr float kNext = 2e-3f;       // at most between two heights that are nex
 constexpr float kJoin = 12;           // ranges closer than this are looked at as one
 constexpr int kMostManners = 100'000; // at one step, until it is known how many the game has
 constexpr size_t kMostSamples = 240; // for one range of heights
+
+// A map that is gone through in the order in which things have been put in. Some keys come from where objects lie in the memory, which is
+// another place each time the game is started, and what the search does must not depend on that.
+template <class V> class Ordered {
+    std::unordered_map<uint64_t, size_t> m_at; std::deque<std::pair<uint64_t, V>> m_all;
+public:
+    V& operator[](uint64_t k) { const auto [it, fresh] = m_at.try_emplace(k, m_all.size()); if (fresh) m_all.emplace_back(std::piecewise_construct, std::forward_as_tuple(k), std::forward_as_tuple()); return m_all[it->second].second; }
+    V& at(uint64_t k) { return m_all[m_at.at(k)].second; }
+    V const& at(uint64_t k) const { return m_all[m_at.at(k)].second; }
+    auto begin() { return m_all.begin(); }
+    auto end() { return m_all.end(); }
+};
 
 uint64_t mix(uint64_t h, uint64_t v) { h ^= v + 0x9E3779B97F4A7C15ull + (h << 6) + (h >> 2); h = (h ^ h >> 32) * 0xff51afd7ed558ccdull; return h ^ h >> 29; }
 
@@ -1095,7 +1108,7 @@ class Search {
         }
     }
     // Says for as many of those that wait as possible how they go on, and has a few more asked wherever it cannot be said yet.
-    bool tellAll(std::vector<Job>& jobs, int tick, std::unordered_map<uint64_t, Edges>& found, std::unordered_map<uint64_t, Group>& groups) {
+    bool tellAll(std::vector<Job>& jobs, int tick, Ordered<Edges>& found, Ordered<Group>& groups) {
         std::vector<Told> parts;
         struct Open { Group* group; size_t wait; std::vector<Told> parts; size_t first; }; std::vector<Went> ways;
         for (int round = 0; round < 10; ++round) {
@@ -1250,7 +1263,7 @@ class Search {
         return 0;
     }
     bool ask(std::vector<Job>& jobs, int tick) {
-        std::unordered_map<uint64_t, Edges> found;
+        Ordered<Edges> found;
         for (auto& j : jobs) if (j.touch == 2 && !j.more.empty() && !j.point() && !m_now[j.from].lined) {
             aim(j, tick);
             j.shape = shape(m_now[j.from], j.button, j.at, tick);
@@ -1261,7 +1274,7 @@ class Search {
             if (!j.sure) j.shape = mix(j.shape, (uint64_t)j.from << 2 | (uint64_t)j.button << 1 | 1); // nothing to compare it by, so it is on its own
             found[shapeOf(j)].all.push_back(&j);
         }
-        std::vector<std::pair<Job*, std::vector<Sample>>> held; std::unordered_map<uint64_t, Group> groups;
+        std::vector<std::pair<Job*, std::vector<Sample>>> held; Ordered<Group> groups;
         for (auto& [k, f] : found) {
             Group& group = groups[k];
             auto from = [&](Job const* j) { return j->at.lo + j->moves; };
@@ -1412,7 +1425,7 @@ class Search {
         }
         return out;
     }
-    bool ask(std::vector<Job>& jobs, int tick, std::unordered_map<uint64_t, Edges>* found) {
+    bool ask(std::vector<Job>& jobs, int tick, Ordered<Edges>* found) {
         World const& world = *m_sim.world;
         std::vector<float> cuts; std::vector<Range> tilted;
         // The ends first. They tell how far a step goes, and with it where the edges of objects are met.
@@ -1716,7 +1729,8 @@ class Search {
             all = std::move(out);
         }
     }
-    // Which `most` of these go on. As different as possible, and of those much alike the one with the most room.
+    // Which `most` of these go on. As different as possible, and of those much alike the one with the most room. All places are taken as long as
+    // there is somebody for them: first one for each part of what there is, whatever sort it is of, then ever finer ones, and also one of each sort.
     std::vector<char> choose(std::vector<Manner> const& all, size_t most) const {
         std::vector<char> out(all.size(), all.size() <= most);
         if (all.size() <= most) return out;
@@ -1729,17 +1743,26 @@ class Search {
             const uint64_t kind = mix(m.stance, m.origin ? m.origin->spent(m.state.p1.x) : m.behind);
             for (Tired const& g : m.tired) ones.push_back({mix(kind, rested(g)), (float)m.state.p1.vy, (g.lo + g.hi) / 2, g.hi - g.lo - (float)g.strain, i});
         }
-        std::stable_sort(ones.begin(), ones.end(), [](One const& a, One const& b) { return a.room > b.room; });
-        std::unordered_set<uint64_t> cells;
-        for (float w = .01f; ; w *= 1.3f) {
-            cells.clear(); size_t n = 0; std::fill(out.begin(), out.end(), 0);
-            for (One const& o : ones) {
-                uint64_t h = w < 100 ? o.kind : 0;
-                h = mix(mix(h, (uint64_t)(int64_t)std::floor(o.vy / w)), (uint64_t)(int64_t)std::floor(o.y / std::max(2.f, w * 60)));
-                if (cells.insert(h).second && !out[o.from]) { out[o.from] = 1; if (++n > most) break; }
+        std::stable_sort(ones.begin(), ones.end(), [](One const& a, One const& b) { return std::tuple(-a.room, a.y, a.vy) < std::tuple(-b.room, b.y, b.vy); });
+        float low = 1e9f, high = -1e9f, slow = 1e9f, fast = -1e9f;
+        for (One const& o : ones) low = std::min(low, o.y), high = std::max(high, o.y), slow = std::min(slow, o.vy), fast = std::max(fast, o.vy);
+        size_t n = 0; std::vector<One const*> in, fresh; std::unordered_set<uint64_t> cells;
+        // One for each cell that has none yet. Where they are too many, those from all over instead of the first ones.
+        auto pass = [&](float w, bool sorts) {
+            auto cell = [&](One const& o) { return mix(mix(sorts ? o.kind : 0, (uint64_t)(int64_t)std::floor(o.vy / w)), (uint64_t)(int64_t)std::floor(o.y / std::max(2.f, w * 60))); };
+            cells.clear(); fresh.clear();
+            for (One const* o : in) cells.insert(cell(*o));
+            for (One const& o : ones) if (!out[o.from] && cells.insert(cell(o)).second) fresh.push_back(&o);
+            if (const size_t left = sorts ? (most - n + 1) / 2 : most - n; fresh.size() > left) { // the sorts may be more than there are places
+                std::stable_sort(fresh.begin(), fresh.end(), [](One const* a, One const* b) { return std::tuple(a->y, a->vy) < std::tuple(b->y, b->vy); });
+                for (size_t k = 0; k < left; ++k) fresh[k] = fresh[k * fresh.size() / left];
+                fresh.resize(left);
             }
-            if (n <= most || w > 1e6f) return out;
-        }
+            for (One const* o : fresh) { in.push_back(o); if (!out[o->from]) { out[o->from] = 1; ++n; } }
+        };
+        for (float w = std::max({(high - low) / 60, fast - slow, .02f}); w > .005f && n < most; w /= 1.5f) { pass(w, false); if (n < most) pass(w * 8, true); }
+        for (One const& o : ones) if (n >= most) break; else if (!out[o.from]) { out[o.from] = 1; ++n; }
+        return out;
     }
     // Whether everything at once is more than what a search for one way and then along it would cost: by what has to be kept, and
     // by how many flights of the level go on side by side.

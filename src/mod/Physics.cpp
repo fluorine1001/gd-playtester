@@ -58,7 +58,7 @@ template <size_t N> consteval Fields<N> arrange(std::array<Field, N> all, int at
     int end = -1;
     for (auto& f : out.all) {
         // What is next to each other in the game stays so here.
-        if (apart) at = (at + 7) & ~7; else if (f.from != end) at = (at + 3) & ~3;
+        if (apart) at = (at + 7) & ~7; else if (f.from != end) at += ((f.from - at) % 8 + 8) % 8; // so that no pointer lies across two words of the block
         f.at = at; at += f.size; end = f.from + f.size;
         auto last = out.count ? &out.runs[out.count - 1] : nullptr;
         if (last && last->from + last->size == f.from && last->at + last->size == f.at) last->size += f.size;

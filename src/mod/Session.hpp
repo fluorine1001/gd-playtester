@@ -193,6 +193,7 @@ private:
     std::vector<float> m_percent;         // level percentage at every step of the section
     float m_startPercent = 0, m_endPercent = 100;
     double m_late = 0;                    // seconds that the clock of the game lacks after a start in the middle
+    float m_ahead = 0;                    // and how much its percentage does
     static CheckpointObject* lastCheckpoint(PlayLayer* layer);
     static double timeOf(PlayLayer* layer, StartPosObject* start);
     static float percentOf(PlayLayer* layer, double time, float x);

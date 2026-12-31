@@ -309,7 +309,7 @@ void Session::levelOpened() {
     name.clear(); remark.clear(); trouble.clear();
     m_job.reset(); m_watch.clear(); m_startAt.reset(); m_spareStart.reset(); m_endAt.reset(); m_trip.clear(); m_farthest.clear(); m_startObject = m_ownStart = nullptr; m_ownTest = false; m_flown.clear(); attempt.reset(); m_moving.clear(); m_sources.clear(); m_runs.clear(); m_turns.clear(); m_flight.clear(); m_percent.clear();
     groups.clear(); groupsChanged(); notes.clear(); message.clear(); showOverall = true;
-    phase = Phase::Idle; m_waiting = false; selected = 0; m_startPercent = 0; m_endPercent = 100; m_late = 0; m_tick = 0; complete = coarse = false;
+    phase = Phase::Idle; m_waiting = false; selected = 0; m_startPercent = 0; m_endPercent = 100; m_late = 0; m_ahead = 0; m_tick = 0; complete = coarse = false;
 }
 void Session::levelClosed() { if (auto layer = PlayLayer::get()) keep(layer); levelOpened(); }
 void Session::levelReset(PlayLayer* layer) {
@@ -317,6 +317,8 @@ void Session::levelReset(PlayLayer* layer) {
     if (Mark::busy || lastCheckpoint(layer)) return; // it goes on in the same flight
     // From a start position the clock of the game may begin at 0, although the place lies later in the level.
     m_late = layer->m_startPosObject && layer->m_gameState.m_levelTime < .05 ? timeOf(layer, layer->m_startPosObject) : 0;
+    // The percentage the game counts may begin at 0 there as well, even where its clock does not.
+    m_ahead = layer->m_startPosObject && layer->m_level->m_timestamp > 0 ? percentOf(layer, timeNow(layer), 0) - layer->getCurrentPercent() : 0;
 }
 
 // ---- percentages: always of the whole level, wherever the play began ------------------------------------
@@ -342,8 +344,7 @@ float Session::percentOf(PlayLayer* layer, double time, float x) {
 }
 
 float Session::percentNow(PlayLayer* layer) const {
-    if (m_late <= 0 || layer->m_level->m_timestamp <= 0) return layer->getCurrentPercent();
-    return std::clamp(layer->getCurrentPercent() + (float)(m_late * gdp::kTps / layer->m_level->m_timestamp * 100), 0.f, 100.f);
+    return std::clamp(layer->getCurrentPercent() + m_ahead, 0.f, 100.f);
 }
 
 float Session::startPercent(PlayLayer* layer) const {

@@ -1,8 +1,16 @@
 name: Build
 on: # only by hand, builds are limited
   workflow_dispatch:
+    inputs:
+      run: # puts the files of an earlier build up as a release, instead of building
+        description: Release the files of this run
+        default: ""
+      tag:
+        description: Name of the release
+        default: ""
 jobs:
   mod:
+    if: ${{ inputs.run == '' }}
     name: mod (${{ matrix.gd }})
     runs-on: windows-latest
     strategy:
@@ -26,3 +34,24 @@ jobs:
         with:
           name: playtester-gd-${{ matrix.gd }}
           path: ${{ steps.build.outputs.build-output }}
+  release:
+    if: ${{ inputs.run != '' }}
+    runs-on: ubuntu-latest
+    permissions: { contents: write, actions: read }
+    env:
+      GH_TOKEN: ${{ github.token }}
+      RUN: ${{ inputs.run }}
+      TAG: ${{ inputs.tag }}
+    steps:
+      - run: |
+          set -eu
+          commit=$(gh api "repos/$GITHUB_REPOSITORY/actions/runs/$RUN" --jq .head_sha)
+          mkdir out
+          for gd in 2.2081 2.2091; do
+            gh run download "$RUN" -R "$GITHUB_REPOSITORY" -n "playtester-gd-$gd" -D "in-$gd"
+            find "in-$gd" -type f -exec ls -l {} +
+            file=$(find "in-$gd" -name '*.geode')
+            unzip -l "$file"; unzip -p "$file" mod.json | jq -e --arg gd "$gd" '.gd.win == $gd'
+            cp "$file" "out/playtester-gd-$gd.geode"
+          done
+          gh release create "$TAG" out/*.geode -R "$GITHUB_REPOSITORY" --target "$commit" --title "Playtester $TAG" --notes "For Geometry Dash 2.2081 (Geode 5.11.2) and 2.2091 (Geode 6.1.0) on Windows. Take the file for your version of the game and put it into the geode/mods folder of the game."

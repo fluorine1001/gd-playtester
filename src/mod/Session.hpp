@@ -197,6 +197,7 @@ private:
     static CheckpointObject* lastCheckpoint(PlayLayer* layer);
     static double timeOf(PlayLayer* layer, StartPosObject* start);
     static float percentOf(PlayLayer* layer, double time, float x);
+    static float percentAtPlace(PlayLayer* layer, cocos2d::CCPoint const& at); // of a play that has missed nothing on its way there
     double timeNow(PlayLayer* layer) const;
     std::vector<gdp::Player> m_flight;    // the player during the plain scan
     int m_tick = 0, m_extra = 0;

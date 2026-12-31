@@ -342,6 +342,9 @@ float Session::percentOf(PlayLayer* layer, double time, float x) {
     const double all = layer->m_level->m_timestamp > 0 ? layer->m_level->m_timestamp / (double)gdp::kTps : layer->m_levelLength;
     return all > 0 ? (float)std::clamp((layer->m_level->m_timestamp > 0 ? time : x) / all * 100, 0., 100.) : 0;
 }
+float Session::percentAtPlace(PlayLayer* layer, CCPoint const& at) {
+    return percentOf(layer, layer->m_level->m_timestamp > 0 ? std::max(0.f, layer->timeForPos(at, 0, 0, false, 0)) : 0, at.x);
+}
 
 float Session::percentNow(PlayLayer* layer) const {
     return std::clamp(layer->getCurrentPercent() + m_ahead, 0.f, 100.f);
@@ -866,7 +869,9 @@ void Session::beforeStep(PlayLayer* layer) {
             section.endTurns += p.left != m_wasLeft || p.sideways != m_wasSideways;
             m_wasLeft = p.left; m_wasSideways = p.sideways;
             const bool over = !p.sideways && !p.left && p.x >= layer->m_levelLength;
-            bool there = over || percent >= std::min(m_endPercent, 99.9f);
+            // This play may be slower than the one that will be looked for, since it presses nothing and misses portals. So it is the place that counts.
+            const bool ahead = !section.endTurns && !p.sideways && !p.left && !m_job->section.start.p1.left && !m_job->section.start.p1.sideways;
+            bool there = over || (ahead ? percentAtPlace(layer, layer->m_player1->getPosition()) : percent) >= std::min(m_endPercent, 99.9f);
             if (m_endAt) {
                 const size_t n = m_flight.size();
                 there = n > 1 && gdp::crosses(placeOf(m_flight[n - 2]), placeOf(p), {m_endAt->x, m_endAt->y}) && ++m_passed == m_endPasses;

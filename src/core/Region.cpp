@@ -1777,7 +1777,9 @@ class Search {
     // Whether everything at once is more than what a search for one way and then along it would cost: by what has to be kept, and
     // by how many flights of the level go on side by side.
     bool tooMuch() const {
-        constexpr size_t kMostKept = size_t(600) << 20, kMostWide = 30'000, kMostTimes = 12;
+        constexpr size_t kMostKept = size_t(600) << 20, kMostWide = 30'000, kMostTimes = 12, kCrowd = 500;
+        constexpr long long kCheap = 20'000;                      // up to here it costs less than one way does in a long section
+        if (r.manners > kCheap && m_now.size() > kCrowd) return true; // they hardly ever become fewer again
         if (m_now.size() > kMostWide || (size_t)r.manners * (sizeof(Player) + 32) + (size_t)r.pieces * sizeof(Piece) > kMostKept) return true;
         std::unordered_set<uint64_t> times;
         for (auto const& m : m_now) if (m.origin) times.insert(m.origin->track());
